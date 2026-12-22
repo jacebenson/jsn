@@ -13,7 +13,7 @@ const workflow = name => load(fs.readFileSync(path.join(root, '.github/workflows
 const triggers = document => document.on ?? document[true] ?? {};
 const steps = job => job.steps ?? [];
 const SELECTION_PATH = '${{ runner.temp }}/jsn-selected-tests.json';
-const FULL_SUITE_ENV = "${{ github.event_name == 'workflow_dispatch' || inputs.full_suite == true }}";
+const FULL_SUITE_ENV = "${{ inputs.full_suite == true }}";
 
 function testStep(cli, name) {
   const step = steps(cli.jobs.cli).find(candidate => candidate.name === name);
@@ -30,7 +30,7 @@ test('PR and ordinary main CI run full Ubuntu and explicit focused macOS/Windows
   assert.equal(call.inputs.full_suite.type, 'boolean');
   assert.equal(call.inputs.full_suite.default, false);
   assert.equal(call.inputs.full_suite.required, false);
-  assert.equal(triggers(cli).workflow_dispatch?.inputs, undefined, 'manual dispatch is always the full suite');
+  assert.equal(triggers(cli).workflow_dispatch, undefined, 'internal CLI validation has no standalone manual entry point');
   assert.equal(triggers(cli).pull_request, undefined);
   assert.equal(triggers(cli).push, undefined);
 
@@ -98,9 +98,9 @@ test('PR and ordinary main CI run full Ubuntu and explicit focused macOS/Windows
   assert.equal(ciSource.includes('affected-tests'), false);
 });
 
-test('manual validation and release cuts run full suite on all three platforms, and publishing waits for it', () => {
+test('release cuts run full suite on all three platforms, and publishing waits for it', () => {
   const cli = workflow('cli.yml');
-  assert.equal(triggers(cli).workflow_dispatch?.inputs, undefined, 'manual CLI validation is full on all three platforms');
+  assert.equal(triggers(cli).workflow_dispatch, undefined, 'internal CLI validation has no standalone manual entry point');
 
   const release = workflow('release-prod.yml');
   const releaseValidation = release.jobs['cli-validation'];

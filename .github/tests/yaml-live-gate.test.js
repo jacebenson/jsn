@@ -311,32 +311,21 @@ test('live workflow configuration validates protected environment variables with
 
 test('reusable live workflow, release gate and PR template encode the required contract', () => {
   const workflow = yaml.load(fs.readFileSync(workflowPath, 'utf8'));
-  assert.deepEqual(Object.keys(workflow.on).sort(), ['workflow_call', 'workflow_dispatch']);
+  assert.deepEqual(Object.keys(workflow.on).sort(), ['workflow_call']);
   assert.equal(workflow.on.workflow_call.inputs.sha.required, true);
   assert.equal(workflow.on.workflow_call.inputs.sha.type, 'string');
-  assert.equal(workflow.on.workflow_dispatch.inputs.sha.required, true);
-  assert.equal(workflow.on.workflow_dispatch.inputs.sha.type, 'string');
+  assert.equal(workflow.on.workflow_dispatch, undefined, 'standalone YAML acceptance manual entry is removed');
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   assert.equal(workflow.jobs.validate.if, "github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'");
   assert.equal(workflow.jobs.validate.steps.some(step => /verify-release-branch/.test(String(step.run || ''))), false);
-  assert.equal(workflow.jobs.approval.environment, 'release-acceptance-approval');
-  assert.equal(workflow.jobs.approval.needs, 'validate');
-  assert.equal(workflow.jobs.approval.if, "github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'");
-  assert.equal(workflow.jobs.approval['continue-on-error'], undefined);
-  assert.equal(JSON.stringify(workflow.jobs.approval).includes('secrets.'), false, 'approval job must not reference secrets');
-  assert.equal(workflow.jobs.approval.steps.some(step => String(step.uses || '').startsWith('actions/checkout@')), false, 'approval job must not check out candidate code');
-  const approvalCheck = workflow.jobs.approval.steps.find(step => /environments\/release-acceptance-approval/.test(String(step.run || '')));
-  assert.ok(approvalCheck, 'approval job must reverify required reviewers on the dedicated environment');
-  assert.match(approvalCheck.run, /required_reviewers/);
-  assert.equal(approvalCheck.run.includes('environments/vendor-2'), false);
+  assert.equal(workflow.jobs.approval, undefined, 'Prepare production release dispatch authorizes disposable vendor-2 writes; no separate approval job');
+  assert.equal(JSON.stringify(workflow).includes('release-acceptance-approval'), false, 'live workflow has no release acceptance approval environment dependency');
+  assert.equal(JSON.stringify(workflow).includes('required_reviewers'), false, 'live workflow does not require an approval reviewer rule');
   assert.equal(workflow.jobs['live-yaml'].environment, 'vendor-2');
   assert.equal(workflow.jobs['live-yaml']['continue-on-error'], undefined);
-  assert.deepEqual([...workflow.jobs['live-yaml'].needs].sort(), ['approval', 'validate']);
-  const liveJob = JSON.stringify(workflow.jobs['live-yaml']);
-  assert.equal(liveJob.includes('required_reviewers'), false, 'live job must not own required reviewer verification');
-  assert.equal(liveJob.includes('release-acceptance-approval'), false, 'live job must not use the approval environment');
+  assert.equal(workflow.jobs['live-yaml'].needs, 'validate');
   assert.match(workflow.jobs['live-yaml'].steps.find(step => step.name === 'Verify exact clean candidate checkout').run, /git status --porcelain/);
-  const uses = [...workflow.jobs.validate.steps, ...workflow.jobs.approval.steps, ...workflow.jobs['live-yaml'].steps].map(step => step.uses).filter(Boolean);
+  const uses = [...workflow.jobs.validate.steps, ...workflow.jobs['live-yaml'].steps].map(step => step.uses).filter(Boolean);
   assert.ok(uses.filter(use => use.startsWith('actions/checkout@')).every(use => /@[a-f0-9]{40}\b/.test(use)));
   assert.ok(uses.filter(use => use.startsWith('actions/setup-node@')).every(use => /@[a-f0-9]{40}\b/.test(use)));
 

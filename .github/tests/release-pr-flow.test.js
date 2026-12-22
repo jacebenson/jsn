@@ -17,8 +17,14 @@ test('release prepare opens a version-bump PR and publishes required Tests only 
   assert.equal(fs.existsSync(path.join(root, '.github/workflows/release-pr-gate.yml')), false,
     'release validation runs inside the prepare workflow instead of a parallel gate workflow');
   const release = workflow('release-prod.yml');
+  assert.equal(release.name, 'Release: Prepare production release');
   assert.deepEqual(Object.keys(triggers(release)), ['workflow_dispatch']);
   assert.deepEqual(triggers(release).workflow_dispatch.inputs.release_type.options, ['patch', 'minor', 'major']);
+  const releaseTypeDescription = triggers(release).workflow_dispatch.inputs.release_type.description;
+  assert.match(releaseTypeDescription, /authorizes.*disposable vendor-2.*writes/i,
+    'manual Prepare dispatch must state its disposable vendor-2 write consequence');
+  assert.match(releaseTypeDescription, /merging.*authorizes.*publication/i,
+    'manual Prepare dispatch must state that merging the PR authorizes publication');
 
   const prepare = release.jobs.prepare;
   assert.equal(prepare.if, "github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'");
@@ -60,6 +66,20 @@ test('release prepare opens a version-bump PR and publishes required Tests only 
   assert.match(evidenceRun, /external_id="\$GITHUB_RUN_ID"/);
   assert.match(evidenceRun, /check\.name !== process\.env\.EXPECTED_NAME/);
   assert.match(evidenceRun, /check\.head_sha !== process\.env\.CANDIDATE_SHA/);
+});
+
+test('manual Prepare production release is the single release entry point; API-dispatched internals stay dispatchable', () => {
+  assert.equal(workflow('release-prod.yml').name, 'Release: Prepare production release');
+  assert.equal(triggers(workflow('yaml-live-acceptance.yml')).workflow_dispatch, undefined,
+    'standalone YAML live acceptance dispatch is removed');
+  assert.equal(triggers(workflow('cli.yml')).workflow_dispatch, undefined,
+    'internal CLI validation is not a standalone release entry point');
+  for (const name of ['publish-prod.yml', 'promote-main-to-dev.yml', 'publish-dev.yml', 'acceptance.yml']) {
+    assert.ok(Object.hasOwn(triggers(workflow(name)), 'workflow_dispatch'), `${name} keeps the dispatch required by downstream API callers`);
+  }
+  for (const name of ['publish-prod.yml', 'promote-main-to-dev.yml', 'publish-dev.yml']) {
+    assert.match(workflow(name).name, /^Internal:/, `${name} is labelled Internal`);
+  }
 });
 
 function gateFixtures(sha = 'a'.repeat(40)) {
