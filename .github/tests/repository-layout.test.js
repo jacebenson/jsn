@@ -93,3 +93,35 @@ test('nested trusted-policy checkouts pass the layout boundary under .github and
     fs.rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test('repository policy rejects bloated or feature-catalog SKILL.md', () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-layout-skill-'));
+  const write = (file, text) => {
+    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, file), text);
+  };
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const run = () => spawnSync(process.execPath, ['--test', 'cli/test/repository-layout.test.js'], { cwd, env, encoding: 'utf8' });
+  try {
+    git('init');
+    write('cli/test/repository-layout.test.js', fs.readFileSync(policy, 'utf8'));
+    write('cli/skills/servicenow/SKILL.md', '# Skill\nUse `jsn find` and `jsn --help`.\n');
+    git('add', '.');
+    let result = run();
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+
+    write('cli/skills/servicenow/SKILL.md', '# Skill\nUse `jsn pa scores <id>`.\n');
+    result = run();
+    assert.notEqual(result.status, 0, 'feature-specific jsn command in SKILL.md must fail');
+    assert.match(result.stdout + result.stderr, /feature-specific jsn command\(s\): pa/);
+
+    write('cli/skills/servicenow/SKILL.md', 'line\n'.repeat(60));
+    result = run();
+    assert.notEqual(result.status, 0, 'oversized SKILL.md must fail');
+    assert.match(result.stdout + result.stderr, /lines \(max 50\)/);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
