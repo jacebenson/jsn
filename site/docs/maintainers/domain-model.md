@@ -457,6 +457,28 @@ platform deletes the entries with the rule. `--dry-run` shows the rule the class
 to, the classes that inherit this one, and the dependent classes that name it as a parent. The
 answer keeps the whole rule under `removed`, and `apply` takes that saved answer to make it again.
 
+## CI reconciliation rules
+
+`cmdb reconciliation show <class>` orders the sources that may update each attribute, from the
+active rules on the class and every class it extends. The order follows ServiceNow's
+documentation: a rule that names the attribute, then a rule for the whole class; within each,
+the nearest class; at the same class a dynamic rule, then static rules by priority. Dynamic
+rules count only while `glide.identification_engine.multisource_enabled` is not false.
+Attributes with the same order and refresh rules share a row, and the rules that lose are in
+`overridden` with the class whose rule beat them.
+
+Sources compete by priority inside one `level` only, and sources that share a priority share a
+`rank`. The next level is listed where every rule before it has a filter, because the filter is
+shown and not evaluated, or where the CMDB 360 property cannot be read, so a dynamic rule may be
+off. Staleness never moves a CI from one level to the next.
+
+A data refresh rule (`cmdb_datasource_staleness`) stores its duration as a date counted from
+1970-01-01. The one on the nearest class is used, and `refresh_rules` says why one has no effect.
+ServiceNow's documentation does not say whether a class inherits a parent's refresh rule, so a
+warning goes with one that is used that way. It does not settle one other case either: a dynamic
+rule that names an attribute on a parent class, against a static rule for the whole child class.
+There the rule that names the attribute is listed as the winner.
+
 ## Record metadata reader
 
 An invocation-scoped SDK-bound reader of shared form layouts, table inheritance,
