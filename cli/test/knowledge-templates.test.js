@@ -114,13 +114,15 @@ test('knowledge create --template and update write the template\'s fields on its
   const { s, mock, posts, run } = await world(t);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-kb-template-'));
   t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
-  const intro = path.join(scratch, 'intro.html');
+  const introDir = path.join(scratch, 'with space');
+  fs.mkdirSync(introDir);
+  const intro = path.join(introDir, 'intro.html');
   fs.writeFileSync(intro, '<p>When the mail stops.</p>');
 
   const preview = await run('create', '--kb', 'IT', '--template', 'How To', '--title', 'Mail', '-f', `kb_introduction=@${intro}`, '-f', 'kb_steps=3');
   assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
   assert.deepEqual([preview.data.dry_run, preview.data.template.table, preview.data.write], [true, 'kb_template_how_to', { kb_knowledge_base: IT, short_description: 'Mail', kb_introduction: '<p>When the mail stops.</p>', kb_steps: '3' }]);
-  assert.equal(preview.data.rerun, `jsn knowledge create --kb ${IT} --title Mail --template ${HOWTO} --field kb_introduction=@${intro} --field kb_steps=3 --yes --profile fixture`);
+  assert.equal(preview.data.rerun, `jsn knowledge create --kb ${IT} --title Mail --template ${HOWTO} --field 'kb_introduction=@${intro}' --field kb_steps=3 --yes --profile fixture`);
   assert.match(formatCreate(preview.data), /^Preview: would create a draft article "Mail" in IT from the How To template \(table kb_template_how_to\); Introduction 27 characters, Steps 1 characters, Review on not set\. Nothing was changed\./);
   assert.equal(posts().length, 0);
 

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createYamlWorkflowMock, failure, json } from './helpers/yaml-workflow-mock.js';
 import { isMutationCommand } from '../src/mutations.js';
 import '../src/command-families.js';
+import { formatWrite } from '../src/api-keys.js';
 
 const id = c => c.repeat(32);
 const USER = id('1'), OTHER = id('2'), KEY = id('a'), OLD = id('b'), SCOPE = id('3'), CONFIG = id('c'), HSECRET = id('d');
@@ -84,7 +85,7 @@ test('apikeys lists keys without their tokens, creates one the platform tokenise
   assert.deepEqual([revoked.data.verified, revoked.data.after.active], [true, false]);
 });
 
-test('apikeys hmac lists configurations and secrets without the secret, creates a configuration under the capture guard, and writes a new shared secret only to a 0600 file', async t => {
+test('apikeys hmac lists configurations and secrets without the secret, creates a configuration under the capture guard, and writes a new shared secret only to a new file with the platform permission contract', async t => {
   const { s, mock, dir, run, writes } = await world(t);
   // A configuration is an application file: without the intended scope and update set nothing is written.
   const unguarded = await run('hmac', 'config', '--name', 'No guard', '--yes');
@@ -108,7 +109,13 @@ test('apikeys hmac lists configurations and secrets without the secret, creates 
   const done = await run('hmac', 'secret', '--name', 'acme2', '--user', 'acme.integration', '--secret-file', file, '--yes');
   assert.equal(done.exit, 0, done.stdout + done.stderr);
   const secret = fs.readFileSync(file, 'utf8');
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  // POSIX creates the new file 0600. Windows ignores POSIX mode bits: Node reports the
+  // writable default (0666) and protection comes from the directory ACL.
+  assert.equal(fs.statSync(file).mode & 0o777, process.platform === 'win32' ? 0o666 : 0o600);
+  const protection = process.platform === 'win32' ? /Windows inherits directory ACLs/ : /POSIX mode 0600/;
+  assert.match(formatWrite(preview.data), protection);
+  assert.match(formatWrite(done.data), protection);
+  if (process.platform === 'win32') assert.doesNotMatch(formatWrite(preview.data) + formatWrite(done.data), /0600/);
   assert.ok(secret.length >= 32);
   const post = writes().at(-1);
   assert.deepEqual([post.urlObject.searchParams.get('sysparm_fields'), post.json().secret === secret, done.data.key_id, done.data.verified], ['sys_id,key_id', true, 'acme2', true]);

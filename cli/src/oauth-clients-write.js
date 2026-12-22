@@ -1,6 +1,6 @@
 // jsn oauthclients create and update: an inbound OAuth client (oauth_entity type client) the way the Application
 // Registry's "Create an OAuth API endpoint for external clients" form makes one, previewed unless --yes.
-// jsn makes the client secret itself and writes it only to a new 0600 file; it is never printed, logged or put on a
+// jsn makes the client secret itself and writes it only to a new file; it is never printed, logged or put on a
 // command line, and the insert asks for sys_id and client_id back so the secret does not come back over the wire.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -9,6 +9,7 @@ import { AppError, CodeAPI, errUsage } from './errors.js';
 import { assertMutationScope } from './intended-context.js';
 import { getOAuthClientID } from './auth/oauth.js';
 import { CC_PROPERTY, SYS_ID, authScopes, findRegistry, propertyValue, raw, read } from './oauth-clients.js';
+import { secretFileProtection, writeNewSecretFile } from './secret-file.js';
 
 const NOTHING = 'Nothing was changed.';
 const refuse = message => errUsage(`${message} ${NOTHING}`);
@@ -36,7 +37,7 @@ function text(value, flag, max) {
 
 // The file must be new, in a directory that exists; it is created only on --yes, just before the insert.
 function secretPath(value) {
-  if (typeof value !== 'string' || !value.trim()) throw refuse('--secret-file is required: jsn writes the new client secret to that file (mode 0600) and nowhere else.');
+  if (typeof value !== 'string' || !value.trim()) throw refuse(`--secret-file is required: jsn writes the new client secret to that file (${secretFileProtection()}) and nowhere else.`);
   const file = path.resolve(value);
   if (fs.existsSync(file)) throw refuse(`${file} already exists; jsn writes a secret only to a new file.`);
   if (!fs.statSync(path.dirname(file), { throwIfNoEntry: false })?.isDirectory()) throw refuse(`${path.dirname(file)} is not a directory.`);
@@ -149,7 +150,7 @@ export async function createClient(sdk, input = {}, { yes = false } = {}) {
   // 32 random bytes, 43 base64url characters: over the platform's 32-character advice for client secrets.
   await sdk._guardTableMutation('oauth_entity', null, body);
   const secret = crypto.randomBytes(32).toString('base64url');
-  fs.writeFileSync(file, secret, { flag: 'wx', mode: 0o600 });
+  writeNewSecretFile(file, secret);
   let made;
   try {
     made = await insertQuiet(sdk, 'oauth_entity', { ...body, client_secret: secret }, 'sys_id,client_id');
@@ -211,10 +212,10 @@ export function formatWrite(data) {
       for (const [field, value] of Object.entries(data.fields)) if (!['name', 'type', 'active', 'user'].includes(field)) lines.push(`  ${field}: ${value}`);
       if (data.auth_scopes.length) lines.push(`  auth scopes: ${data.auth_scopes.map(s => s.name).join(', ')}`);
       if (data.scope_restriction) lines.push(`  scope restriction: ${data.scope_restriction}`);
-      lines.push(`  client secret: made by jsn and written only to ${data.secret_file} (mode 0600)`);
+      lines.push(`  client secret: made by jsn and written only to ${data.secret_file} (${secretFileProtection()})`);
     } else {
       lines.push(data.verified ? `Created OAuth client ${data.name} [${data.sys_id}], client ID ${data.client_id}.` : `Created OAuth client [${data.sys_id}], but ${[...(data.failed || []), ...(data.mismatches || []).map(m => `${m} did not read back as sent`)].join('; ')}.`);
-      lines.push(`The client secret is in ${data.secret_file} (mode 0600); jsn has not printed it. Give it to the integration, then delete the file.`);
+      lines.push(`The client secret is in ${data.secret_file} (${secretFileProtection()}); jsn has not printed it. Give it to the integration, then delete the file.`);
     }
   } else if (data.dry_run) {
     lines.push(`Preview: would update ${data.target.name} [${data.target.sys_id}]. ${NOTHING}`);
