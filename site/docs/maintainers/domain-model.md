@@ -487,7 +487,9 @@ answer for a write that stops part way. A refresh period is written as `7d`, `12
 
 The checks add the platform's own rules: a source must be on the instance's discovery source
 list, two active rules may not rank one source for the same attribute and filter, an attribute
-can be in one dynamic rule of a class only, and a dynamic rule needs CMDB 360. A plan warns about
+can be in one dynamic rule of a class only, and a dynamic rule needs CMDB 360. A new refresh rule
+is refused unless the application that owns the class's table is selected, because the platform
+refuses it part way through otherwise. A plan warns about
 inherited rules that lose, sources that tie, and how many classes extend this one and change with
 it. Writing a rule does not recompute any CI: the new order applies from the next update.
 

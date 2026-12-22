@@ -1,11 +1,12 @@
 // Export, plan, apply and remove the reconciliation rules a class owns: static, dynamic and data refresh rules. Inherited rules are
 // read for the view and never written. A plan checks the whole file and only reads; apply plans again from what is stored now.
 import { boundedReads } from './bounded-reads.js';
-import { NAME, readOrFail, unique } from './cmdb-reconcile-preview.js';
+import { NAME, raw, read, readOrFail, unique } from './cmdb-reconcile-preview.js';
 import { durationText, readClassChain, readRuleSet, readSourceNames, secondsOf, viewRules } from './cmdb-reconciliation.js';
 import { columnChecks, compareRows, fileClass, fileRows, names, refuseProblems, storedRows, toFileRow } from './cmdb-rule-plan.js';
 import { readSubclasses, warnOfSaved, writeChanges } from './cmdb-rule-write.js';
 import { errNotFoundHint, errUsage } from './errors.js';
+import { readWriteContext } from './intended-context.js';
 
 const RULE_TYPES = ['last_reported', 'first_reported', 'most_reported', 'largest_value', 'smallest_value'];
 const when = ({ condition: filter }) => (filter ? ` when ${filter.replace(/(\^EQ)+$/, '')}` : '');
@@ -74,6 +75,14 @@ function clashes(rows, problems, shared, say) {
   }));
 }
 
+// ServiceNow takes a refresh rule only from the application that owns the class's table. The other rule tables have no such limit.
+async function foreignRefresh(sdk, name) {
+  const [table] = await read(sdk, 'sys_db_object', `name=${name}`, ['sys_scope', 'sys_scope.scope', 'sys_scope.name'], 1), owner = raw(table?.sys_scope);
+  if (!owner || owner === 'global') return null;
+  const selected = await readWriteContext(sdk).catch(() => null); // unread, the plan already warns
+  return selected && selected.application_id !== owner ? `ServiceNow takes a new refresh rule for ${name} only while the application its table belongs to is selected: ${raw(table['sys_scope.name'])} (${raw(table['sys_scope.scope'])}). The selected scope is ${selected.scope}.` : null;
+}
+
 async function checkRows(sdk, { name, rows, sources, set }, problems, warnings) {
   const { rules, dynamic_rules: dynamic, refresh_rules: refresh } = rows, changed = list => list.filter(row => row.changed);
   if (!sources?.length) warnings.push(`The discovery source list ${sources ? 'is empty' : 'could not be read'}, so source names were not checked.`);
@@ -93,6 +102,9 @@ async function checkRows(sdk, { name, rows, sources, set }, problems, warnings) 
     if (held.length) problems.push(`${row.where}: ServiceNow refuses ${unique(held.map(([field]) => field)).join(', ')} here while the attributes of ${other.where} hold ${unique(held.map(([, item]) => item)).join(', ')}, because it looks for the text of the name.`);
   }
   if (set.multisource === false && dynamic.some(row => row.added)) problems.push('A dynamic rule needs CMDB 360, and it is off here (glide.identification_engine.multisource_enabled is false).');
+
+  const added = refresh.filter(row => row.added), foreign = added.length ? await foreignRefresh(sdk, name) : null;
+  if (foreign) problems.push(`${added.map(row => row.where).join(', ')}: ${foreign}`);
 
   const check = columnChecks(sdk, problems, warnings), wanted = changed([...rules, ...dynamic]);
   const table = wanted.length ? await check.table(name, name) : null;

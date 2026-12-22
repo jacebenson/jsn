@@ -20,7 +20,7 @@ export async function applyScenario(t) {
     rules: [[LIN, 'Feed B', 200, 'os,ram', { null_update: 'ram' }], [LIN, 'Feed A', 100, 'os,ram', { condition: 'ram>8^EQ' }], [COM, 'Feed C', 10, 'name'], [COM, 'Feed A', 90, 'os']],
     refresh: [[LIN, 'Feed A', DAYS(7)], [COM, 'Feed C', DAYS(30)]], dynamic: [[LIN, 'most_reported', 'disk_space,cpu_name'], [LIN, 'last_reported', 'os_domain', { active: 'false' }]], properties: { [MULTISOURCE]: 'true' },
   });
-  const TABLES = { ...others, sys_db_object: [...LINE.map((_, i) => classRow(...LINE.slice(i))), classRow(KIOSK, 'cmdb_ci', 'cmdb')], cmdb_reconciliation_definition: scoped(rules), cmdb_datasource_staleness: scoped(refresh), cmdb_dynamic_reconciliation_definition: scoped(dynamic),
+  const TABLES = { ...others, sys_db_object: [...LINE.map((_, i) => classRow(...LINE.slice(i))), { ...classRow(KIOSK, 'cmdb_ci', 'cmdb'), sys_scope: 'a'.repeat(32), 'sys_scope.scope': 'x_kiosk', 'sys_scope.name': 'Kiosk Models' }], cmdb_reconciliation_definition: scoped(rules), cmdb_datasource_staleness: scoped(refresh), cmdb_dynamic_reconciliation_definition: scoped(dynamic),
     sys_dictionary: [...columns('cmdb_ci', ['name'], ['cost', 'currency'], ['sys_updated_on', 'glide_date_time']), ...columns(COM, ['os'], ['os_domain'], ['cpu_name'], ['ram', 'integer'], ['disk_space', 'decimal'])] };
   // The platform calculates each rule's name, whatever was sent.
   const route = req => {
@@ -152,4 +152,13 @@ export async function applyScenario(t) {
   // Rules that classes below use are counted, and a class with no rule at all is told so.
   assert.match((await viewer('remove', COM, '--dry-run')).data.warnings.join('\n'), /2 class\(es\) extend cmdb_ci_computer and inherit its rules/);
   assert.match((await viewer('remove', KIOSK, '--dry-run')).envelope.hint, /The class has no rule that you can read, own or inherited/);
+
+  // ServiceNow takes a refresh rule only from the application that owns the class's table. The static rule beside it could be written, so neither is.
+  reset();
+  const kiosk = { class: KIOSK, rules: [{ discovery_source: 'Feed A', priority: 100, attributes: ['name'] }] }, late = { ...kiosk, refresh_rules: [{ discovery_source: 'Feed A', duration: '7d' }] };
+  const foreign = await verb('apply', save(late), ...APPROVED);
+  assert.deepEqual([foreign.exit, writes()], [2, []], foreign.stdout);
+  assert.match(foreign.stdout, /refresh_rules\[0\] \(discovery_source Feed A\): ServiceNow takes a new refresh rule for cmdb_ci_kiosk only while the application its table belongs to is selected: Kiosk Models \(x_kiosk\)\. The selected scope is global\./);
+  const allowed = await verb('apply', save(kiosk), ...APPROVED);
+  assert.deepEqual([allowed.exit, allowed.data.verified, writes().length], [0, true, 1], allowed.stdout);
 }
