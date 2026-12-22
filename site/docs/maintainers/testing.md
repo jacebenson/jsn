@@ -97,10 +97,14 @@ and immutable tag commit, and gate release evidence/publish on it; the live YAML
 gate also runs for the release candidate after the manual
 `Release: Prepare production release` dispatch authorizes disposable `vendor-2`
 writes, then executes in `vendor-2` without a separate approval job.
-`release-prod.yml` records both `Release validation` and the
-required `Tests` check automatically for the exact candidate after all jobs
-pass. Ordinary `Tests` on a generated release PR still refuses to pass until
-the exact head has the successful `Release validation` check. Locally,
+`release-prod.yml` creates pending `Release validation` and required `Tests`
+checks as soon as the generated candidate PR exists, then always updates them in
+place to terminal success only when `prepare`, CLI validation and live
+acceptance all pass (otherwise terminal failure and a failed evidence job).
+Ordinary `ci.yml` keeps `Tests` for normal PRs and uses `Release PR checks` on
+generated release PRs, so it cannot race the authoritative `Tests` check; that
+distinct release-branch aggregate still requires the exact candidate's completed
+successful `Release validation` check. Locally,
 `--all`, `JSN_FULL_SUITE=1` or a manual `--out`/`JSN_SELECTED_TESTS_FILE` run
 remain available for diagnosis.
 
@@ -220,9 +224,11 @@ zero `FAIL`. Only the pinned allowlist in
 
 Any new, renamed or unconfirmed `BLOCKED` result fails. `release-prod.yml`
 calls this workflow as a required job for the exact release pull request commit
-alongside all-platform CLI validation, then records the `Release validation` and
-required `Tests` checks on that candidate SHA automatically; ordinary `Tests` on
-release branches still requires `Release validation`. `release-finalize.yml`
+alongside all-platform CLI validation, creates pending `Release validation` and
+required `Tests` checks for that candidate SHA, and updates them to terminal
+success only after all jobs pass (otherwise terminal failure); ordinary `Tests`
+on release branches is renamed `Release PR checks` and still requires the exact
+candidate `Release validation`. `release-finalize.yml`
 tags the merged version bump and dispatches publication; keep the required
 `Tests` check as the PR status check. The live YAML gate is a protected
 manual/release evidence lane, not a normal feature PR job.

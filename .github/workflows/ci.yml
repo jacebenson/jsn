@@ -105,7 +105,7 @@ jobs:
     uses: ./.github/workflows/docs-site.yml
 
   test:
-    name: Tests
+    name: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/v') && 'Release PR checks' || 'Tests' }}
     if: always()
     needs: [target, changes, cli, workflows, site, docs]
     runs-on: ubuntu-latest
@@ -115,6 +115,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # The release gate verifier is trusted policy from the base commit,
+          # never candidate code from the release branch.
+          repository: jacebenson/jsn
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Require successful release validation for generated release branches

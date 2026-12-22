@@ -163,15 +163,19 @@ has only `workflow_call`, with one required exact input: `sha`, a full
   exact expected inventory.
 - **Gate visibility:** in `Release: Prepare production release`
   (`release-prod.yml`, dispatched from `main`), the reusable workflow is the
-  `Live YAML acceptance gate` job and the final
-  `Record successful release validation` job requires `prepare`,
-  `cli-validation` and `live-acceptance` with no `continue-on-error`. Only after
-  all three pass does it attach `Release validation` and required `Tests` checks
-  to the exact candidate SHA. Ordinary `Tests` on generated release branches
-  refuses to pass without that `Release validation` check, so pending/approved,
-  failed, cancelled or skipped gate state blocks merge. Keep the existing
-  required `Tests` check in branch protection/rulesets for PR merges; the live
-  gate remains a release-only lane, not a normal feature PR check.
+  `Live YAML acceptance gate` job. After creating the candidate PR, `prepare`
+  creates pending `Release validation` and required `Tests` checks on the exact
+  candidate SHA. The final `Record release validation result` job uses
+  `always()` and requires `prepare`, `cli-validation` and `live-acceptance` with
+  no `continue-on-error`; it updates those same check runs to terminal `success`
+  only when all three pass, otherwise `failure` (and fails the job). Ordinary
+  `ci.yml` keeps the `Tests` job name for normal PRs and uses `Release PR checks`
+  on generated release PRs, so only the release workflow owns the required
+  `Tests` result there. Its release-branch gate still requires that exact
+  candidate `Release validation` check, so pending/approved, failed, cancelled
+  or skipped gate state blocks merge. Keep the existing required `Tests` check
+  in branch protection/rulesets for PR merges; the live gate remains a
+  release-only lane, not a normal feature PR check.
 
 ### New coverage rule
 

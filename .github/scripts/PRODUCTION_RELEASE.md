@@ -29,20 +29,26 @@ publish or push to `main`.
 
 The same workflow then validates that exact release pull request commit with
 `cli.yml` (`full_suite: true`) and the disposable `vendor-2` YAML
-live-acceptance gate (`yaml-live-acceptance.yml`). Only after both jobs succeed does its
-evidence job publish `Release validation` and the required `Tests` check runs on
-the exact candidate SHA through the Checks API. It does not add a workflow job
-named `Tests`. Because a bot-created pull request does not trigger ordinary
+live-acceptance gate (`yaml-live-acceptance.yml`). After opening the pull
+request it creates pending `Release validation` and `Tests` check runs on the
+exact candidate SHA through the Checks API, then its `always()` evidence job
+updates those same check runs in place to a terminal result: `success` only
+when `prepare`, full CLI validation and live acceptance all succeed, otherwise
+`failure` and a failed evidence job. It does not add a workflow job named
+`Tests`. Because a bot-created pull request does not trigger ordinary
 `pull_request` CI, this automatic check publication is the supported path; no
-manual `Tests` rerun is needed. Ordinary release-branch `Tests` in `ci.yml`
-still verifies the exact head SHA has the successful `Release validation` check
-tied to a successful trusted-main `release-prod.yml` run, so checks from an
-older commit cannot satisfy an updated branch. Merging the pull request is the
-release authorization. If validation fails or `main` advances, close the pull
-request and run `Release: Prepare production release` again. An abandoned branch is reused only if
-its previous PRs are closed and unmerged, its commit is the automation-owned
-version-only bump, and the tag does not exist. An exact SHA lease prevents
-overwriting a concurrently changed branch.
+manual `Tests` rerun is needed. Ordinary `ci.yml` keeps the job name `Tests` for
+normal PRs and main pushes, but names its aggregate `Release PR checks` on
+generated `release/v*` pull requests so it cannot race or duplicate the
+authoritative `Tests` check. On release branches that ordinary aggregate still
+verifies the exact head SHA has the completed successful `Release validation`
+check tied to a completed successful trusted-main `release-prod.yml` run, so
+checks from an older commit cannot satisfy an updated branch. Merging the pull
+request is the release authorization. If validation fails or `main` advances,
+close the pull request and run `Release: Prepare production release` again. An
+abandoned branch is reused only if its previous PRs are closed and unmerged,
+its commit is the automation-owned version-only bump, and the tag does not
+exist. An exact SHA lease prevents overwriting a concurrently changed branch.
 
 `release-finalize.yml` runs on a `main` push that changes the version files. It
 compares `cli/package.json` with its parent commit, verifies the lockfile
