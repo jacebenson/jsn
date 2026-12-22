@@ -10,9 +10,12 @@
  * --expect-update-set, so an operator (or an agent) met the requirement as a
  * failed write. Help is where that requirement belongs: named on the command
  * that needs it, before the write is attempted.
+ *
+ * `runs` is set for a command that is itself the write (rest, eval, graphql): it
+ * is refused without the flags whatever it changes, so the note names those runs.
  */
-export const mutationContextHelp = ({ selects }) => [
-  'Noninteractive customization writes need --expect-scope and --expect-update-set.',
+export const mutationContextHelp = ({ selects, runs }) => [
+  `${runs ? `Every noninteractive ${runs} needs` : 'Noninteractive customization writes need'} --expect-scope and --expect-update-set.`,
   ...(selects ? ['jsn selects both first and leaves them selected.'] : []),
   '--force does not replace either flag.',
 ].join('\n');

@@ -28,9 +28,14 @@ function requiresMutationContext(path) {
   if (caps.mutationContextFlags?.[path.slice(1).join(' ')]?.length) return true;
   return !exempt.some((sub) => sub.split(' ').every((part, index) => path[index + 1] === part));
 }
-// A command given the update set it acts on (updatesets complete <name>) selects nothing.
-const mutationContextNote = path => requiresMutationContext(path)
-  && mutationContextHelp({ selects: !collectCapabilities().get(path[0])?.mutationContextNamedSetSubcommands?.includes(path[1]) });
+const mutationContextNote = path => {
+  if (!requiresMutationContext(path)) return '';
+  const caps = collectCapabilities().get(path[0]) || {};
+  // A command that is itself the write needs the flags on every run. The note leaves out an exempt flag (eval --sandbox): that run prints nothing, so it cannot replace a real one.
+  const runs = caps.mutationSubcommands?.includes('') && (caps.mutationContextReadMethods ? 'POST, PUT, PATCH or DELETE' : 'run');
+  // A command given the update set it acts on (updatesets complete <name>) selects nothing.
+  return mutationContextHelp({ runs, selects: !caps.mutationContextNamedSetSubcommands?.includes(path[1]) });
+};
 // --full is global, so the pages of creates and updates name it.
 const printsShortWrite = (node, path) => ['create', 'update'].includes(path.at(-1)) && !node.options.has('full') && isMutationCommand({ _: path });
 // Query shorthand belongs only to commands that declare the query option.
