@@ -10,6 +10,9 @@ const MAX_LEVELS = 8;
 const MAX_EXPLAINED = 5;
 // A condition on a regular entry counts only while this property is true. ServiceNow ships it off, usually with no row.
 const CONDITIONS = 'glide.identification_engine.enable_identifier_optional_condition';
+// Dynamic IRE identifies hardware classes with its own algorithms and leaves their rules unused, except in a class an admin excludes.
+const DYNAMIC = 'glide.identification_engine.dynamic_ire_enabled';
+const EXCLUDED = 'cmdb_dynamic_ire_skip_class';
 const TABLES = {
   cmdb_identifier: { by: 'applies_to', fields: ['sys_id', 'name', 'applies_to', 'independent', 'active'] },
   cmdb_identifier_entry: { by: 'identifier.applies_to', fields: ['sys_id', 'identifier', 'attributes', 'order', 'table', 'condition', 'active', 'exact_count_match', 'allow_fallback', 'allow_null_attribute', 'hybrid_entry_ci_criterion_attributes'] },
@@ -92,10 +95,21 @@ function describeStep(step, nodes, path = []) {
   return next.length === 1 && !path.includes(step.parent) ? `${text}, which is ${describeStep(next[0], nodes, [...path, step.parent])}` : `${text}${next.length > 1 ? ', which has its own choice of parents' : ''}`;
 }
 
-/** Whether regular entries' conditions count: true, false, or null when the property has no row this user can read. */
-async function conditionsApply(sdk) {
-  const [row] = await read(sdk, 'sys_properties', `name=${CONDITIONS}`, ['name', 'value'], 1).catch(() => []);
+/** A true or false property, or null when it has no row this user can read. */
+async function flag(sdk, name) {
+  const [row] = await read(sdk, 'sys_properties', `name=${name}`, ['name', 'value'], 1).catch(() => []);
   return row ? isTrue(row.value) : null;
+}
+
+/** Which of these classes Dynamic IRE identifies. `on` is null when the property has no row this user can read, as on a release without it. */
+async function dynamicIre(sdk, chains) {
+  const hardware = [...chains].filter(([, chain]) => chain.includes('cmdb_ci_hardware'));
+  if (!hardware.length) return { on: false, classes: [], hardware: false };
+  const on = await flag(sdk, DYNAMIC);
+  if (!on) return { on, classes: [], hardware: true };
+  const rows = await read(sdk, EXCLUDED, `classIN${unique(hardware.flatMap(([, chain]) => chain)).join(',')}^active=true`, ['class'], MAX_ROWS).catch(() => null);
+  const excluded = (rows || []).map(row => raw(row.class));
+  return { on, hardware: true, unread: !rows, classes: hardware.filter(([, chain]) => !chain.some(name => excluded.includes(name))).map(([name]) => name) };
 }
 
 export async function showIdentifiers(sdk, name, options) {
@@ -155,7 +169,8 @@ async function walk(sdk, name, { all = false } = {}) {
   }
   const conditional = listed.flatMap(item => item.entries).filter(entry => entry.condition);
   const regular = conditional.filter(entry => entry.type === 'regular' && (all || entry.active));
-  const applies = regular.length ? await conditionsApply(sdk) : null;
+  const applies = regular.length ? await flag(sdk, CONDITIONS) : null;
+  const engine = await dynamicIre(sdk, chains), dynamic = engine.classes.includes(name);
   for (const entry of conditional) entry.condition_applies = entry.type === 'regular' ? applies : true;
   if (regular.length && !applies) warnings.push(`${applies === false ? `${CONDITIONS} is false, so IRE ignores` : `${CONDITIONS} is not set, or you cannot read it. ServiceNow's default is false, which makes IRE ignore`} the condition on a regular entry.`);
   const visible = rows => (all ? rows : rows.filter(row => row.active));
@@ -169,8 +184,13 @@ async function walk(sdk, name, { all = false } = {}) {
   const main = others(parentRules);
   const own = rule?.class === name;
   const direct = nodes.get(name).steps;
+  const byEngine = parentRules.length ? unique(steps.map(step => step.parent)).filter(key => engine.classes.includes(key) && key !== name) : [];
+  if (engine.unread) warnings.push(`${EXCLUDED} could not be read, so a class excluded from Dynamic IRE would look the same here.`);
+  if (engine.on === null) warnings.push(`${DYNAMIC} is not set, or you cannot read it. Where it is true, IRE identifies hardware classes without these rules.`);
+  if (byEngine.length) warnings.push(`Dynamic IRE is on, so IRE identifies ${byEngine.slice(0, MAX_EXPLAINED).join(', ')}${byEngine.length > MAX_EXPLAINED ? ` and ${byEngine.length - MAX_EXPLAINED} more parent class(es)` : ''} without the rule shown for the parent.`);
   const explanation = [];
-  if (rule) {
+  if (dynamic) explanation.push(`Dynamic IRE is on and identifies ${name} with its own algorithms${rule ? `, so the ${own ? 'rule' : `inherited ${rule.class} rule`} below is not used. It applies only where Dynamic IRE is off, or where ${EXCLUDED} excludes the class` : ''}.`);
+  else if (rule) {
     explanation.push(`${name} ${own ? 'has its own rule' : `inherits the ${rule.class} rule`}, which is ${rule.independent ? 'independent: IRE needs only the attributes below' : 'dependent: IRE must identify a parent CI first'}.`);
     if (fallback.length) explanation.push(`If no entry matches, IRE may fall back to the ${fallback.map(item => item.class).join(', then ')} rule.`);
   }
@@ -179,6 +199,7 @@ async function walk(sdk, name, { all = false } = {}) {
 
   return {
     class: name,
+    dynamic_ire: engine.hardware && !engine.on ? engine.on : dynamic,
     rule: rule ? { ...shape(rule), inherited: !own } : null,
     fallback_rules: fallback.map(shape),
     parents: steps.map(({ level: at, class: key, kind, parent, parent_independent, defined_on, type, parentFirst, sys_id }) => ({ level: at, class: key, kind, parent, parent_independent, defined_on,

@@ -60,6 +60,28 @@ test('cmdb identifiers show lists the rule that applies, own or inherited, with 
     const set = await mock.run(['cmdb', 'identifiers', 'show', 'CMDB_CI_LINUX_SERVER']);
     assert.deepEqual([set.data.class, set.data.rule.entries[1].condition_applies, set.data.warnings.filter(text => /optional_condition/.test(text)).length], ['cmdb_ci_linux_server', applies, warned]);
   }
+
+  // Dynamic IRE identifies hardware without the rule, unless the class or one it extends is excluded. Only an unset property is unknown.
+  const DYNAMIC = 'glide.identification_engine.dynamic_ire_enabled', dynamicWarning = result => result.data.warnings.filter(text => /dynamic_ire_enabled|Dynamic IRE/.test(text));
+  assert.deepEqual([linux.data.dynamic_ire, dynamicWarning(linux).length, /IRE needs only the attributes below/.test(linux.data.explanation[0])], [null, 1, true]);
+  const engine = async (value, excluded, name = 'cmdb_ci_linux_server') => {
+    mock.tables.set('sys_properties', [{ sys_id: hex(8), name: DYNAMIC, value }]);
+    mock.tables.set('cmdb_dynamic_ire_skip_class', excluded);
+    return mock.run(['cmdb', 'identifiers', 'show', name, '--styled']).then(async styled => ({ ...await mock.run(['cmdb', 'identifiers', 'show', name]), text: styled.stdout }));
+  };
+  const skip = (name, active = 'true') => ({ sys_id: hex(7), class: name, active });
+  const on = await engine('true', []);
+  assert.deepEqual([on.data.dynamic_ire, on.data.rule.class, dynamicWarning(on)], [true, 'cmdb_ci_hardware', []]);
+  assert.match(on.text, /^Dynamic IRE is on and identifies cmdb_ci_linux_server with its own algorithms, so the inherited cmdb_ci_hardware rule below is not used/);
+  for (const [value, excluded, expected] of [['false', [], false], ['true', [skip('cmdb_ci_server')], false], ['true', [skip('cmdb_ci_server', 'false')], true], ['true', [skip('cmdb_ci_storage_server')], true]]) {
+    const result = await engine(value, excluded);
+    assert.deepEqual([result.data.dynamic_ire, dynamicWarning(result), /IRE needs only the attributes below/.test(result.text)], [expected, [], !expected], JSON.stringify([value, excluded]));
+  }
+  // A class outside hardware keeps its rule, and its hardware parent is named.
+  const onTomcat = await engine('true', [], 'cmdb_ci_app_server_tomcat');
+  assert.deepEqual([onTomcat.data.dynamic_ire, dynamicWarning(onTomcat)], [false, ['Dynamic IRE is on, so IRE identifies cmdb_ci_hardware without the rule shown for the parent.']]);
+  mock.tables.delete('sys_properties');
+
   const all = await mock.run(['cmdb', 'identifiers', 'show', 'cmdb_ci_linux_server', '--all']);
   assert.deepEqual([all.data.rule.entries.map(entry => [entry.order, entry.active]), all.data.rule.related.length, all.data.hidden], [[[100, true], [200, true], [400, true], [500, false], [1000, true]], 2, { rules: 0, entries: 0, related: 0 }]);
 

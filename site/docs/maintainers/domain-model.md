@@ -417,6 +417,12 @@ regular entry only when `glide.identification_engine.enable_identifier_optional_
 true, and null when that property has no row this user can read. Rows an ACL hides look the same
 as none, so a missing rule is reported as none "that you can read".
 
+`dynamic_ire` is true when `glide.identification_engine.dynamic_ire_enabled` is true, the class is
+or extends `cmdb_ci_hardware`, and no active `cmdb_dynamic_ire_skip_class` row excludes it or a
+class it extends. IRE then identifies it without the rule shown, and the explanation says so. It is
+null when the property has no row this user can read, which is also how a release without Dynamic
+IRE looks.
+
 Inactive rules and entries are counted in `hidden`, and `--all` lists them. A read that fails
 or omits a column fails the command; it is never shown as "no rule". Conditions are reported,
 not evaluated.
