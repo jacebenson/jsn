@@ -18,7 +18,7 @@ const entry = (id, identifier, order, table, attributes, extra) => ({ sys_id: he
 const CI = ['cmdb_ci', 'cmdb'];
 const TABLES = {
   sys_db_object: [['cmdb'], CI, ['cmdb_ci_hardware', ...CI], ['cmdb_ci_laptop', 'cmdb_ci_hardware', ...CI], ['cmdb_ci_tablet', 'cmdb_ci_laptop', 'cmdb_ci_hardware', ...CI], ['cmdb_ci_appl', ...CI], ['cmdb_ci_widget', ...CI], ['cmdb_serial_number'], ['cmdb_key_value'], ['u_parts']].map(names => classRow(...names)),
-  sys_dictionary: [...columns('cmdb_ci', ['name'], ['serial_number'], ['ip_address'], ['mac_address'], ['install_status', 'integer']), ...columns('cmdb_serial_number', ['serial_number'], ['valid', 'boolean'], ['cmdb_ci', 'reference', 'cmdb_ci']),
+  sys_dictionary: [...columns('cmdb_ci', ['name'], ['serial_number'], ['ip_address'], ['mac_address'], ['install_status', 'integer'], ['duplicate_of', 'reference', 'cmdb_ci']), ...columns('cmdb_serial_number', ['serial_number'], ['valid', 'boolean'], ['cmdb_ci', 'reference', 'cmdb_ci']),
     ...columns('cmdb_key_value', ['key'], ['value'], ['configuration_item', 'reference', 'cmdb_ci'], ['owner', 'reference', 'sys_user'], ['tablet', 'reference', 'cmdb_ci_tablet'], ['widget', 'reference', 'cmdb_ci_widget']), ...columns('u_parts', ['name'])],
   cmdb_identifier: [rule(HARDWARE, 'cmdb_ci_hardware', 'true'), rule(LAPTOP, 'cmdb_ci_laptop', 'true'), rule(APPL, 'cmdb_ci_appl', 'false')],
   cmdb_identifier_entry: [entry(10, HARDWARE, 100, 'cmdb_ci_hardware', 'serial_number', { condition: 'install_status!=100^EQ' }), entry(11, HARDWARE, 200, 'cmdb_ci_hardware', 'name'),
@@ -97,6 +97,9 @@ export async function identifiersFile(t) {
   const unused = await viewer('plan', save(parts('tablet', 'widget')));
   assert.deepEqual([unused.exit, unused.data?.counts.added, unused.data?.warnings], [0, 2, ['related_entries[1] (order 201): cmdb_key_value.widget points at cmdb_ci_widget, which no cmdb_ci_laptop CI is, so IRE would never use this entry for the class.']], unused.stdout);
 
+  // Every CI class has duplicate_of, a reference to a CI, which does not make another class a lookup table.
+  assert.match((await viewer('plan', save({ ...laptop, entries: [{ ...serial, table: 'cmdb_ci_widget', condition: '' }] }))).envelope.error, /^1 problem.*\n- entries\[0\] \(order 100\): cmdb_ci_widget has no reference column to cmdb_ci_laptop/);
+
   // Every problem comes back at once, each with its table.
   const add = (row, extra = {}) => ({ ...laptop, ...extra, entries: [serial, own, old, ...row] });
   const wrong = add([{ order: 200, table: 'cmdb_ci_laptop', attributes: ['serial_numbr'] }, { order: 300, table: 'cmdb_nope', attributes: ['name'] }, { order: 400, table: 'u_parts', attributes: ['name'], allow_fallback: true }, { order: 'soon', table: 'cmdb_ci_laptop', attributes: ['model_id.name'], condition: 'nope=1' },
@@ -113,7 +116,7 @@ export async function identifiersFile(t) {
   const bare = { name: 'Widget rule', independent: false }, row = { order: 100, table: 'cmdb_ci_widget', attributes: ['name'] };
   for (const [given, text] of [[{ ...laptop, rule: { name: 'Second rule' } }, /already has the identification rule/], [{ class: 'cmdb_ci_widget', rule: bare, entries: [row] }, /no containment or hosting rule that you can read covers cmdb_ci_widget/],
     [{ class: 'cmdb_ci_widget', rule: { ...bare, independent: true }, entries: [{ ...row, active: false }] }, /needs at least one active entry/],
-    [{ class: 'cmdb_ci_nope', rule: bare, entries: [row] }, /cmdb_ci_nope is not a class whose table and parents you can read/], [{ ...laptop, entries: [serial, serial] }, /is in the file twice/],
+    [{ class: 'cmdb_ci_nope', rule: bare, entries: [row] }, /^1 problem.*\n- cmdb_ci_nope is not a class whose table and parents you can read\.$/], [{ ...laptop, entries: [serial, serial] }, /is in the file twice/],
     [{ ...laptop, entries: [{ ...serial, main_attributes: ['name'], hybrid_entry_ci_criterion_attributes: ['wheels'] }] }, /main_attributes needs main_table[\s\S]*cmdb_ci_laptop has no column wheels \(hybrid_entry/], [{ ...laptop, entries: ['serial_number', { order: 400, table: 5, attributes: ['name'] }] }, /^2 problem.*\n- entries\[0\] must be an object\.\n- entries\[1\] \(order 400\): table must be text, not 5\.$/], [{ ...laptop, rule: { ...laptop.rule, name: 'x'.repeat(41) } }, /name is 41 characters long, and the column holds 40/],
     [{ rule: bare }, /must name its CI class/], [{ class: 'cmdb_ci_widget', rules: [] }, /unknown key\(s\): rules/]]) {
     const refused = await viewer('plan', save(given));
@@ -141,6 +144,14 @@ export async function identifiersFile(t) {
   Object.assign(mock.tables.get('cmdb_identifier_entry')[5], { active: 'false', allow_fallback: 'true' });
   mock.tables.get('cmdb_identifier')[2].independent = 'true';
   assert.equal((await viewer('plan', save((await viewer('export', 'cmdb_ci_appl')).envelope))).data?.action, 'none');
+  // A change to that rule is refused, because the platform refuses to save it. The export says that the rule is not the one in force.
+  const loose = await viewer('export', 'cmdb_ci_appl');
+  assert.match(JSON.stringify(loose.envelope.meta.warnings), /the rule cmdb_ci_appl owns, but it has no active entry that you can read\./);
+  assert.match((await viewer('plan', save({ ...loose.data, rule: { ...loose.data.rule, description: 'Edited' } }))).envelope.error, /\n- entries\[0\] \(order 100\): allow_fallback needs a dependent rule, .*Set allow_fallback to false\.\n/);
+  assert.equal((await viewer('plan', save({ ...loose.data, entries: [...loose.data.entries, { order: 200, table: 'cmdb_ci_appl', attributes: ['serial_number'] }] }))).data?.counts.added, 1);
+  mock.tables.get('cmdb_identifier')[2].active = 'false';
+  assert.match(JSON.stringify((await viewer('export', 'cmdb_ci_appl')).envelope.meta.warnings), /but it is inactive\. jsn cmdb identifiers show cmdb_ci_appl shows/);
+  mock.tables.get('cmdb_identifier')[2].active = 'true';
   // Only a dependent rule may hold a fallback entry, so a rule turning dependent is written before its entries.
   assert.deepEqual((await viewer('plan', save({ ...appl, entries: [{ ...appl.entries[0], allow_fallback: false }] }))).data?.changes.map(change => [change.kind, change.fields]), [['rule', { independent: 'false' }], ['entry', { active: 'true', allow_fallback: 'false' }]]);
   mock.tables.get('cmdb_identifier').push(rule(hex(9), 'cmdb_ci_laptop', 'true'));
@@ -150,7 +161,8 @@ export async function identifiersFile(t) {
   // Neither verb is a write for the guards. A rule in another application is a warning, because the write would be refused.
   for (const name of ['export', 'plan']) assert.deepEqual([isMutationCommand({ _: ['cmdb', 'identifiers', name] }), needsMutationContext({ _: ['cmdb', 'identifiers', name] })], [false, false], name);
   mock.tables.get('cmdb_identifier')[1].sys_scope = hex(77);
-  assert.match((await viewer('plan', save(edited))).data.warnings.join('\n'), /belong to more than one application/);
+  assert.deepEqual((await viewer('plan', save(edited))).data.warnings, []);
+  assert.match((await viewer('plan', save({ ...edited, rule: { ...laptop.rule, description: 'Serial first' } }))).data.warnings.join('\n'), /belong to more than one application/);
   assert.match((await viewer('plan', save({ class: 'cmdb_ci_laptop', rule: { ...laptop.rule, description: 'Serial first' } }))).data.warnings.join('\n'), /belongs to another application/);
   reset();
 
@@ -169,12 +181,12 @@ export async function identifiersFile(t) {
   assert.match(renamed.envelope.error, /^2 problem.*\n- entries\[1\] \(order 200\): table is still cmdb_ci_laptop, the class this file was exported from\. Set it to cmdb_ci_tablet\.\n- entries\[2\]/);
   const moved = await viewer('plan', save({ ...laptop, class: 'cmdb_ci_tablet', entries: laptop.entries.map(row => ({ ...row, table: row.table === 'cmdb_ci_laptop' ? 'cmdb_ci_tablet' : row.table })) }));
   assert.match(moved.data?.warnings.join('\n'), /exported from the cmdb_ci_laptop rule, which stays as it is/);
-  assert.doesNotMatch(moved.stdout, /no longer exists/);
+  assert.doesNotMatch(moved.stdout, /that you can read is stored/);
   assert.match((await viewer('export', 'cmdb_ci_widget')).envelope.error, /^Identification rule not found: cmdb_ci_widget$/);
   mock.tables.set('cmdb_identifier', mock.tables.get('cmdb_identifier').filter(item => item.sys_id !== LAPTOP));
   const gone = await viewer('plan', save(laptop));
   assert.deepEqual([gone.data?.action, gone.data?.counts.added], ['create', 4], gone.stdout);
-  assert.match(gone.data.warnings.join('\n'), /no longer exists, so a new one would be created/);
+  assert.match(gone.data.warnings.join('\n'), /^No rule 0+2 that you can read is stored, so a new one would be created.*would make a second one/);
   assert.deepEqual(mock.writes(), []);
   reset();
   return { mock, site, reset, viewer, file, save, laptop, edited, ids: { LAPTOP } };
