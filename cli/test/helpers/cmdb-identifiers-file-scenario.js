@@ -68,6 +68,7 @@ export async function identifiersFile(t) {
   assert.deepEqual([plan.data.action, plan.data.counts, plan.data.kept.map(row => row.sys_id), plan.data.target], ['update', { added: 1, changed: 1, deleted: 0 }, [old.sys_id], { scope: 'global', update_set: 'Fixture Set' }]);
   assert.deepEqual(plan.data.changes.map(change => change.change), ['+ entry 300: cmdb_ci_laptop mac_address,name', '~ entry 200: cmdb_ci_laptop serial_number: attributes "serial_number" -> "serial_number,name"']);
   assert.deepEqual(plan.data.after.rule.entries.map(row => [row.order, row.attributes]), [[100, ['serial_number']], [200, ['serial_number', 'name']], [300, ['mac_address', 'name']]]);
+  assert.ok(!('scopes' in plan.data));
   assert.match((await viewer('plan', file, '--styled')).stdout, /1 row added, 1 changed, 0 deleted; nothing written[\s\S]*Not in the file, and kept[\s\S]*Scope global; update set Fixture Set[\s\S]*Afterwards[\s\S]*300 {2}mac_address, name/);
   assert.deepEqual((await viewer('plan', file, '--delete-missing')).data.counts, { added: 1, changed: 1, deleted: 1 });
   site.lost = true;
@@ -87,12 +88,14 @@ export async function identifiersFile(t) {
   assert.deepEqual([refusal.exit, refusal.envelope.code], [2, 'usage_error']);
   for (const text of expected) assert.match(refusal.envelope.error, text);
   assert.match(refusal.envelope.error, new RegExp(`^${refusal.envelope.error.split('\n').length - 1} problem`));
+  assert.doesNotMatch(refusal.envelope.error, /same priority 100/);
   // An existing rule is never made twice, a dependent class needs a parent rule, and an active rule needs an active entry.
   const bare = { name: 'Widget rule', independent: false }, row = { order: 100, table: 'cmdb_ci_widget', attributes: ['name'] };
   for (const [given, text] of [[{ ...laptop, rule: { name: 'Second rule' } }, /already has the identification rule/], [{ class: 'cmdb_ci_widget', rule: bare, entries: [row] }, /no containment or hosting rule that you can read covers cmdb_ci_widget/],
     [{ class: 'cmdb_ci_widget', rule: { ...bare, independent: true }, entries: [{ ...row, active: false }] }, /needs at least one active entry/],
     [{ class: 'cmdb_ci_nope', rule: bare, entries: [row] }, /cmdb_ci_nope is not a class whose table and parents you can read/], [{ ...laptop, entries: [serial, serial] }, /is in the file twice/],
-    [{ ...laptop, entries: [{ ...serial, main_attributes: ['name'], hybrid_entry_ci_criterion_attributes: ['wheels'] }] }, /main_attributes needs main_table[\s\S]*cmdb_ci_laptop has no column wheels \(hybrid_entry/], [{ rule: bare }, /must name its CI class/], [{ class: 'cmdb_ci_widget', rules: [] }, /unknown key\(s\): rules/]]) {
+    [{ ...laptop, entries: [{ ...serial, main_attributes: ['name'], hybrid_entry_ci_criterion_attributes: ['wheels'] }] }, /main_attributes needs main_table[\s\S]*cmdb_ci_laptop has no column wheels \(hybrid_entry/], [{ ...laptop, entries: ['serial_number', { order: 400, table: 5, attributes: ['name'] }] }, /^2 problem.*\n- entries\[0\] must be an object\.\n- entries\[1\] \(order 400\): table must be text, not 5\.$/], [{ ...laptop, rule: { ...laptop.rule, name: 'x'.repeat(41) } }, /name is 41 characters long, and the column holds 40/],
+    [{ rule: bare }, /must name its CI class/], [{ class: 'cmdb_ci_widget', rules: [] }, /unknown key\(s\): rules/]]) {
     const refused = await viewer('plan', save(given));
     assert.deepEqual([refused.exit, refused.ok], [2, false]);
     assert.match(refused.envelope.error, text);
@@ -105,12 +108,21 @@ export async function identifiersFile(t) {
   // What is stored already, a blank order or a stray newline, is no change and no problem.
   Object.assign(mock.tables.get('cmdb_identifier_entry')[3], { order: '' });
   mock.tables.get('cmdb_identifier')[1].description = 'Two lines\n';
-  assert.equal((await viewer('plan', save((await viewer('export', 'cmdb_ci_laptop')).envelope))).data?.action, 'none');
+  const blank = (await viewer('export', 'cmdb_ci_laptop')).data;
+  assert.equal((await viewer('plan', save({ ...blank, entries: blank.entries.map(item => ({ ...item, condition: item.condition.replace(/\^EQ$/, '') })) }))).data?.action, 'none');
+  assert.equal((await viewer('plan', save({ ...blank, entries: blank.entries.map(item => (item.order === null ? { ...item, attributes: ['name'] } : item)) }))).data?.counts.changed, 1);
   assert.match((await viewer('plan', save(add([{ order: null, table: 'cmdb_ci_laptop', attributes: ['name'] }])))).envelope.error, /^1 problem.*\n- entries\[3\] \(order null\) needs order\.$/);
   reset();
   // A tie that is already stored does not block another edit. A class with two rules is not guessed at.
   mock.tables.get('cmdb_identifier_entry')[3].order = '100';
   assert.equal((await viewer('plan', save({ ...laptop, entries: [{ ...serial, order: 100 }, { ...own, order: 100, attributes: ['name'] }, { ...old, active: true }] }))).data?.counts.changed, 2);
+  // Nor does a stored fallback entry of an independent rule, or a stored rule with no active entry.
+  const appl = (await viewer('export', 'cmdb_ci_appl')).data;
+  Object.assign(mock.tables.get('cmdb_identifier_entry')[5], { active: 'false', allow_fallback: 'true' });
+  mock.tables.get('cmdb_identifier')[2].independent = 'true';
+  assert.equal((await viewer('plan', save((await viewer('export', 'cmdb_ci_appl')).envelope))).data?.action, 'none');
+  // Only a dependent rule may hold a fallback entry, so a rule turning dependent is written before its entries.
+  assert.deepEqual((await viewer('plan', save({ ...appl, entries: [{ ...appl.entries[0], allow_fallback: false }] }))).data?.changes.map(change => [change.kind, change.fields]), [['rule', { independent: 'false' }], ['entry', { active: 'true', allow_fallback: 'false' }]]);
   mock.tables.get('cmdb_identifier').push(rule(hex(9), 'cmdb_ci_laptop', 'true'));
   assert.equal((await viewer('export', 'cmdb_ci_laptop')).envelope.code, 'ambiguous');
   reset();
@@ -129,5 +141,11 @@ export async function identifiersFile(t) {
   const fresh = await viewer('plan', save(tablet.envelope));
   assert.deepEqual([fresh.data.action, fresh.data.counts, fresh.data.after.rule.class], ['create', { added: 4, changed: 0, deleted: 0 }, 'cmdb_ci_tablet']);
   assert.match(fresh.data.warnings.join('\n'), /inherits the cmdb_ci_laptop rule now/);
+  // The new rule starts inactive and is switched on last, so the class keeps its inherited rule until every entry is in.
+  assert.deepEqual([fresh.data.changes[0].fields.applies_to, fresh.data.changes[0].fields.active, fresh.data.changes.at(-1).fields], ['cmdb_ci_tablet', 'false', { active: 'true' }]);
+  mock.tables.set('cmdb_identifier', mock.tables.get('cmdb_identifier').filter(item => item.sys_id !== LAPTOP));
+  const gone = await viewer('plan', save(laptop));
+  assert.deepEqual([gone.data?.action, gone.data?.counts.added], ['create', 4], gone.stdout);
+  assert.match(gone.data.warnings.join('\n'), /no longer exists, so a new one would be created/);
   assert.deepEqual(mock.writes(), []);
 }
