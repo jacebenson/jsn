@@ -8,6 +8,30 @@ const ref = (value, display_value) => ({ value, display_value });
 const LINUX = hex(1), LINUX_VIP = hex(2), SSH = hex(3), SSH_ALT = hex(4), PORT_22 = hex(5), PORT_2222 = hex(6), PROBE = hex(7), PATTERN = hex(8), FN_ALL = hex(9), FN_SSH = hex(10), BEHAVIOR = hex(11), RUN = hex(12), OPERATION = hex(15);
 const PROFILES = { fixture: { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', read_only: true } };
 
+// Quotes hold braces and escaped quotes, one step runs its operation through an IF, and its other branch is a nop.
+const body = name => `pattern {
+  name = "${name}"
+  step {
+    name = "Read hostname"
+    runcmd_to_var {
+      cmd = "echo \\"{ not a block }\\""
+      var_names = "host"
+      parsing_strategy = regex_parsing { regex = "(\\\\w+)" }
+    }
+  }
+  step {
+    name = "Call API"
+    if {
+      condition = eq { get_attr {"enabled"} "true" }
+      on_true = custom_operation {
+        sys_id_op = "${OPERATION}"
+        parsing_strategy = custom_parsing_strategy { sys_id = "${hex(56)}" }
+      }
+      on_false = nop {}
+    }
+  }
+}`;
+
 const TABLES = {
   discovery_classy: [
     { sys_id: LINUX, name: 'Fixture Linux', sys_class_name: 'discovery_classy_unix', table: 'cmdb_ci_linux_server', order: '110', active: 'true', disabled: 'false', match_criteria: 'Any', script: '' },
@@ -15,8 +39,8 @@ const TABLES = {
   discovery_class_criteria: [{ sys_id: hex(20), classy: ref(LINUX, 'Fixture Linux'), name: 'name', operator: ref('equals', 'equals'), value: 'Linux' }],
   discovery_classifier_probe: [{ sys_id: hex(21), classy: ref(LINUX, 'Fixture Linux'), child: ref(PROBE, 'Fixture Pattern Launcher'), pattern: ref(PATTERN, 'Fixture Linux Pattern'), phase: ref('exploration', 'Exploration'), active: 'true' }],
   sa_pattern: [
-    { sys_id: PATTERN, name: 'Fixture Linux Pattern', ci_type: ref('cmdb_ci_linux_server', 'Linux Server'), cpattern_type: ref('1', 'Infrastructure'), active: 'true', sys_scope: ref(hex(16), 'Global'), ndl: 'pattern { BODY }' },
-    { sys_id: hex(17), name: 'Fixture Web Pattern', ci_type: ref('cmdb_ci_web_server', 'Web Server'), cpattern_type: ref('2', 'Application'), active: 'false', sys_scope: ref(hex(16), 'Global'), ndl: 'pattern { BODY }' }],
+    { sys_id: PATTERN, name: 'Fixture Linux Pattern', ci_type: ref('cmdb_ci_linux_server', 'Linux Server'), cpattern_type: ref('1', 'Infrastructure'), active: 'true', sys_scope: ref(hex(16), 'Global'), ndl: body('Fixture Linux Pattern') },
+    { sys_id: hex(17), name: 'Fixture Web Pattern', ci_type: ref('cmdb_ci_web_server', 'Web Server'), cpattern_type: ref('2', 'Application'), active: 'false', sys_scope: ref(hex(16), 'Global'), ndl: body('Fixture Web Pattern') }],
   sa_pattern_prepost_script: [
     { sys_id: hex(50), name: 'Fixture set hostname', when_to_exec: ref('pre', 'Pre sensor'), execution_type: ref('sync', 'Sync'), order: '100', active: 'true', pattern: `${hex(17)},${PATTERN}`, script: 'rtrn = payload;' },
     { sys_id: hex(51), name: 'Fixture add tags', when_to_exec: ref('post', 'Post sensor'), execution_type: ref('sync', 'Sync'), order: '200', active: 'false', pattern: `${PATTERN},${hex(18)}`, script: '' },
@@ -42,8 +66,8 @@ const TABLES = {
 };
 
 // The shared mock has no LIKE; this answers it, and says "Invalid table" for a table the instance lacks.
-async function world(t, { missing = [], route } = {}) {
-  const mock = await createYamlWorkflowMock(t, { profiles: PROFILES, tables: TABLES, route: req => {
+async function world(t, { missing = [], tables = {}, route } = {}) {
+  const mock = await createYamlWorkflowMock(t, { profiles: PROFILES, tables: { ...TABLES, ...tables }, route: req => {
     const table = req.pathname.match(/^\/api\/now\/table\/([^/]+)$/)?.[1];
     const reply = route?.(req, table);
     if (reply) return reply;
@@ -100,13 +124,36 @@ test('discovery records show what each is connected to, in both directions, on a
   assert.deepEqual(pattern.data.triggered_by.map(c => [c.classifier.name, c.probe.name, c.phase]), [['Fixture Linux', 'Fixture Pattern Launcher', 'exploration']]);
   const csv = await run('patterns', 'list', '--csv');
   assert.equal(csv.stdout.trim(), `sys_id,name,type,ci_type,active,scope\n${PATTERN},Fixture Linux Pattern,Infrastructure,cmdb_ci_linux_server,true,Global\n${hex(17)},Fixture Web Pattern,Application,cmdb_ci_web_server,false,Global`);
-  assert.ok(mock.requestsTo('GET', '/table/sa_pattern').every(r => !/ndl/.test(r.url)) && !/BODY/.test(text(pattern) + text(csv)));
+  assert.ok(mock.requestsTo('GET', '/table/sa_pattern').every(r => !/ndl/.test(r.url)) && !/Read hostname/.test(text(pattern) + text(csv)));
   // Ids the instance does not return are named, and a list column's second pattern is one of them here.
   const script = await run('prepost', 'show', 'Fixture add tags');
   assert.deepEqual([names(script.data.patterns), script.data.unreadable], [['Fixture Linux Pattern'], { patterns: [hex(18)] }], text(script));
   assert.deepEqual((await run('customops', 'show', 'Fixture Get HTTP')).data.parameters, [{ sys_id: hex(55), name: 'url', order: 1, mandatory: true, default_value: null }]);
   const parsers = [await run('customparsers', 'list'), await run('customparser', 'show', 'Fixture Key Value')];
   assert.deepEqual(parsers.map(r => /parse\(output\)/.test(text(r))), [false, true]);
+
+  { // What the steps run, counted from the bodies: no row for IF or nop, and a custom part goes by its record's name.
+    const operations = await run('patterns', 'operations');
+    assert.equal(operations.exit, 0, text(operations));
+    assert.deepEqual([operations.data.records, operations.data.patterns_scanned, operations.data.warnings], [[
+      { name: 'Fixture Get HTTP (custom)', uses: 2, patterns: 2, example: 'Fixture Linux Pattern > Call API' },
+      { name: 'runcmd_to_var', uses: 2, patterns: 2, example: 'Fixture Linux Pattern > Read hostname' }], 2, undefined]);
+    assert.deepEqual(names((await run('patterns', 'strategies', '--query', 'active=true')).data.records), ['Fixture Key Value (custom)', 'regex_parsing']);
+    const command = await run('patterns', 'operations', 'runcmd_to_var', '--limit', '1');
+    assert.deepEqual([command.data.examples, command.data.more], [[{ pattern: { sys_id: PATTERN, name: 'Fixture Linux Pattern' }, step: 'Read hostname',
+      block: 'runcmd_to_var {\n  cmd = "echo \\"{ not a block }\\""\n  var_names = "host"\n  parsing_strategy = regex_parsing { regex = "(\\\\w+)" }\n}' }], true], text(command));
+    for (const name of ['Fixture Get HTTP', 'Fixture Get HTTP (custom)', OPERATION]) assert.deepEqual((await run('patterns', 'operations', name)).data.examples.map(e => [e.step, e.block.split('\n')[0]]), Array(2).fill(['Call API', 'custom_operation {']), name);
+  }
+  { // Bodies are read a page at a time, the reply stays small, and a body that cannot be read is named and not counted.
+    const step = n => `step { name = "Step ${n}" operation_${n % 70} { ${Array.from({ length: 30 }, (_, line) => `line_${line} = "value"`).join('\n')} } }`;
+    const many = await world(t, { tables: { sa_pattern: Array.from({ length: 250 }, (_, n) => ({ sys_id: hex(1000 + n), name: `Fixture Pattern ${n}`, ndl: n === 7 ? 'pattern { step { name = "cut' : n === 8 ? '' : `pattern { ${step(n)} ${step(n + 1)} }` })) } });
+    const all = await many.run('patterns', 'operations');
+    assert.deepEqual([all.exit, all.data.records.length, all.data.total, all.data.patterns_scanned], [0, 30, 70, 250], text(all));
+    assert.match(all.data.warnings.join(' '), /1 pattern\(s\) have no readable body\. 1 pattern\(s\) could not be parsed and are not counted: Fixture Pattern 7 /);
+    assert.ok(all.stdout.length < 5000, `${all.stdout.length} characters`);
+    assert.deepEqual(many.mock.requestsTo('GET', '/table/sa_pattern').map(r => new URL(r.url).searchParams.get('sysparm_offset')), [null, '100', '200', '300']);
+    assert.match((await many.run('patterns', 'operations', 'operation_3')).data.examples[0].block, /\n… 10 more lines$/);
+  }
   assert.equal(mock.writes().length, 0);
 });
 
@@ -126,6 +173,7 @@ test('discovery names a table the instance lacks and never reads a denied, malfo
     if (mode === 'stray' && table === 'discovery_class_criteria') return json({ result: [{ sys_id: hex(20), classy: LINUX_VIP, name: 'name' }] });
     if (mode === 'twice' && table === 'discovery_classy') return json({ result: [{ sys_id: LINUX, name: 'Fixture Linux' }, { sys_id: LINUX_VIP, name: 'Fixture Linux' }] });
     if (mode === 'hidden' && table === 'cmdb_ip_service') return json({ result: TABLES.cmdb_ip_service.slice(0, 1) });
+    if (mode === 'unread' && table === 'sa_pattern') return json({ result: TABLES.sa_pattern.slice(0, req.query && /sysparm_offset/.test(req.url) ? 0 : 2).map(({ sys_id, name }) => ({ sys_id, name })) });
     if (mode === 'slow' && table === 'discovery_device_history') return failure(500, 'Transaction cancelled: maximum execution time exceeded');
     if (mode === 'no dictionary' && table === 'sys_dictionary') return failure(403, 'User Not Authorized');
     if (mode === 'empty dictionary' && table === 'sys_dictionary') return json({ result: [] });
@@ -166,6 +214,10 @@ test('discovery names a table the instance lacks and never reads a denied, malfo
   assert.match(hidden[0].data.warnings.join(), /patterns was not read/);
   const before = mock.requestsTo('GET', '/table/discovery_').length;
   await refused('limit', /1 to 100/, 'portprobes', 'show', 'fixture-ssh', '--limit', '101');
+  await refused('limit', /1 to 10 for examples/, 'patterns', 'operations', 'runcmd_to_var', '--limit', '11');
   assert.equal(mock.requestsTo('GET', '/table/discovery_').length, before);
+  assert.equal(mock.requestsTo('GET', '/table/sa_').length, 0);
+  await refused('none', /No operation .*nop.* in the steps of the 2 pattern\(s\) read/, 'patterns', 'operations', 'nop');
+  await refused('unread', /came back empty/, 'patterns', 'operations');
   assert.equal(mock.writes().length, 0);
 });

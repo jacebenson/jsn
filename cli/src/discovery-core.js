@@ -37,8 +37,10 @@ const checked = (table, rows) => {
   return rows;
 };
 
-export async function read(sdk, table, query, fields, limit, offset = 0) {
-  try { return checked(table, await sdk.listStrict(table, params(query, fields, limit, offset))); } catch (error) { throw absent(error) ? notInstalled(table, error) : error; }
+export async function read(sdk, table, query, fields, limit, offset = 0, display = 'all') {
+  const search = params(query, fields, limit, offset);
+  search.set('sysparm_display_value', display);
+  try { return checked(table, await sdk.listStrict(table, search)); } catch (error) { throw absent(error) ? notInstalled(table, error) : error; }
 }
 
 /** One record by sys_id or exact name; several with the name is ambiguous, never a guess. */
