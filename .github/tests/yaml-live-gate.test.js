@@ -364,7 +364,7 @@ test('reusable live workflow, release gate and PR template encode the required c
   assert.equal(cliValidation.with.ref, '${{ needs.prepare.outputs.sha }}');
   assert.equal(release.jobs.Tests, undefined);
   const evidence = release.jobs.evidence;
-  assert.equal(evidence.name, 'Record successful release validation');
+  assert.equal(evidence.name, 'Record release validation result');
   assert.deepEqual([...evidence.needs].sort(), ['cli-validation', 'live-acceptance', 'prepare']);
   assert.equal(evidence['continue-on-error'], undefined);
   assert.equal(evidence.permissions.checks, 'write');

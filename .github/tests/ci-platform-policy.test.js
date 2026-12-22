@@ -117,7 +117,7 @@ test('release cuts run full suite on all three platforms, and publishing waits f
   assert.equal(live.secrets, 'inherit');
   assert.equal(live['continue-on-error'], undefined);
   assert.equal(release.jobs.Tests, undefined);
-  assert.equal(release.jobs.evidence.name, 'Record successful release validation');
+  assert.equal(release.jobs.evidence.name, 'Record release validation result');
 
   const publish = workflow('publish-prod.yml');
   const publishValidation = publish.jobs.validation;

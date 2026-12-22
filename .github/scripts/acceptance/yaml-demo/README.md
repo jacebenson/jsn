@@ -45,10 +45,16 @@ node .github/scripts/acceptance/yaml-demo/run-all.mjs \
 Real non-admin Basic-auth profiles for scenarios that name actors (`profile:
 requester|approver|fulfiller`) come from a private 0600 actors file mapping each
 symbolic name to `{ profile, config_dir }`; `config_dir` is an isolated private
-0700 `XDG_CONFIG_HOME` root. The catalog helper provisions run-owned users,
-grants minimal roles, creates isolated Basic profiles, runs the scenario with
-`--actors-file`, and cleans users, role links, profiles and temp files in
-`finally` without printing passwords:
+0700 `XDG_CONFIG_HOME` root. The catalog helper provisions run-owned human users
+without a direct `web_service_access_only` override, grants the declared minimal
+roles, reads back exact raw identity/`web_service_access_only` plus direct and
+effective role evidence before any Basic login, creates isolated Basic profiles,
+runs the scenario with `--actors-file`, and cleans users, role links, profiles
+and temp files in `finally` without printing passwords. Provisioning failures
+before the callback retain structured allowlisted provisioning/cleanup evidence
+(including the cleanup result) and scrub generated secrets; `run-all.mjs`
+records that evidence as `actor_provisioning`/`actor_cleanup` in the failure
+aggregate.
 
 ```sh
 node .github/scripts/acceptance/yaml-demo/catalog-actors.mjs \
@@ -163,13 +169,19 @@ has only `workflow_call`, with one required exact input: `sha`, a full
   exact expected inventory.
 - **Gate visibility:** in `Release: Prepare production release`
   (`release-prod.yml`, dispatched from `main`), the reusable workflow is the
-  `Live YAML acceptance gate` job and the final
-  `Record successful release validation` job requires `prepare`,
-  `cli-validation` and `live-acceptance` with no `continue-on-error`. Only after
-  all three pass does it attach `Release validation` and required `Tests` checks
-  to the exact candidate SHA. Ordinary `Tests` on generated release branches
-  refuses to pass without that `Release validation` check, so pending/approved,
-  failed, cancelled or skipped gate state blocks merge. Keep the existing
+  `Live YAML acceptance gate` job. After creating the candidate PR, `prepare`
+  creates pending `Release validation` and required `Tests` checks on the exact
+  candidate SHA. The final `Record release validation result` job uses
+  `always()` and requires `prepare`, `cli-validation` and `live-acceptance` with
+  no `continue-on-error`; it updates those same check runs to terminal `success`
+  only when all three pass, otherwise `failure` (and fails the job). Existing
+  pending checks are still finalized to failure when `prepare` partially failed
+  if the candidate SHA is available. Ordinary `ci.yml` keeps the `Tests` job
+  name for normal PRs and uses `Release PR checks` on generated release PRs, so
+  only the release workflow owns the required `Tests` result there. The ordinary
+  aggregate runs affected-application checks only and never invokes the release
+  verifier; required `Tests` remains pending/failed unless release evidence
+  completes it successfully for the exact candidate SHA. Keep the existing
   required `Tests` check in branch protection/rulesets for PR merges; the live
   gate remains a release-only lane, not a normal feature PR check.
 
@@ -276,7 +288,8 @@ picker values and `context_user` unchanged after cleanup.
 
 ```sh
 node --test .github/scripts/acceptance/yaml-demo/runner.test.mjs \
-  .github/scripts/acceptance/yaml-demo/preflight.test.mjs
+  .github/scripts/acceptance/yaml-demo/preflight.test.mjs \
+  .github/scripts/acceptance/yaml-demo/catalog-actors.test.mjs
 ```
 
 The fixture fake CLI returns two profiles with the selected runtime profile
@@ -286,7 +299,11 @@ CLI call, live user mismatch refusal, missing visible admin role refusal, shared
 setup/cases/cleanup call counts and timings, cleanup after a failed case, actor
 profile/env isolation, private actors-file/config-dir permission refusals, and
 expected-denial `expect.ok:false`/`code` behavior including missing-envelope and
-unexpected-success failures. `JSN_YAML_DEMO_CLI` is the test-only CLI path seam.
+unexpected-success failures. Catalog actor tests cover human create payload
+without a direct WSAO override, pre-login identity/WSAO and direct/effective role
+readback evidence, clear mismatch refusal, partial-provisioning failure cleanup
+retention, and scrubbed secrets. `JSN_YAML_DEMO_CLI` is the test-only CLI path
+seam.
 
 
 ## Catalog approval lifecycle scenario

@@ -94,7 +94,7 @@ jobs:
         if: matrix.lint
         run: node ../.github/scripts/check-test-budget.mjs "${{ runner.temp }}/jsn-test-count.json" 1000
       - name: Verify YAML acceptance runner
-        run: node --test ../.github/scripts/acceptance/yaml-demo/preflight.test.mjs ../.github/scripts/acceptance/yaml-demo/runner.test.mjs
+        run: node --test ../.github/scripts/acceptance/yaml-demo/preflight.test.mjs ../.github/scripts/acceptance/yaml-demo/runner.test.mjs ../.github/scripts/acceptance/yaml-demo/catalog-actors.test.mjs
       - if: matrix.lint
         run: npm run lint
       - name: Verify npm package contents

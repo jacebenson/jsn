@@ -32,9 +32,12 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      checks: write
     outputs:
       sha: ${{ steps.release.outputs.sha }}
       pr: ${{ steps.pr.outputs.pr }}
+      release_check_id: ${{ steps.pending.outputs.release_check_id }}
+      tests_check_id: ${{ steps.pending.outputs.tests_check_id }}
     steps:
       - name: Check out canonical main
         uses: actions/checkout@v7
@@ -134,10 +137,13 @@ jobs:
           workflow and changes only the package version and lockfile. The same
           workflow runs the full all-platform CLI suite and the disposable
           vendor-2 live YAML acceptance gate authorized by this dispatch for this
-          exact commit, then records the required Tests check automatically. Wait
-          for that validation; if it fails or the branch becomes stale, close this pull
-          request and run Release: Prepare production release again. Merging this pull request authorizes
-          the finalizer to tag this version and dispatch the existing production
+          exact commit. It creates pending Release validation and Tests checks as
+          soon as this candidate exists, then records terminal success only when
+          prepare, CLI and live acceptance all pass (otherwise both checks and
+          this run fail). Wait for that validation; if it fails or the branch
+          becomes stale, close this pull request and run Release: Prepare
+          production release again. Merging this pull request authorizes the
+          finalizer to tag this version and dispatch the existing production
           publish workflow.
           EOF
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
@@ -146,6 +152,45 @@ jobs:
             --json number --jq '.[0].number')
           test -n "$pr"
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
+
+      # Create the required checks as soon as the generated candidate exists.
+      # The evidence job updates these same check runs to a terminal result, so
+      # no competing Tests check run is ever created for a release PR.
+      - name: Create pending release checks for candidate
+        id: pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ steps.release.outputs.sha }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr }}
+        run: |
+          set -euo pipefail
+          test "$(printf '%s' "$CANDIDATE_SHA" | grep -Ec '^[a-f0-9]{40}$')" = 1
+          test "$(printf '%s' "$PR_NUMBER" | grep -Ec '^[1-9][0-9]*$')" = 1
+          for check_name in "Release validation" "Tests"; do
+            response=$(gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" \
+              -f name="$check_name" \
+              -f head_sha="$CANDIDATE_SHA" \
+              -f status=in_progress \
+              -f external_id="$GITHUB_RUN_ID" \
+              -f details_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
+            check_id=$(EXPECTED_NAME="$check_name" node -e '
+              const check = JSON.parse(process.argv[1]);
+              if (check.name !== process.env.EXPECTED_NAME ||
+                  check.head_sha !== process.env.CANDIDATE_SHA ||
+                  check.status !== "in_progress" ||
+                  String(check.external_id) !== process.env.GITHUB_RUN_ID ||
+                  !/^[1-9][0-9]*$/.test(String(check.id))) {
+                console.error(`${process.env.EXPECTED_NAME} pending check run response did not match expectations`);
+                process.exit(1);
+              }
+              process.stdout.write(String(check.id));
+            ' "$response")
+            if [ "$check_name" = "Release validation" ]; then
+              echo "release_check_id=$check_id" >> "$GITHUB_OUTPUT"
+            else
+              echo "tests_check_id=$check_id" >> "$GITHUB_OUTPUT"
+            fi
+          done
 
   cli-validation:
     name: Full CLI validation (all platforms)
@@ -164,54 +209,67 @@ jobs:
     secrets: inherit
 
   evidence:
-    name: Record successful release validation
+    name: Record release validation result
     needs: [prepare, cli-validation, live-acceptance]
+    if: always() && github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       checks: write
     steps:
-      - name: Require prepare, all-platform CLI and live acceptance success
+      # Always publish a terminal success/failure for the exact candidate.
+      # Success requires prepare, all-platform CLI validation and live
+      # acceptance; any failed or skipped prerequisite records failure and fails
+      # this job. The pending check runs created by prepare are updated in place
+      # so only one check run with each required name exists on the candidate.
+      - name: Publish terminal release checks for candidate
         env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ needs.prepare.outputs.sha }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr }}
+          RELEASE_CHECK_ID: ${{ needs.prepare.outputs.release_check_id }}
+          TESTS_CHECK_ID: ${{ needs.prepare.outputs.tests_check_id }}
           PREPARE: ${{ needs.prepare.result }}
           CLI: ${{ needs['cli-validation'].result }}
           LIVE: ${{ needs['live-acceptance'].result }}
         run: |
           set -euo pipefail
-          test "$PREPARE" = success
-          test "$CLI" = success
-          test "$LIVE" = success
-
-      # GITHUB_TOKEN-created pull requests do not trigger pull_request CI, so
-      # publish the required Tests check only after every trusted gate passed.
-      # No workflow job is named Tests; both checks attach to the exact
-      # candidate SHA and cannot satisfy a later commit after branch updates.
-      - name: Publish Release validation and required Tests checks for candidate
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CANDIDATE_SHA: ${{ needs.prepare.outputs.sha }}
-          PR_NUMBER: ${{ needs.prepare.outputs.pr }}
-        run: |
-          set -euo pipefail
-          test "$(printf '%s' "$CANDIDATE_SHA" | grep -Ec '^[a-f0-9]{40}$')" = 1
-          for check_name in "Release validation" "Tests"; do
-            response=$(gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" \
-              -f name="$check_name" \
-              -f head_sha="$CANDIDATE_SHA" \
+          conclusion=success
+          if [ "$PREPARE" != success ] || [ "$CLI" != success ] || [ "$LIVE" != success ]; then
+            conclusion=failure
+          fi
+          if [ -n "$RELEASE_CHECK_ID$TESTS_CHECK_ID" ]; then
+            test "$(printf '%s' "$CANDIDATE_SHA" | grep -Ec '^[a-f0-9]{40}$')" = 1
+          fi
+          for entry in "Release validation:$RELEASE_CHECK_ID" "Tests:$TESTS_CHECK_ID"; do
+            check_name=${entry%%:*}
+            check_id=${entry##*:}
+            if [ -z "$check_id" ]; then
+              echo "::error::No pending $check_name check run was recorded"
+              conclusion=failure
+              continue
+            fi
+            test "$(printf '%s' "$check_id" | grep -Ec '^[1-9][0-9]*$')" = 1
+            response=$(gh api --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$check_id" \
               -f status=completed \
-              -f conclusion=success \
+              -f conclusion="$conclusion" \
               -f external_id="$GITHUB_RUN_ID" \
               -f details_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
-            EXPECTED_NAME="$check_name" node -e '
+            EXPECTED_NAME="$check_name" EXPECTED_CONCLUSION="$conclusion" EXPECTED_CHECK_ID="$check_id" node -e '
               const check = JSON.parse(process.argv[1]);
               if (check.name !== process.env.EXPECTED_NAME ||
                   check.head_sha !== process.env.CANDIDATE_SHA ||
                   check.status !== "completed" ||
-                  check.conclusion !== "success" ||
-                  String(check.external_id) !== process.env.GITHUB_RUN_ID) {
-                console.error(`${process.env.EXPECTED_NAME} check run response did not match expectations`);
+                  check.conclusion !== process.env.EXPECTED_CONCLUSION ||
+                  String(check.external_id) !== process.env.GITHUB_RUN_ID ||
+                  String(check.id) !== process.env.EXPECTED_CHECK_ID) {
+                console.error(`${process.env.EXPECTED_NAME} terminal check run response did not match expectations`);
                 process.exit(1);
               }
-              console.log(`Recorded ${process.env.EXPECTED_NAME} check ${check.id} for ${check.head_sha} PR #${process.env.PR_NUMBER}`);
+              console.log(`Recorded ${process.env.EXPECTED_NAME} ${process.env.EXPECTED_CONCLUSION} for ${check.head_sha} PR #${process.env.PR_NUMBER}`);
             ' "$response"
           done
+          test "$conclusion" = success || {
+            echo "::error::Release validation did not succeed (prepare=$PREPARE cli=$CLI live=$LIVE)"
+            exit 1
+          }
