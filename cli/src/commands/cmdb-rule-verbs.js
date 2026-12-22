@@ -1,8 +1,10 @@
 // The export, plan, apply and remove verbs of a CMDB rule family. A family gives its nouns, how it reads, checks and shows its
 // rules, and the wording of a removal; what a write needs and how its answer reads is the same for all of them.
 import { formatPlan, loadRuleFile, readTarget } from '../cmdb-rule-plan.js';
+import { AppError } from '../errors.js';
 import { CONFIRM_FLAG, confirmWrite, quoteShellArg } from '../helpers.js';
 import { assertMutationScope } from '../intended-context.js';
+import { deniedOperation } from '../preferences.js';
 
 export const connectionOf = argv => (argv.profile ? ` --profile ${quoteShellArg(argv.profile)}` : argv.instance ? ` --instance ${quoteShellArg(argv.instance)}` : '');
 export const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
@@ -23,6 +25,9 @@ export function ruleVerbs(wrap, family) {
   const planFile = (argv, app) => family.plan(app.sdk, loadRuleFile(argv.file), { deleteMissing: argv.deleteMissing === true });
 
   async function write(argv, app, { scopes, ...plan }, { ask, done, work }) {
+    // The command counts as one operation before it runs, and only the plan knows which others its rows need.
+    const denied = deniedOperation(argv, app.config, plan.changes.map(change => (change.op === 'insert' ? 'create' : change.op)));
+    if (denied) throw new AppError(denied.code, denied.message, `${denied.hint}Nothing was written.`);
     const connection = connectionOf(argv), target = targetOf(app);
     for (const scope of scopes) assertMutationScope(app.mutationContext, scope, `The ${noun}`);
     if (!(await confirmWrite(argv, app, `${ask}?`))) return send(app, { ...plan, cancelled: true }, 'Cancelled; nothing was written');

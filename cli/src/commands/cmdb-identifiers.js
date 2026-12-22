@@ -10,13 +10,17 @@ const FAMILY = {
   planNote: 'Containment and hosting rules are not in the file. Change those in CI Class Manager.',
   applyNote: ' A new rule is switched on last.', removeNote: 'The platform deletes the entries with the rule.',
   async export(sdk, name) {
-    const { file, inherited_from: from } = await exportIdentifiers(sdk, name);
+    const { file, inherited_from: from, unused } = await exportIdentifiers(sdk, name);
     return { file, summary: `${file.class}: ${from ? `inherits the ${from} rule, written here as a new rule of its own` : 'own rule'}, ${plural(file.entries.length, 'entry', 'entries')}, ${plural(file.related_entries.length, 'related entry', 'related entries')}`,
-      warning: from && `${file.class} inherits its rule from ${from}. Applying this file gives it a rule of its own.` };
+      warning: from ? `${file.class} inherits its rule from ${from}. Applying this file gives it a rule of its own.`
+        : unused && `This is the rule ${file.class} owns, but it ${unused}. jsn cmdb identifiers show ${file.class} shows the rule in force.` };
   },
-  removal({ class: name, counts, falls_back_to: next, used_by: { inherited_by: users } }) {
-    return { what: `the ${name} identification rule with ${plural(counts.deleted, 'entry', 'entries')}`, would: next ? `it would use the ${next} rule instead` : 'it would have no rule at all', now: next ? `it now uses the ${next} rule instead` : 'it now has no rule at all',
-      others: users.length ? `, and so would ${plural(users.length, 'class', 'classes')} that inherit it` : '' };
+  removal({ class: name, counts, falls_back_to: next, in_force: inForce, used_by: { inherited_by: users, fallback_from: fallers } }) {
+    const what = `the ${name} identification rule with ${plural(counts.deleted, 'entry', 'entries')}`;
+    // The nearest rule is in force already, so a rule that IRE passes over goes without a change.
+    if (!inForce) return { what, would: `it is not in force, so ${next ? `${name} would go on using the ${next} rule` : `${name} would still have no rule`}`, now: `it was not in force, and ${next ? `${name} still uses the ${next} rule` : `${name} still has no rule`}` };
+    return { what, would: next ? `it would use the ${next} rule instead` : 'it would have no rule at all', now: next ? `it now uses the ${next} rule instead` : 'it now has no rule at all',
+      others: `${users.length ? `, and so would ${plural(users.length, 'class', 'classes')} that inherit it` : ''}${fallers.length ? `, and ${plural(fallers.length, 'class', 'classes')} could no longer fall back to it` : ''}` };
   },
 };
 

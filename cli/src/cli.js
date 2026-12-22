@@ -17,7 +17,7 @@ import { impersonationRefusal, confirmImpersonatedWrite, runImpersonated } from 
 import { elevationRefusal, runElevated } from './elevation.js';
 import { maybeShowHome } from './welcome.js';
 import { isLocalPreview, isExecutionCommand, isReadOnlyAllowedCommand, noInstanceCommands, dailyCheckSkipCommands, collectCapabilities, operationOf, queryTable } from './capabilities.js';
-import { resolveRuntimePreferences } from './preferences.js';
+import { deniedOperation } from './preferences.js';
 import { outFileRefusal } from './out-file.js';
 import { guardExit, exitWithError, writeError, AppError, CodeUsage, errUsageHint } from './errors.js';
 import { forceConfirms, writesCustomization } from './mutation-context.js';
@@ -368,14 +368,8 @@ export function buildCLI() {
           // read-only policy (which keeps precedence). --force/--yes cannot
           // bypass this: it is a preference, not a confirmation.
           if (operation) {
-            const { preferences, profile } = resolveRuntimePreferences(argv, app.config);
-            if (preferences.operations?.[operation] === false) {
-              guardExit(argv, {
-                code: 'operation_denied',
-                message: `${operation} operations are disabled by JSN preferences${profile ? ` for profile "${profile}"` : ''}.`,
-                hint: `Re-enable with: jsn preferences set operations.${operation} true${profile ? ` --profile ${profile}` : ''}\nNo request was sent.`,
-              });
-            }
+            const denied = deniedOperation(argv, app.config, [operation]);
+            if (denied) guardExit(argv, { ...denied, hint: `${denied.hint}No request was sent.` });
           }
         }
         // --elevate changes the session the way jsn elevate enable does, so that command's guards apply as well.
