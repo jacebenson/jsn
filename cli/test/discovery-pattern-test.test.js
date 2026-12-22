@@ -86,7 +86,7 @@ test('discovery patterns test ranks hosts, previews one request, and queues exac
   assert.equal(ran.exit, 1, ran.stdout + ran.stderr);
   assert.deepEqual(inserts(attached), inserts(mock));
   assert.deepEqual([ran.data.run.status, ran.data.run.failed_steps], ['FAILURE', [{ name: 'Call API', status: 'FAILURE', reason: 'The API returned 401' }]]);
-  assert.equal((await (await discovery(t, { status: 'SUCCESS' })).run([...target, '--yes', '--wait', '5'])).exit, 0);
+  assert.equal((await (await discovery(t, { status: 'SUCCEED' })).run([...target, '--yes', '--wait', '5'])).exit, 0);
 
   // Every refusal queues nothing.
   const down = { agent: { status: 'Down' } }, odd = { queue: [sent('9', '192.0.2.10', 9, { payload: '<parameters><parameter name="a">b</parameter></parameters>' })] }, all = { queue: [sent('9', '192.0.2.10', 9, { agent: 'mid.server.*' })] };
