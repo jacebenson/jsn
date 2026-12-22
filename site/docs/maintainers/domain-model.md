@@ -397,6 +397,25 @@ table, so rows are matched by record. Rows an ACL hides look the same as none re
 so the state is `none_found`. An update that would change the record's class is not
 compared.
 
+## CI reconciliation rules
+
+`cmdb reconciliation show <class>` orders the sources that may update each attribute, from the
+active rules on the class and every class it extends. The order follows ServiceNow's
+documentation: a rule that names the attribute, then a rule for the whole class; within each,
+the nearest class; at the same class a dynamic rule, then static rules by priority. Dynamic
+rules count only while `glide.identification_engine.multisource_enabled` is not false.
+Attributes with the same order and refresh rules share a row, and the rules that lose are in
+`overridden` with the class whose rule beat them.
+
+A data refresh rule (`cmdb_datasource_staleness`) stores its duration as a date counted from
+1970-01-01. The one on the nearest class applies, and `refresh_rules` says why one has no
+effect. Where every rule at a level has a filter, the next level is listed too, because the
+filter is shown and not evaluated.
+
+`cmdb_datasource_precedence` rows are counted in a warning and left out of the order:
+ServiceNow's documentation names the table without saying how it combines with the rules. A
+failed read or a missing column fails the command. A property that cannot be read is null.
+
 ## Record metadata reader
 
 An invocation-scoped SDK-bound reader of shared form layouts, table inheritance,
