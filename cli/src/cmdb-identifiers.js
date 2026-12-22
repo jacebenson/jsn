@@ -1,0 +1,196 @@
+// How IRE identifies a class: the rule that applies, its entries, and the parents a dependent class needs. Reads only, and
+// bounded: each level of the walk is one class ancestry read, then one read of each rule table for that level's classes. A read
+// that fails, or that comes back without a column, fails the command; it is never shown as "no rule".
+import { boundedReads } from './bounded-reads.js';
+import { NAME, raw, read, readChains, readOrFail, requireFields, unique } from './cmdb-reconcile-preview.js';
+import { errAPI, errNotFoundHint, errUsage, unknownTableHint } from './errors.js';
+
+const MAX_ROWS = 2000;
+const MAX_LEVELS = 8;
+const MAX_EXPLAINED = 5;
+const TABLES = {
+  cmdb_identifier: { by: 'applies_to', fields: ['sys_id', 'name', 'applies_to', 'independent', 'active'] },
+  cmdb_identifier_entry: { by: 'identifier.applies_to', fields: ['sys_id', 'identifier', 'attributes', 'order', 'table', 'condition', 'active', 'exact_count_match', 'allow_fallback', 'allow_null_attribute', 'hybrid_entry_ci_criterion_attributes'] },
+  cmdb_related_entry: { by: 'identifier.applies_to', fields: ['sys_id', 'identifier', 'attributes', 'order', 'table', 'condition', 'active', 'referenced_field', 'allow_null_attribute'] },
+  cmdb_metadata_containment: { by: 'ci_type', fields: ['sys_id', 'ci_type', 'parent_id', 'parent_id.ci_type', 'rel_type.name', 'is_reverse'] },
+  cmdb_metadata_hosting: { by: 'parent_type', fields: ['sys_id', 'parent_type', 'child_type', 'rel_type.name', 'is_reverse'] },
+};
+
+const isTrue = value => raw(value) === 'true';
+const list = value => raw(value).split(',').map(name => name.trim()).filter(Boolean);
+const byOrder = (x, y) => x.order - y.order || x.sys_id.localeCompare(y.sys_id);
+const VERB = { containment: 'contained by', hosting: 'hosted on' };
+
+function shapeEntry(row, applies) {
+  const ciAttributes = list(row.hybrid_entry_ci_criterion_attributes), table = raw(row.table);
+  return { order: Number(raw(row.order)), type: table === applies ? 'regular' : ciAttributes.length ? 'hybrid' : 'lookup', table, attributes: list(row.attributes), ...(ciAttributes.length ? { ci_attributes: ciAttributes } : {}),
+    condition: raw(row.condition) || null, allow_null: isTrue(row.allow_null_attribute), allow_fallback: isTrue(row.allow_fallback), exact_count: isTrue(row.exact_count_match), active: isTrue(row.active), sys_id: raw(row.sys_id) };
+}
+
+const shapeRelated = row => ({ order: Number(raw(row.order)), table: raw(row.table), referenced_field: raw(row.referenced_field), attributes: list(row.attributes),
+  condition: raw(row.condition) || null, allow_null: isTrue(row.allow_null_attribute), active: isTrue(row.active), sys_id: raw(row.sys_id) });
+
+/** Read the five rule tables for these classes and file each row under the class it is defined on. */
+async function readRuleTables(sdk, classes, store) {
+  const fresh = classes.filter(name => !store.read.has(name));
+  if (!fresh.length) return;
+  fresh.forEach(name => store.read.add(name));
+  const names = Object.keys(TABLES);
+  const rows = Object.fromEntries((await boundedReads(names, async table => requireFields(table,
+    await read(sdk, table, `${TABLES[table].by}IN${fresh.join(',')}`, TABLES[table].fields, MAX_ROWS), TABLES[table].fields))).map((found, i) => [names[i], found]));
+  const of = (table, id, shape) => rows[table].filter(row => raw(row.identifier) === id).map(shape).sort(byOrder);
+  for (const row of rows.cmdb_identifier) {
+    const id = raw(row.sys_id), applies = raw(row.applies_to);
+    store.rules.push({ class: applies, name: raw(row.name), sys_id: id, independent: isTrue(row.independent), active: isTrue(row.active),
+      entries: of('cmdb_identifier_entry', id, entry => shapeEntry(entry, applies)), related: of('cmdb_related_entry', id, shapeRelated) });
+  }
+  // A containment row with no parent row only names the top of a containment group, so it asks nothing of its class.
+  const dependency = (kind, row, defined_on, parent) => {
+    const type = raw(row['rel_type.name']), reverse = isTrue(row.is_reverse);
+    // A containment rule reads parent-to-class and a hosting rule class-to-parent; is_reverse turns either round.
+    const parentFirst = (kind === 'containment') !== reverse;
+    return { kind, parent, defined_on, type: type || null, parentFirst, sys_id: raw(row.sys_id) };
+  };
+  store.dependencies.push(
+    ...rows.cmdb_metadata_containment.filter(row => raw(row.parent_id)).map(row => dependency('containment', row, raw(row.ci_type), raw(row['parent_id.ci_type']))),
+    ...rows.cmdb_metadata_hosting.map(row => dependency('hosting', row, raw(row.parent_type), raw(row.child_type))));
+}
+
+/** The rule in force for a class (nearest active rule with an active entry), then each parent rule its entries may fall back to. */
+function rulesInForce(chain, store) {
+  const inForce = [], passedOver = [];
+  for (const name of chain) {
+    const own = store.rules.filter(rule => rule.class === name).sort((x, y) => x.sys_id.localeCompare(y.sys_id));
+    const usable = own.filter(rule => rule.active && rule.entries.some(entry => entry.active));
+    if (!inForce.length) passedOver.push(...own.filter(rule => !usable.includes(rule)));
+    if (!usable.length) continue;
+    inForce.push({ ...usable[0], duplicates: usable.length - 1 });
+    // ServiceNow documents fallback for dependent rules only.
+    if (usable[0].independent || !usable[0].entries.some(entry => entry.active && entry.allow_fallback)) break;
+  }
+  return { rule: inForce[0] || null, fallback: inForce.slice(1), passedOver };
+}
+
+function findCycles(start, nodes) {
+  const cycles = [], done = new Set();
+  const visit = (name, path) => {
+    if (path.includes(name)) { cycles.push([...path.slice(path.indexOf(name)), name]); return; }
+    if (done.has(name)) return;
+    for (const step of nodes.get(name)?.steps || []) visit(step.parent, [...path, name]);
+    done.add(name);
+  };
+  visit(start, []);
+  return cycles;
+}
+
+function describeStep(step, nodes, path = []) {
+  const next = nodes.get(step.parent)?.steps || [];
+  const text = `${VERB[step.kind]} ${step.parent}`;
+  if (step.parent_independent) return `${text} (independent)`;
+  return next.length === 1 && !path.includes(step.parent) ? `${text}, which is ${describeStep(next[0], nodes, [...path, step.parent])}` : `${text}${next.length > 1 ? ', which has its own choice of parents' : ''}`;
+}
+
+export async function showIdentifiers(sdk, name, options) {
+  if (typeof name !== 'string' || !NAME.test(name)) throw errUsage('Name one CI class by its table name, for example cmdb_ci_linux_server.');
+  return readOrFail(() => walk(sdk, name, options));
+}
+
+async function walk(sdk, name, { all = false } = {}) {
+  const store = { read: new Set(), rules: [], dependencies: [] }, nodes = new Map(), chains = new Map(), warnings = [];
+  let level = [name];
+  for (let depth = 1; level.length; depth++) {
+    if (depth > MAX_LEVELS) { warnings.push(`The parent chain goes deeper than ${MAX_LEVELS} levels, so ${level.join(', ')} and anything above were not read.`); break; }
+    for (const [key, chain] of await readChains(sdk, level)) chains.set(key, chain);
+    if (depth === 1 && !chains.has(name)) {
+      if (!(await read(sdk, 'sys_db_object', `nameIN${name}`, ['name'], 1)).length) throw errNotFoundHint('CI class', name, unknownTableHint(name));
+      throw errAPI(200, `The parent classes of ${name} could not be read from sys_db_object, so an inherited rule cannot be ruled out.`);
+    }
+    const readable = level.filter(key => chains.has(key));
+    if (readable.length) await readRuleTables(sdk, unique(readable.flatMap(key => chains.get(key))), store);
+    for (const key of readable) {
+      const node = rulesInForce(chains.get(key), store);
+      node.steps = !node.rule || node.rule.independent ? [] : chains.get(key).flatMap(defined => store.dependencies.filter(step => step.defined_on === defined)).map(step => ({ level: depth, class: key, ...step }));
+      const unseen = node.steps.filter(step => !step.parent);
+      if (unseen.length) warnings.push(`${unseen.length} containment rule(s) for ${key} name a parent that no longer exists or is hidden from this user, so they are left out.`);
+      // A class and the class it extends can both name the same parent; the nearer rule says it once.
+      const same = step => [step.kind, step.parent, step.type, step.parentFirst].join();
+      node.steps = node.steps.filter((step, i, found) => step.parent && found.findIndex(other => same(other) === same(step)) === i);
+      nodes.set(key, node);
+    }
+    for (const key of level.filter(entry => !chains.has(entry))) nodes.set(key, { rule: null, fallback: [], passedOver: [], steps: [], unreadable: true });
+    level = unique([...nodes.values()].flatMap(node => node.steps.map(step => step.parent))).filter(key => !nodes.has(key));
+  }
+
+  const steps = [...nodes.values()].flatMap(node => node.steps);
+  for (const step of steps) step.parent_independent = nodes.get(step.parent)?.rule?.independent ?? null;
+  const { rule, fallback } = nodes.get(name);
+  const reaches = Boolean(rule?.independent || steps.some(step => step.parent_independent));
+
+  for (const [key, node] of nodes) {
+    for (const passed of node.passedOver) warnings.push(`The ${passed.class} rule is inactive${passed.active ? ' (none of its entries is active)' : ''}, so it was passed over for ${key}.`);
+    if (node.unreadable) warnings.push(`${key} is named as a parent, but the class could not be read, so its rule is unknown.`);
+    else if (!node.rule) warnings.push(`No identification rule covers ${key}: neither the class nor any class it extends has an active one.`);
+    else if (!node.rule.independent && !node.steps.length) warnings.push(`${key} is dependent, but no containment or hosting rule covers it, so IRE cannot identify one from a payload.`);
+    for (const step of node.steps) if (!step.type) warnings.push(`The relationship type of the ${step.kind} rule between ${key} and ${step.parent} could not be read.`);
+  }
+  for (const cycle of findCycles(name, nodes)) warnings.push(`The parent rules form a cycle: ${cycle.join(', ')}.`);
+  if (rule && !reaches && steps.length) warnings.push(`No parent of ${name} leads to an independent class.`);
+
+  const parentRules = unique(steps.map(step => step.parent)).flatMap(key => [nodes.get(key)?.rule, ...(nodes.get(key)?.fallback || [])]).filter(Boolean);
+  const listed = [...new Map([rule, ...fallback, ...parentRules].filter(Boolean).map(item => [item.sys_id, item])).values()];
+  for (const item of listed) {
+    if (item.duplicates) warnings.push(`${item.class} has ${item.duplicates + 1} active rules, and ServiceNow expects one; the first by sys_id is shown.`);
+    const orders = item.entries.filter(entry => entry.active).map(entry => entry.order);
+    for (const order of unique(orders.filter((value, i) => orders.indexOf(value) !== i))) warnings.push(`More than one ${item.class} entry has priority ${order}; ServiceNow tries those in random order.`);
+  }
+  const visible = rows => (all ? rows : rows.filter(row => row.active));
+  const shape = ({ duplicates: _duplicates, active: _active, ...item }) => ({ ...item, entries: visible(item.entries), related: visible(item.related) });
+  const hiddenRows = key => (all ? 0 : listed.reduce((count, item) => count + item[key].filter(row => !row.active).length, 0));
+  const passedOver = [...new Map([...nodes.values()].flatMap(node => node.passedOver).map(item => [item.sys_id, item])).values()];
+
+  const own = rule?.class === name;
+  const direct = nodes.get(name).steps;
+  const explanation = [];
+  if (rule) {
+    explanation.push(`${name} ${own ? 'has its own rule' : `inherits the ${rule.class} rule`}, which is ${rule.independent ? 'independent: IRE needs only the attributes below' : 'dependent: IRE must identify a parent CI first'}.`);
+    if (fallback.length) explanation.push(`If no entry matches, IRE may fall back to the ${fallback.map(item => item.class).join(', then ')} rule.`);
+  }
+  if (direct.length === 1) explanation.push(`${name} is ${describeStep(direct[0], nodes, [name])}.`);
+  if (direct.length > 1) explanation.push(`A payload needs one of these parents: ${direct.slice(0, MAX_EXPLAINED).map(step => describeStep(step, nodes, [name])).join('; ')}${direct.length > MAX_EXPLAINED ? `; or one of ${direct.length - MAX_EXPLAINED} more under "parents"` : ''}.`);
+
+  return {
+    class: name,
+    rule: rule ? { ...shape(rule), inherited: !own } : null,
+    fallback_rules: fallback.map(shape),
+    parents: steps.map(({ level: at, class: key, kind, parent, parent_independent, defined_on, type, parentFirst, sys_id }) => ({ level: at, class: key, kind, parent, parent_independent, defined_on,
+      relationship: { type, parent: parentFirst ? parent : key, child: parentFirst ? key : parent }, sys_id })),
+    parent_rules: [...new Map(parentRules.map(item => [item.sys_id, item])).values()].map(shape),
+    reaches_independent: reaches,
+    hidden: { rules: all ? 0 : passedOver.length, entries: hiddenRows('entries'), related: hiddenRows('related') },
+    ...(all && passedOver.length ? { inactive_rules: passedOver } : {}),
+    explanation,
+    ...(warnings.length ? { warnings } : {}),
+  };
+}
+
+const entryLine = entry => `  ${String(entry.order).padStart(5)}  ${entry.attributes.join(', ')}${entry.ci_attributes ? ` + ${entry.ci_attributes.join(', ')} on the CI` : ''}${entry.type === 'regular' ? '' : `  in ${entry.table}`}${[
+  entry.condition && `when ${entry.condition}`, entry.allow_null && 'nulls allowed', entry.allow_fallback && 'may fall back', entry.exact_count && 'exact count', !entry.active && 'inactive'].filter(Boolean).map(note => `  [${note}]`).join('')}`;
+const relatedLine = entry => `  ${String(entry.order).padStart(5)}  ${entry.table}.${entry.referenced_field}: ${entry.attributes.join(', ')}${[entry.condition && `when ${entry.condition}`, entry.allow_null && 'nulls allowed', !entry.active && 'inactive'].filter(Boolean).map(note => `  [${note}]`).join('')}`;
+
+function ruleLines(title, rule) {
+  return [`${title}: ${rule.class} (${rule.independent ? 'independent' : 'dependent'})  ${rule.name}  [${rule.sys_id}]`, ...rule.entries.map(entryLine),
+    ...(rule.related.length ? ['  Related items (never used to identify the CI)', ...rule.related.map(relatedLine)] : [])];
+}
+
+export function formatIdentifiers(data) {
+  const lines = [...data.explanation];
+  if (data.rule) lines.push('', ...ruleLines(data.rule.inherited ? 'Rule, inherited' : 'Rule', data.rule));
+  for (const rule of data.fallback_rules) lines.push('', ...ruleLines('Fallback rule', rule));
+  if (data.parents.length) lines.push('', 'Parents, by level', ...data.parents.map(step => `  ${step.level}  ${step.class} ${VERB[step.kind]} ${step.parent}${step.parent_independent ? ' (independent)' : ''}  relationship: ${step.relationship.parent} "${step.relationship.type || 'unknown type'}" ${step.relationship.child}${step.defined_on === step.class ? '' : `  [rule on ${step.defined_on}]`}`));
+  for (const rule of data.parent_rules) lines.push('', ...ruleLines('Parent rule', rule));
+  for (const rule of data.inactive_rules || []) lines.push('', ...ruleLines('Inactive rule', rule));
+  const hidden = Object.entries(data.hidden).filter(([, count]) => count).map(([kind, count]) => `${count} ${kind === 'rules' ? 'rule(s)' : kind === 'entries' ? 'entry(ies)' : 'related entry(ies)'}`);
+  if (hidden.length) lines.push('', `Inactive and not shown: ${hidden.join(', ')}. Add --all to see them.`);
+  if (data.warnings) lines.push('', ...data.warnings.map(warning => `Warning: ${warning}`));
+  return lines.join('\n').replace(/^\n+/, '');
+}

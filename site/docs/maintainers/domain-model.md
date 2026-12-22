@@ -397,6 +397,25 @@ table, so rows are matched by record. Rows an ACL hides look the same as none re
 so the state is `none_found`. An update that would change the record's class is not
 compared.
 
+## CI identification rules
+
+`cmdb identifiers show <class>` reports the identification rule in force: the nearest active
+rule on the class or a class it extends, with at least one active entry, taken whole, as
+ServiceNow derives it. Entries are listed in priority order. When a dependent rule has an
+entry that allows fallback, the parent class's rule follows it.
+
+For a dependent class it walks the containment and hosting rules defined on the class or on
+any class it extends, up to eight levels, until a parent is independent. Alternatives are
+listed once each and a cycle ends the walk with a warning. In `cmdb_metadata_containment`,
+`parent_id` is another containment row, so the containing class is `parent_id.ci_type`, and a
+row without one only names the top of a group. In `cmdb_metadata_hosting`, `parent_type` is
+the hosted class and `child_type` the host. `relationship` gives each step's parent and child
+as a payload must send them, with `is_reverse` applied.
+
+Inactive rules and entries are counted in `hidden`, and `--all` lists them. A read that fails
+or omits a column fails the command; it is never shown as "no rule". Conditions are reported,
+not evaluated.
+
 ## Record metadata reader
 
 An invocation-scoped SDK-bound reader of shared form layouts, table inheritance,

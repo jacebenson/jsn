@@ -282,7 +282,7 @@ const deferredFamilies = {
   "cmdb": {
     definition: {
       command: "cmdb [subcommand]",
-      describe: "Query and reconcile the Configuration Management Database (CMDB) — CIs, relationships, and IRE",
+      describe: "Query and reconcile the Configuration Management Database (CMDB) — CIs, relationships, IRE rules, and IRE",
     },
     capabilities: {
       queryTable: "cmdb_ci",
