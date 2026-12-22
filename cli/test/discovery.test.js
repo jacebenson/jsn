@@ -5,7 +5,7 @@ import { createYamlWorkflowMock, failure, json } from './helpers/yaml-workflow-m
 
 const hex = n => n.toString(16).padStart(32, '0');
 const ref = (value, display_value) => ({ value, display_value });
-const LINUX = hex(1), LINUX_VIP = hex(2), SSH = hex(3), SSH_ALT = hex(4), PORT_22 = hex(5), PORT_2222 = hex(6), PROBE = hex(7), PATTERN = hex(8), FN_ALL = hex(9), FN_SSH = hex(10), BEHAVIOR = hex(11), RUN = hex(12);
+const LINUX = hex(1), LINUX_VIP = hex(2), SSH = hex(3), SSH_ALT = hex(4), PORT_22 = hex(5), PORT_2222 = hex(6), PROBE = hex(7), PATTERN = hex(8), FN_ALL = hex(9), FN_SSH = hex(10), BEHAVIOR = hex(11), RUN = hex(12), OPERATION = hex(15);
 const PROFILES = { fixture: { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', read_only: true } };
 
 const TABLES = {
@@ -14,13 +14,30 @@ const TABLES = {
     { sys_id: LINUX_VIP, name: 'Fixture Linux VIP', sys_class_name: 'discovery_classy_unix', table: 'cmdb_ci_linux_server', order: '120', active: 'true', disabled: 'true', match_criteria: 'All', script: '' }],
   discovery_class_criteria: [{ sys_id: hex(20), classy: ref(LINUX, 'Fixture Linux'), name: 'name', operator: ref('equals', 'equals'), value: 'Linux' }],
   discovery_classifier_probe: [{ sys_id: hex(21), classy: ref(LINUX, 'Fixture Linux'), child: ref(PROBE, 'Fixture Pattern Launcher'), pattern: ref(PATTERN, 'Fixture Linux Pattern'), phase: ref('exploration', 'Exploration'), active: 'true' }],
+  sa_pattern: [
+    { sys_id: PATTERN, name: 'Fixture Linux Pattern', ci_type: ref('cmdb_ci_linux_server', 'Linux Server'), cpattern_type: ref('1', 'Infrastructure'), active: 'true', sys_scope: ref(hex(16), 'Global'), ndl: 'pattern { BODY }' },
+    { sys_id: hex(17), name: 'Fixture Web Pattern', ci_type: ref('cmdb_ci_web_server', 'Web Server'), cpattern_type: ref('2', 'Application'), active: 'false', sys_scope: ref(hex(16), 'Global'), ndl: 'pattern { BODY }' }],
+  sa_pattern_prepost_script: [
+    { sys_id: hex(50), name: 'Fixture set hostname', when_to_exec: ref('pre', 'Pre sensor'), execution_type: ref('sync', 'Sync'), order: '100', active: 'true', pattern: `${hex(17)},${PATTERN}`, script: 'rtrn = payload;' },
+    { sys_id: hex(51), name: 'Fixture add tags', when_to_exec: ref('post', 'Post sensor'), execution_type: ref('sync', 'Sync'), order: '200', active: 'false', pattern: `${PATTERN},${hex(18)}`, script: '' },
+    { sys_id: hex(52), name: 'Fixture web only', when_to_exec: ref('post', 'Post sensor'), execution_type: ref('sync', 'Sync'), order: '100', active: 'true', pattern: hex(17), script: '' }],
+  sa_ci_to_pattern: [['cmdb_ci_linux_server', 'true'], ['cmdb_ci_network_adapter', 'false']].map(([type, main], n) => ({ sys_id: hex(53 + n), pattern: ref(PATTERN, 'Fixture Linux Pattern'), ci_type: ref(type, type), is_main_ci: main })),
+  sa_custom_operation: [{ sys_id: OPERATION, name: 'Fixture Get HTTP', is_pagination_capable: 'true' }],
+  sa_custom_operation_param: [{ sys_id: hex(55), operation: ref(OPERATION, 'Fixture Get HTTP'), name: 'url', order: '1', mandatory: 'true', default_value: '' }],
+  sa_custom_parsing_strategy: [{ sys_id: hex(56), name: 'Fixture Key Value', description: 'Splits on =', script: 'parse(output);' }],
+  discovery_behavior: [{ sys_id: BEHAVIOR, name: 'Fixture Behavior', sys_updated_on: '2026-01-01 00:00:00' }],
+  discovery_func_criterion: [{ sys_id: hex(57), functionality: ref(hex(22), ''), name: 'mid_server', operator: ref('is', 'is'), value: 'fixture-mid', active: 'true' }],
+  discovery_schedule: [{ sys_id: hex(58), name: 'Fixture Nightly', behavior: ref(BEHAVIOR, 'Fixture Behavior') }, { sys_id: hex(59), name: 'Fixture Weekly', behavior: '' }],
+  sys_dictionary: ['discovery_functionality', 'discovery_schedule'].map((table, n) => ({ sys_id: hex(60 + n), name: table, element: 'behavior', reference: ref('discovery_behavior', 'Discovery Behavior'), internal_type: ref('reference', 'Reference') })),
   discovery_port_probe: [
     { sys_id: SSH, name: 'fixture-ssh', scanner: ref('SSH', 'SSH'), active: 'true', classy: 'discovery_classy_unix', services: `${PORT_22},${PORT_2222}`, triggers_probe: ref(PROBE, 'Fixture Classify'), classification_priority: '2', conditional: 'false', supplementary: 'false', script: '' },
     { sys_id: SSH_ALT, name: 'fixture-ssh-alt', scanner: ref('SSH', 'SSH'), active: 'false', classy: 'discovery_classy_unix', services: '', triggers_probe: ref(hex(13), ''), classification_priority: '', conditional: 'false', supplementary: 'false', script: '' }],
   trigger_probe_m2m: [{ sys_id: hex(23), port_probe: ref(SSH, 'fixture-ssh'), classification_probe: ref(hex(14), 'Fixture Second Classify'), active: 'true' }],
   cmdb_ip_service: [{ sys_id: PORT_22, name: 'ssh', port: ref('22', '22'), protocol: 'TCP' }, { sys_id: PORT_2222, name: 'ssh-alt', port: ref('2222', '2,222'), protocol: 'TCP' }],
   discovery_function_def: [{ sys_id: FN_ALL, name: 'Fixture All', functionality: `${SSH},${SSH_ALT}` }, { sys_id: FN_SSH, name: 'Fixture SSH only', functionality: SSH }],
-  discovery_functionality: [{ sys_id: hex(22), behavior: ref(BEHAVIOR, 'Fixture Behavior'), functionality: ref(FN_SSH, 'Fixture SSH only'), phase: '1', active: 'true' }],
+  discovery_functionality: [
+    { sys_id: hex(24), behavior: ref(BEHAVIOR, 'Fixture Behavior'), functionality: ref(hex(19), 'Fixture Late'), phase: '10', active: 'true', mid_servers: '', match_criteria: 'all' },
+    { sys_id: hex(22), behavior: ref(BEHAVIOR, 'Fixture Behavior'), functionality: ref(FN_SSH, 'Fixture SSH only'), phase: '1', active: 'true', mid_servers: ref(hex(62), 'fixture-mid'), match_criteria: 'any' }],
   discovery_device_history: [5, 4, 3, 2].map(n => ({ sys_id: hex(30 + n), source: `192.0.2.${n}`, cmdb_ci: ref(hex(40 + n), `fixture-host-${n}`), classified_as: 'cmdb_ci_linux_server', status: ref(RUN, 'DIS0000001'), sys_created_on: `2026-01-0${n} 00:00:00` })),
 };
 
@@ -40,7 +57,7 @@ async function world(t, { missing = [], route } = {}) {
 const text = r => r.stdout + r.stderr;
 const names = rows => rows.map(row => row.name);
 
-test('discovery classifiers and portprobes show what each record is connected to, in both directions, on a read-only profile', async t => {
+test('discovery records show what each is connected to, in both directions, on a read-only profile', async t => {
   const { mock, run } = await world(t);
   const page = await run('classifier', 'list', '--limit', '1');
   assert.equal(page.exit, 0, text(page));
@@ -64,6 +81,31 @@ test('discovery classifiers and portprobes show what each record is connected to
   assert.equal(ssh.data.missing_tables, undefined);
   // A reference to a record that is gone keeps its sys_id and has no name.
   assert.deepEqual((await run('portprobe', 'show', SSH_ALT)).data.triggers_probe, { sys_id: hex(13), name: null });
+
+  // The same chain from the other end: function, behavior, and the schedule that uses the behavior.
+  const fn = await run('function', 'show', 'Fixture SSH only');
+  assert.deepEqual([fn.exit, names(fn.data.port_probes), fn.data.behaviors], [0, ['fixture-ssh'], [{ sys_id: BEHAVIOR, name: 'Fixture Behavior', phase: 1, active: true }]], text(fn));
+  const behavior = await run('behavior', 'show', 'Fixture Behavior');
+  assert.equal(behavior.exit, 0, text(behavior));
+  assert.deepEqual(behavior.data.functionalities.map(f => [f.phase, f.function.name, f.mid_servers, f.criteria]), [
+    [1, 'Fixture SSH only', ['fixture-mid'], [{ name: 'mid_server', operator: 'is', value: 'fixture-mid', active: true }]], [10, 'Fixture Late', [], []]]);
+  assert.deepEqual(behavior.data.used_by, [{ table: 'discovery_schedule', sys_id: hex(58), name: 'Fixture Nightly' }]);
+
+  // A script lists its patterns in one field, so both of this pattern's scripts are found among others'.
+  const pattern = await run('pattern', 'show', 'Fixture Linux Pattern');
+  assert.equal(pattern.exit, 0, text(pattern));
+  assert.deepEqual(pattern.data.prepost.map(s => [s.name, s.when, s.order, s.active, s.pattern_count]), [['Fixture set hostname', 'Pre sensor', 100, true, 2], ['Fixture add tags', 'Post sensor', 200, false, 2]]);
+  assert.deepEqual(pattern.data.ci_types.map(c => [c.ci_type, c.main]), [['cmdb_ci_linux_server', true], ['cmdb_ci_network_adapter', false]]);
+  assert.deepEqual(pattern.data.triggered_by.map(c => [c.classifier.name, c.probe.name, c.phase]), [['Fixture Linux', 'Fixture Pattern Launcher', 'exploration']]);
+  const csv = await run('patterns', 'list', '--csv');
+  assert.equal(csv.stdout.trim(), `sys_id,name,type,ci_type,active,scope\n${PATTERN},Fixture Linux Pattern,Infrastructure,cmdb_ci_linux_server,true,Global\n${hex(17)},Fixture Web Pattern,Application,cmdb_ci_web_server,false,Global`);
+  assert.ok(mock.requestsTo('GET', '/table/sa_pattern').every(r => !/ndl/.test(r.url)) && !/BODY/.test(text(pattern) + text(csv)));
+  // Ids the instance does not return are named, and a list column's second pattern is one of them here.
+  const script = await run('prepost', 'show', 'Fixture add tags');
+  assert.deepEqual([names(script.data.patterns), script.data.unreadable], [['Fixture Linux Pattern'], { patterns: [hex(18)] }], text(script));
+  assert.deepEqual((await run('customops', 'show', 'Fixture Get HTTP')).data.parameters, [{ sys_id: hex(55), name: 'url', order: 1, mandatory: true, default_value: null }]);
+  const parsers = [await run('customparsers', 'list'), await run('customparser', 'show', 'Fixture Key Value')];
+  assert.deepEqual(parsers.map(r => /parse\(output\)/.test(text(r))), [false, true]);
   assert.equal(mock.writes().length, 0);
 });
 
@@ -73,6 +115,8 @@ test('discovery names a table the instance lacks and never reads a denied, malfo
   assert.deepEqual([linux.exit, linux.data.triggers, linux.data.missing_tables], [0, null, ['discovery_classifier_probe']], text(linux));
   const ssh = await bare.run('portprobes', 'show', SSH);
   assert.deepEqual([ssh.data.functions, ssh.data.behaviors, ssh.data.missing_tables], [null, null, ['discovery_function_def']], text(ssh));
+  const behavior = await bare.run('behaviors', 'show', BEHAVIOR);
+  assert.deepEqual([behavior.exit, behavior.data.functionalities, behavior.data.missing_tables], [0, null, ['discovery_functionality']], text(behavior));
 
   let mode;
   const { mock, run } = await world(t, { route: (req, table) => {

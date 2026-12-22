@@ -18,6 +18,12 @@ export const absent = error => error?.status === 400 && /Invalid table/i.test(er
 export const KINDS = {
   classifiers: { table: 'discovery_classy', what: 'Discovery classifier' },
   portprobes: { table: 'discovery_port_probe', what: 'Discovery port probe' },
+  patterns: { table: 'sa_pattern', what: 'Discovery pattern' },
+  prepost: { table: 'sa_pattern_prepost_script', what: 'pattern pre or post script' },
+  customops: { table: 'sa_custom_operation', what: 'custom pattern operation' },
+  customparsers: { table: 'sa_custom_parsing_strategy', what: 'custom parsing strategy' },
+  functions: { table: 'discovery_function_def', what: 'Discovery function' },
+  behaviors: { table: 'discovery_behavior', what: 'Discovery behavior' },
 };
 
 const notInstalled = (table, cause) => new AppError(CodeNotFound, `This instance has no ${table} table, so there is nothing to read.`,
@@ -67,9 +73,9 @@ export function relatedRows(sdk, limit) {
   const missing = new Set(), cut = new Set(), unreadable = {}, warnings = [];
   return {
     limit: page.limit,
-    async rows(key, table, query, fields, belongs, { slow = false } = {}) {
+    async rows(key, table, query, fields, belongs, { slow = false, most = page.limit } = {}) {
       let rows;
-      try { rows = await sdk.listStrict(table, params(`${query}${/ORDERBY/.test(query) ? '' : '^ORDERBYname'}^ORDERBYsys_id`, `sys_id,${fields}`, page.limit + 1)); } catch (error) {
+      try { rows = await sdk.listStrict(table, params(`${query}${/ORDERBY/.test(query) ? '' : '^ORDERBYname'}^ORDERBYsys_id`, `sys_id,${fields}`, most + 1)); } catch (error) {
         if (absent(error)) missing.add(table);
         else if (slow && (error.timedOut || error.status >= 500)) warnings.push(`${table} was not read: ${error.message}`);
         else throw error;
@@ -77,8 +83,8 @@ export function relatedRows(sdk, limit) {
       }
       checked(table, rows);
       if (!rows.every(belongs)) throw malformed(`a ${table} row is not one that was asked for`);
-      if (rows.length > page.limit) cut.add(key);
-      return rows.slice(0, page.limit);
+      if (rows.length > most) cut.add(key);
+      return rows.slice(0, most);
     },
     /** Rows by sys_id, such as a list field's. Ids past the limit are not read; an id with no row is named in unreadable. */
     async byId(key, table, ids, fields) {
@@ -92,6 +98,7 @@ export function relatedRows(sdk, limit) {
     },
     cut: key => cut.has(key),
     mark: key => cut.add(key),
+    warn: text => warnings.push(text),
     notes: () => ({ ...(cut.size ? { truncated: [...cut] } : {}), ...(missing.size ? { missing_tables: [...missing] } : {}),
       ...(Object.keys(unreadable).length ? { unreadable } : {}), ...(warnings.length ? { warnings } : {}) }),
   };
