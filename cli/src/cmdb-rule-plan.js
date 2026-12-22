@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import { boundedReads } from './bounded-reads.js';
 import { NAME, raw, read, requireFields, unique } from './cmdb-reconcile-preview.js';
-import { AppError, CodeUsage, errUsage, errUsageHint } from './errors.js';
+import { AppError, CodeAPI, CodeUsage, errUsage, errUsageHint } from './errors.js';
 import { readWriteContext } from './intended-context.js';
 import { needsApproval, selectionProblems } from './mutation-context.js';
 import { readTableMetadata, resolveField } from './query-metadata.js';
@@ -136,6 +136,8 @@ export function columnChecks(sdk, problems, warnings) {
     async table(where, table) {
       const metadata = NAME.test(table) ? await load(table) : { state: 'invalid', reason: 'that is not a table name' };
       if (usable(metadata)) return metadata;
+      // The table is there, or the read itself failed: that says nothing about the file.
+      if (metadata.state === 'unavailable' || metadata.hierarchy?.length) throw new AppError(CodeAPI, `The columns of table ${table} could not be read, so the file cannot be checked: ${metadata.reason || metadata.state}.`, 'Nothing was written. Try again, or use a user who can read sys_db_object and sys_dictionary.');
       problems.push(`${where}: the columns of table ${table} cannot be checked: ${metadata.reason || metadata.state}.${metadata.suggestions?.length ? ` Did you mean ${metadata.suggestions.join(', ')}?` : ''}`);
       return null;
     },
