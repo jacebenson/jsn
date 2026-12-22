@@ -90,9 +90,9 @@ steps:
         data.content_type: text/plain
         data.size_bytes: 78
         data.verified: sha256
-  - name: replace the attachment with the same file, found by article number
+  - name: replace the attachment with the same file, targeted by owned article sys_id
     file: assets/attachment.txt
-    argv: [attachments, replace, "${file}", --table, kb_knowledge, --record, "${article_number}", --name, "jsn-${run.name}.txt", --force]
+    argv: [attachments, replace, "${file}", --table, kb_knowledge, --sys-id, "${article_id}", --name, "jsn-${run.name}.txt", --force]
     save:
       attachment_id: data.sys_id
     expect:
@@ -102,7 +102,7 @@ steps:
         data.recordsys_id: "${article_id}"
         data.verified: sha256
   - name: list attachment metadata and verify byte count and platform-reported sha256
-    argv: [attachments, list, --record, "${article_number}", --table, kb_knowledge]
+    argv: [attachments, list, --sys-id, "${article_id}", --table, kb_knowledge]
     expect:
       exit: 0
       json:

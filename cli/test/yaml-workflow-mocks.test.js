@@ -770,6 +770,11 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   const persisted = await mock.run(['records', 'list', '--table', 'kb_knowledge', '--query', `sys_id=${ARTICLE_ID}`, '--columns', 'sys_id,number,short_description,workflow_state,kb_knowledge_base,author,text', '--limit', '1', '--display-values', 'raw']);
   assert.equal(persisted.envelope.data.count, 1);
   assert.equal(persisted.envelope.data.records[0].text, `<p>JSN knowledge fixture ${RUN}</p>`);
+  // Article numbers are not unique on the instance: a pre-existing article shares this one's number.
+  const DUPLICATE_ARTICLE_ID = 'f'.repeat(32);
+  const UNIQUE_ARTICLE_ID = '8'.repeat(32);
+  mock.add('kb_knowledge', { sys_id: DUPLICATE_ARTICLE_ID, number: 'KB0010001', short_description: 'Preexisting duplicate number', workflow_state: 'draft' });
+  mock.add('kb_knowledge', { sys_id: UNIQUE_ARTICLE_ID, number: 'KB0010002', short_description: 'Preexisting unique number', workflow_state: 'draft' });
 
   const upload = await mock.run(['attachments', 'upload', attachmentAsset, '--table', 'kb_knowledge', '--sys-id', ARTICLE_ID, '--name', `jsn-${RUN}.txt`, '--force']);
   assert.equal(upload.exit, 0, upload.stdout + upload.stderr);
@@ -788,13 +793,18 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   assert.equal(download.envelope.data.bytes, attachmentBytes.length);
   assert.deepEqual(fs.readFileSync(downloadPath), attachmentBytes);
 
-  // The record by its number, or by another name for the same option; a number alone is not enough to find it.
-  const on = ['--table', 'kb_knowledge', '--record', 'KB0010001'];
+  // The owned record by its exact sys_id; a number alone is not enough to find it, and a duplicated number is refused.
+  const on = ['--table', 'kb_knowledge', '--sys-id', ARTICLE_ID];
   const attachments = (...args) => mock.run(['attachments', ...args]);
   const kept = () => mock.table('sys_attachment').map(row => row.sys_id);
   const sent = async (args, options) => { const before = mock.writes().length; const result = await mock.run(['attachments', ...args], options); return [result, mock.writes().slice(before).map(req => `${req.method} ${req.pathname}`)]; };
-  const byNumber = await attachments('list', ...on);
-  assert.deepEqual([byNumber.envelope.data.sys_id, byNumber.envelope.data.table, byNumber.envelope.data.count], [ARTICLE_ID, 'kb_knowledge', 1]);
+  const byNumber = await attachments('list', '--table', 'kb_knowledge', '--record', 'KB0010001');
+  assert.deepEqual([byNumber.exit, byNumber.envelope.code], [1, 'ambiguous']);
+  const [ambiguousReplace, ambiguousWrites] = await sent(['replace', attachmentAsset, '--table', 'kb_knowledge', '--record', 'KB0010001', '--name', `jsn-${RUN}.txt`, '--force']);
+  assert.deepEqual([ambiguousReplace.exit, ambiguousReplace.envelope.code, ambiguousWrites], [1, 'ambiguous', []]);
+  assert.match(ambiguousReplace.envelope.error, /Multiple Record found matching exact number: KB0010001/);
+  const uniqueNumber = await attachments('list', '--table', 'kb_knowledge', '--record', 'KB0010002');
+  assert.deepEqual([uniqueNumber.exit, uniqueNumber.envelope.data.sys_id, uniqueNumber.envelope.data.table, uniqueNumber.envelope.data.count], [0, UNIQUE_ARTICLE_ID, 'kb_knowledge', 0]);
   assert.match((await attachments('list', '--sys-id', 'KB0010001')).envelope.error, /Add --table/);
   // --table filters, and says where the files it left out are; an image field's file counts as the table's own.
   mock.add('sys_attachment', { sys_id: '1'.repeat(32), table_name: 'ZZ_YYkb_knowledge', table_sys_id: ARTICLE_ID, file_name: 'image', size_bytes: '1' });
