@@ -7,7 +7,8 @@ export { SYS_ID, nameArg, pageArgs, raw, shown };
 export const malformed = detail => new AppError(CodeAPI, `Malformed Discovery response: ${detail}.`);
 /** A reference; the name is null when the instance gives no display value, as it does for a record that is gone. */
 export const ref = value => raw(value) ? { sys_id: raw(value), name: shown(value) === raw(value) ? null : shown(value) || null } : null;
-export const bool = value => ['true', '1'].includes(raw(value));
+/** true or false, or null when the instance sent no value, as for a column it does not have. */
+export const bool = value => raw(value) === '' ? null : ['true', '1'].includes(raw(value));
 export const int = value => /^-?\d+$/.test(raw(value)) ? Number(raw(value)) : null;
 /** A glide_list value: comma-separated sys_ids, duplicates dropped. */
 export const listIds = value => [...new Set(raw(value).split(',').map(id => id.trim()).filter(id => SYS_ID.test(id)))];
@@ -20,7 +21,7 @@ export const KINDS = {
 };
 
 const notInstalled = (table, cause) => new AppError(CodeNotFound, `This instance has no ${table} table, so there is nothing to read.`,
-  'The Discovery (com.snc.discovery) or Service Mapping (com.snc.service-mapping) plugin creates it. jsn plugins show com.snc.discovery says whether it is active.', 400, cause);
+  'It comes with Discovery (com.snc.discovery) or Service Mapping (com.snc.service-mapping). jsn plugins show <id> says whether one is active.', 400, cause);
 
 const checked = (table, rows) => {
   if (rows.some(row => !row || typeof row !== 'object' || Array.isArray(row) || !SYS_ID.test(raw(row.sys_id)))) throw malformed(`a ${table} row has no sys_id`);
@@ -57,19 +58,21 @@ export async function listed(sdk, noun, fields, { name, query, limit, offset, wh
 }
 
 /**
- * The related rows of one record. rows() returns null, never [], when the instance does not have the table, and refuses a
- * reply holding a row the query did not ask for: the Table API drops a condition on a column it does not know.
+ * The related rows of one record. rows() returns null, never [], for a list it could not read, and notes() says why. It
+ * refuses a reply holding a row the query did not ask for: the Table API drops a condition on a column it does not know.
+ * slow marks a table that can be too large to sort in time: that one list is then left out, and the rest still answer.
  */
 export function relatedRows(sdk, limit) {
   const page = pageArgs({ limit });
-  const missing = new Set(), cut = new Set();
+  const missing = new Set(), cut = new Set(), unreadable = {}, warnings = [];
   return {
     limit: page.limit,
-    async rows(key, table, query, fields, belongs) {
+    async rows(key, table, query, fields, belongs, { slow = false } = {}) {
       let rows;
       try { rows = await sdk.listStrict(table, params(`${query}${/ORDERBY/.test(query) ? '' : '^ORDERBYname'}^ORDERBYsys_id`, `sys_id,${fields}`, page.limit + 1)); } catch (error) {
-        if (!absent(error)) throw error;
-        missing.add(table);
+        if (absent(error)) missing.add(table);
+        else if (slow && (error.timedOut || error.status >= 500)) warnings.push(`${table} was not read: ${error.message}`);
+        else throw error;
         return null;
       }
       checked(table, rows);
@@ -77,14 +80,19 @@ export function relatedRows(sdk, limit) {
       if (rows.length > page.limit) cut.add(key);
       return rows.slice(0, page.limit);
     },
-    /** Rows by sys_id, such as a list field's; the ids past the limit are not read. */
+    /** Rows by sys_id, such as a list field's. Ids past the limit are not read; an id with no row is named in unreadable. */
     async byId(key, table, ids, fields) {
       if (ids.length > page.limit) cut.add(key);
       const wanted = ids.slice(0, page.limit);
-      return wanted.length ? this.rows(key, table, `sys_idIN${wanted.join(',')}`, fields, row => wanted.includes(raw(row.sys_id))) : [];
+      if (!wanted.length) return [];
+      const rows = await this.rows(key, table, `sys_idIN${wanted.join(',')}`, fields, row => wanted.includes(raw(row.sys_id)));
+      const lost = rows ? wanted.filter(id => !rows.some(row => raw(row.sys_id) === id)) : [];
+      if (lost.length) unreadable[key] = lost;
+      return rows;
     },
     cut: key => cut.has(key),
     mark: key => cut.add(key),
-    notes: () => ({ ...(cut.size ? { truncated: [...cut] } : {}), ...(missing.size ? { missing_tables: [...missing] } : {}) }),
+    notes: () => ({ ...(cut.size ? { truncated: [...cut] } : {}), ...(missing.size ? { missing_tables: [...missing] } : {}),
+      ...(Object.keys(unreadable).length ? { unreadable } : {}), ...(warnings.length ? { warnings } : {}) }),
   };
 }

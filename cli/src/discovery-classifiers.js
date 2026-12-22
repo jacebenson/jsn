@@ -23,7 +23,7 @@ export async function showClassifier(sdk, input, { limit }) {
     related.rows('triggers', 'discovery_classifier_probe', `classy=${record.sys_id}^ORDERBYphase`, 'classy,child,pattern,phase,active', mine),
     record.kind ? related.rows('port_probes', 'discovery_port_probe', `classy=${record.kind}`, 'name,classy,active', row => raw(row.classy) === record.kind) : [],
     record.table ? related.rows('same_class', 'discovery_classy', `table=${record.table}^sys_id!=${record.sys_id}`, 'name,table', row => raw(row.table) === record.table) : [],
-    record.table ? related.rows('recent_devices', 'discovery_device_history', `classified_as=${record.table}^ORDERBYDESCsys_created_on`, 'source,cmdb_ci,classified_as,status,sys_created_on', row => raw(row.classified_as) === record.table) : [],
+    record.table ? related.rows('recent_devices', 'discovery_device_history', `classified_as=${record.table}^ORDERBYDESCsys_created_on`, 'source,cmdb_ci,classified_as,status,sys_created_on', row => raw(row.classified_as) === record.table, { slow: true }) : [],
   ]);
   return { ...record,
     criteria: criteria?.map(row => ({ sys_id: raw(row.sys_id), name: shown(row.name), operator: shown(row.operator), value: shown(row.value) })) ?? null,

@@ -78,6 +78,8 @@ test('discovery names a table the instance lacks and never reads a denied, malfo
     if (mode === 'denied' && table === 'discovery_class_criteria') return failure(403, 'User Not Authorized');
     if (mode === 'stray' && table === 'discovery_class_criteria') return json({ result: [{ sys_id: hex(20), classy: LINUX_VIP, name: 'name' }] });
     if (mode === 'twice' && table === 'discovery_classy') return json({ result: [{ sys_id: LINUX, name: 'Fixture Linux' }, { sys_id: LINUX_VIP, name: 'Fixture Linux' }] });
+    if (mode === 'hidden' && table === 'cmdb_ip_service') return json({ result: TABLES.cmdb_ip_service.slice(0, 1) });
+    if (mode === 'slow' && table === 'discovery_device_history') return failure(500, 'Transaction cancelled: maximum execution time exceeded');
     return undefined;
   } });
   const refused = async (want, pattern, ...args) => {
@@ -91,6 +93,14 @@ test('discovery names a table the instance lacks and never reads a denied, malfo
   await refused('stray', /Malformed Discovery response/, 'classifiers', 'show', 'Fixture Linux');
   await refused('twice', /2 Discovery classifier records are named/, 'classifiers', 'show', 'Fixture Linux');
   await refused('none', /Discovery port probe.*not found/i, 'portprobes', 'show', 'fixture-none');
+  // A list whose rows are not all readable says which are missing, and one table that is too slow does not cost the rest.
+  mode = 'hidden';
+  const partly = await run('portprobes', 'show', 'fixture-ssh');
+  assert.deepEqual([partly.exit, names(partly.data.services), partly.data.unreadable], [0, ['ssh'], { services: [PORT_2222] }], text(partly));
+  mode = 'slow';
+  const late = await run('classifiers', 'show', 'Fixture Linux');
+  assert.deepEqual([late.exit, late.data.criteria.length, late.data.recent_devices], [0, 1, null], text(late));
+  assert.match(late.data.warnings.join(), /discovery_device_history was not read: .*execution time/);
   const before = mock.requestsTo('GET', '/table/discovery_').length;
   await refused('limit', /1 to 100/, 'portprobes', 'show', 'fixture-ssh', '--limit', '101');
   assert.equal(mock.requestsTo('GET', '/table/discovery_').length, before);

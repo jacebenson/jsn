@@ -19,7 +19,7 @@ async function usedBy(related, id) {
   const ids = functions.map(row => raw(row.sys_id));
   const steps = await related.rows('behaviors', 'discovery_functionality', `functionalityIN${ids.join(',')}^ORDERBYphase`, 'behavior,functionality,phase,active', row => ids.includes(raw(row.functionality)));
   return { functions: functions.map(row => ({ sys_id: raw(row.sys_id), name: shown(row.name) })),
-    behaviors: steps?.map(row => ({ ...ref(row.behavior), function: ref(row.functionality).name, phase: int(row.phase), active: bool(row.active) })) ?? null };
+    behaviors: steps?.map(row => ({ sys_id: null, name: null, ...ref(row.behavior), function: ref(row.functionality).name, phase: int(row.phase), active: bool(row.active) })) ?? null };
 }
 
 export async function showPortProbe(sdk, input, { limit }) {
