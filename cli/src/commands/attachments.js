@@ -106,7 +106,7 @@ async function removeFile(app, id) {
 }
 
 // Two files with one name are both kept: the second becomes "name (2).ext". Case and accent form are ignored, as macOS and Windows do.
-function uniqueName(name, used) {
+export function uniqueName(name, used) {
   const { name: stem, ext } = path.posix.parse(name);
   const key = value => value.normalize('NFC').toLowerCase();
   let unique = name;
