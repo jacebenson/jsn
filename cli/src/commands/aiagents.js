@@ -1,6 +1,6 @@
 import process from 'node:process';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { TOOL_TARGETS, TRIGGER_WHEN, addTool, rerunWithYes, createAgent, createTool, createTrigger, createWorkflow, formatWrite, updateAgent, updateTool, updateToolLink, updateTrigger, updateWorkflow } from '../aiagents-write.js';
+import { MODES, TOOL_TARGETS, TRIGGER_WHEN, addTool, rerunWithYes, createAgent, createTool, createTrigger, createWorkflow, formatWrite, updateAgent, updateTool, updateToolLink, updateTrigger, updateWorkflow } from '../aiagents-write.js';
 import { auditAgents, formatAudit, formatList, formatRuns, formatShow, formatWorkflows, listAgents, listRuns, listWorkflows, showAgent } from '../aiagents.js';
 
 const paging = (sub, limit) => sub.option('all', { type: 'boolean', default: false, describe: 'Include inactive ones' })
@@ -10,7 +10,7 @@ const ABSENT = 'When AI Agent Studio (com.snc.sn_aia) is not installed, it says 
 
 const yes = sub => sub.option('yes', { type: 'boolean', default: false, describe: 'Write it; without --yes, preview only' });
 const active = (sub, create) => sub.option('active', { type: 'boolean', describe: create === 'off' ? 'Active (default false, as AI Agent Studio leaves a new trigger)' : create ? 'Active (default true; --no-active creates it inactive)' : 'Switch it on (--active) or off (--no-active)' });
-const GUARD = 'AI Agent Studio records are application files, so the scope and update set guard applies (--expect-scope, --expect-update-set). Every input is checked before the first write; each record is read back, and a write that fails stops the rest and exits 1 naming what was written. Nothing runs an agent.';
+const GUARD = 'AI Agent Studio records are application files, so the scope and update set guard applies (--expect-scope, --expect-update-set). Every input is checked before the first write; each record is read back, and a write that fails or does not read back stops the rest and exits 1 naming what was written. Nothing runs an agent.';
 // Each write flag and the argv key it reads, for the rerun line.
 const FLAGS = { name: 'name', description: 'description', role: 'role', 'instructions-file': 'instructionsFile', type: 'type', target: 'target', tool: 'tool', 'execution-mode': 'executionMode',
   'max-auto-executions': 'maxAutoExecutions', 'display-output': 'displayOutput', agents: 'agents', 'add-agents': 'addAgents', workflow: 'workflow', table: 'table', condition: 'condition', when: 'when', channel: 'channel', active: 'active' };
@@ -43,7 +43,7 @@ export function aiagentsCmd(wrap) {
     }).command({ command: 'show <agent>', describe: 'One AI agent: its config, tools and what each is built on, workflows, and triggers (read-only)',
       discoveryTasks: [{ phrases: ['ai agent tools', 'what tools does the agent have', 'ai agent triggers', 'show ai agent'], args: ['<agent>'], description: 'Show an AI agent with its tools, workflows and triggers' }],
       builder: sub => sub.positional('agent', { type: 'string', describe: 'Agent sys_id, name or internal name' })
-        .epilogue(`Reads sn_aia_agent and its links: sn_aia_agent_config, sn_aia_agent_tool_m2m and sn_aia_tool, sn_aia_team_member and sn_aia_usecase, sn_aia_trigger_configuration. A link to a missing record is reported, never dropped. ${ABSENT}`),
+        .epilogue(`Reads sn_aia_agent and its links: sn_aia_agent_config, sn_aia_agent_tool_m2m and sn_aia_tool, sn_aia_team_member and the sn_aia_usecase on the same team, sn_aia_trigger_configuration. Whether an agent or workflow is active comes from its config (and its own active column, on releases that have one). A link to a missing record is reported, never dropped. ${ABSENT}`),
       handler: wrap(async (argv, app) => {
         app.requireInstance();
         const data = await showAgent(app.sdk, argv.agent);
@@ -105,13 +105,13 @@ export function aiagentsCmd(wrap) {
       handler: write('update-tool', 'tool', (sdk, argv) => updateTool(sdk, argv.tool, { name: argv.name, description: argv.description, active: argv.active, yes: argv.yes === true })),
     }).command({ command: 'add-tool <agent>', describe: 'Give an AI agent a tool (preview unless --yes)',
       builder: sub => yes(sub.positional('agent', { type: 'string', describe: 'Agent sys_id, name or internal name' }).option('tool', { type: 'string', demandOption: true, describe: 'Tool sys_id or name' })
-        .option('name', { type: 'string', describe: 'Name on the link (default: the tool\'s)' }).option('execution-mode', { type: 'string', describe: 'autopilot (default) or supervised' })
+        .option('name', { type: 'string', describe: 'Name on the link (default: the tool\'s)' }).option('execution-mode', { type: 'string', describe: `${MODES.join(' or ')} (default autopilot); the instance's choice list decides` })
         .option('max-auto-executions', { type: 'number', describe: 'Most runs without a person (default 10)' }).option('display-output', { type: 'boolean', describe: 'Show the tool output to the user' }))
         .epilogue(`Writes one sn_aia_agent_tool_m2m row. Refuses when the agent already links the tool. ${GUARD}`),
       handler: write('add-tool', 'agent', (sdk, argv) => addTool(sdk, argv.agent, { tool: argv.tool, name: argv.name, executionMode: argv.executionMode, maxAutoExecutions: argv.maxAutoExecutions, displayOutput: argv.displayOutput, yes: argv.yes === true })),
     }).command({ command: 'update-tool-link <agent>', describe: 'Change how an AI agent uses one tool, or switch the link on or off (preview unless --yes)',
       builder: sub => active(yes(sub.positional('agent', { type: 'string', describe: 'Agent sys_id, name or internal name' }).option('tool', { type: 'string', demandOption: true, describe: 'Tool sys_id or name' })
-        .option('execution-mode', { type: 'string', describe: 'autopilot or supervised' }).option('max-auto-executions', { type: 'number', describe: 'Most runs without a person' }).option('display-output', { type: 'boolean', describe: 'Show the tool output to the user' })), false).epilogue(GUARD),
+        .option('execution-mode', { type: 'string', describe: `${MODES.join(' or ')}; the instance's choice list decides` }).option('max-auto-executions', { type: 'number', describe: 'Most runs without a person' }).option('display-output', { type: 'boolean', describe: 'Show the tool output to the user' })), false).epilogue(GUARD),
       handler: write('update-tool-link', 'agent', (sdk, argv) => updateToolLink(sdk, argv.agent, { tool: argv.tool, active: argv.active, executionMode: argv.executionMode, maxAutoExecutions: argv.maxAutoExecutions, displayOutput: argv.displayOutput, yes: argv.yes === true })),
     }).command({ command: 'create-workflow', describe: 'Create an agentic workflow with its team of agents and a first version (preview unless --yes)',
       builder: sub => active(yes(sub.option('name', { type: 'string', demandOption: true, describe: 'Workflow name' }).option('agents', { type: 'string', demandOption: true, describe: 'Comma-separated agent sys_ids or names' })

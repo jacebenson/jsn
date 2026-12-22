@@ -1,5 +1,5 @@
 import { deferredFamilyDefinition } from '../command-families.js';
-import { listExports, showExport, formatExport, planCreate, applyCreate, planTarget, applyTarget } from '../analytics-exports.js';
+import { listExports, showExport, formatExport, planCreate, applyCreate, planTarget, applyTarget, mailNote } from '../analytics-exports.js';
 
 const formatted = (data, text) => Object.defineProperty(data, '_formatted', { value: text, enumerable: false, configurable: true });
 const yesOption = y => y.option('yes', { type: 'boolean', default: false, describe: 'Do it; without it, only the preview' });
@@ -10,15 +10,16 @@ async function act(argv, app, verb) {
   const plan = await planTarget(app, argv, verb);
   const what = verb === 'run' ? `run "${plan.item.name}" now` : verb === 'delete' ? `delete "${plan.item.name}" with its ${plan.item.items.length} export item(s) and its notification` : `change ${Object.entries(plan.changes).map(([key, value]) => `${key} to ${JSON.stringify(value)}`).join(' and ')} on "${plan.item.name}"`;
   if (!argv.yes) {
-    const data = { preview: true, action: verb, schedule: plan.item, ...(plan.changes ? { changes: plan.changes } : {}) };
-    formatted(data, `Would ${what}.\nNothing done. Add --yes to do it.`);
+    const data = { preview: true, action: verb, schedule: plan.item, ...(plan.changes ? { changes: plan.changes } : {}), ...(plan.mail ? { mail: { ...plan.mail, note: mailNote(plan.mail, false) } } : {}) };
+    formatted(data, `Would ${what}.${plan.mail ? `\n${data.mail.note}` : ''}\nNothing done. Add --yes to do it.`);
     return app.ok(data, { summary: `Preview: would ${verb} "${plan.item.name}"` });
   }
   const result = await applyTarget(app.sdk, plan);
-  const data = { done: true, action: verb, schedule: plan.item, result };
-  const said = verb === 'run' ? (result.job ? `Ran "${plan.item.name}": job ${result.job.number} ${result.finished ? result.job.status : `still ${result.job.status || 'starting'} after 20 seconds`}`
+  // Mail is said to have gone out only for a run that showed a job or an email.
+  const data = { done: true, action: verb, schedule: plan.item, result, ...(plan.mail ? { mail: { ...plan.mail, note: mailNote(plan.mail, Boolean(result?.job || result?.email)) } } : {}) };
+  const said = verb === 'run' ? `${result.job ? `Ran "${plan.item.name}": job ${result.job.number} ${result.finished ? result.job.status : `still ${result.job.status || 'starting'} after 20 seconds`}`
       : result.email ? `Ran "${plan.item.name}": its email is queued (sys_email ${result.email.sys_id}, ${result.email.state || result.email.type})`
-        : `Started "${plan.item.name}"; no export job or email appeared within 20 seconds, so the run is not confirmed`) : verb === 'delete' ? `Deleted "${plan.item.name}"; checked gone` : `Updated "${plan.item.name}"; read back`;
+        : `Started "${plan.item.name}"; no export job or email appeared within 20 seconds, so the run is not confirmed`}. ${data.mail.note}` : verb === 'delete' ? `Deleted "${plan.item.name}"; checked gone` : `Updated "${plan.item.name}"; read back`;
   formatted(data, said);
   app.ok(data, { summary: said });
 }
@@ -95,7 +96,7 @@ export function analyticsExportsCmd(wrap) {
       .command({
         command: 'run <schedule>',
         describe: 'Run a scheduled export now, as Execute now does, and report the export job it starts; previews unless --yes',
-        builder: y => yesOption(schedule(y)),
+        builder: y => yesOption(schedule(y)).epilogue('The preview and the run read glide.email.smtp.active and count the people the schedule sends to: with outbound mail on, a run emails them.'),
         handler: wrap((argv, app) => act(argv, app, 'run')),
       })
       .command({

@@ -113,10 +113,10 @@ export function assistantsCmd(wrap) {
       .command(write(wrap, 'unset-message <assistant> <type>', 'Remove an assistant\'s message of one type', y => y.positional(...ASSISTANT).positional('type', { type: 'string', describe: 'Message type' }),
         (sdk, argv, context) => planUnsetMessage(sdk, argv.assistant, argv.type, { context })))
       .command(write(wrap, 'command-off <command> <channel>', 'Turn a conversation command (hi, bye, agent, restart...) off on one channel',
-        y => y.positional('command', { type: 'string', describe: 'Command: sys_id or name' }).positional('channel', { type: 'string', describe: 'Channel: sys_id or name' }),
+        y => y.positional('command', { type: 'string', describe: 'Command: sys_id or name (case ignored)' }).positional('channel', { type: 'string', describe: 'Channel: sys_id or name' }),
         (sdk, argv, context) => planCommandChannel(sdk, argv.command, argv.channel, { off: true, context }), 'Adds the channel to the command\'s Excluded channel list.'))
       .command(write(wrap, 'command-on <command> <channel>', 'Turn a conversation command back on on one channel',
-        y => y.positional('command', { type: 'string', describe: 'Command: sys_id or name' }).positional('channel', { type: 'string', describe: 'Channel: sys_id or name' }),
+        y => y.positional('command', { type: 'string', describe: 'Command: sys_id or name (case ignored)' }).positional('channel', { type: 'string', describe: 'Channel: sys_id or name' }),
         (sdk, argv, context) => planCommandChannel(sdk, argv.command, argv.channel, { off: false, context }), 'Removes the channel from the command\'s Excluded channel list.')),
   };
 }
