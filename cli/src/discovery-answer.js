@@ -10,11 +10,11 @@ import { midNameFromAgent } from './midserver-queue.js';
 // gzip can shrink repeated text a thousandfold, so a small answer could otherwise fill memory.
 const MAX_LOG_BYTES = 32 * 1024 * 1024;
 const FAILED = 20, WARNINGS = 10, ROWS = 500, TEXT = 300, PARTS = 100;
-const QUEUE_FIELDS = 'sys_id,queue,topic,name,source,agent,state,error_string,payload,response_to,sys_created_on';
+export const QUEUE_FIELDS = 'sys_id,queue,topic,name,source,agent,state,error_string,payload,response_to,sys_created_on';
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const clip = text => text.length > TEXT ? `${text.slice(0, TEXT)}…` : text;
-const succeeded = status => /^success$/i.test(status);
+export const clip = text => text.length > TEXT ? `${text.slice(0, TEXT)}…` : text;
+export const succeeded = status => /^success$/i.test(status);
 const count = names => Object.fromEntries(Object.entries(names.reduce((sum, name) => ({ ...sum, [name]: (sum[name] || 0) + 1 }), {})).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])));
 
 /** The text of the first <name> element, its CDATA sections as they are and its entities decoded; null when it is absent or cut off. */
