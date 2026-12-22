@@ -75,6 +75,7 @@ export const leavesOpen = (order, multisource) => !order.some(rule => settles(ru
 /** The refresh rule for a source: the one on the nearest class. */
 export const refreshFor = (source, chain, { refresh }) => refresh.filter(rule => rule.source === source && chain.includes(rule.class)).sort((x, y) => chain.indexOf(x.class) - chain.indexOf(y.class))[0] || null;
 
+export const pickOf = type => type.replace(/_value$/, '').replaceAll('_', ' ');
 const levelsOf = order => unique(order.map(rule => rule.level)).map(at => order.filter(rule => rule.level === at));
 const sourcesOf = level => unique(level.filter(rule => rule.source).map(rule => rule.source)).map(source => level.find(rule => rule.source === source));
 
@@ -83,7 +84,7 @@ function rowNotes(order, multisource) {
   levels.forEach((level, at) => {
     const say = text => notes.push(several ? `Level ${at + 1}: ${text}` : text), sources = sourcesOf(level), own = level.every(rule => rule.condition) ? ' on CIs that match its filter' : '';
     if (level[0].dynamic) {
-      const picks = `dynamic rule picks the ${level[0].dynamic.replaceAll('_', ' ')} value across every source${own}, so source order and refresh rules do not decide it.`;
+      const picks = `dynamic rule picks the ${pickOf(level[0].dynamic)} value across every source${own}, so source order and refresh rules do not decide it.`;
       say(multisource === null ? `If CMDB 360 is on, a ${picks} If it is off, that rule does nothing.` : `A ${picks}`);
     }
     if (sources.length === 1) say(`Only ${sources[0].source} may update these${own}.`);

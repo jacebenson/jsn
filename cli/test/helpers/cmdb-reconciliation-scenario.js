@@ -103,22 +103,22 @@ async function showScenario(t) {
 
   // With CMDB 360 on, the dynamic rule wins its own level and still loses to the static rule on the child class.
   mock.tables.get('sys_properties')[0].value = 'true';
-  mock.tables.get('cmdb_dynamic_reconciliation_definition')[0].attributes = 'os,name';
+  Object.assign(mock.tables.get('cmdb_dynamic_reconciliation_definition')[0], { attributes: 'os,name', rule_type: 'largest_value' });
   const dynamic = await show();
   const row = field => dynamic.rows.find(entry => entry.attributes.includes(field));
-  assert.deepEqual([row('os').order.map(entry => entry.source), row('name').order.map(entry => entry.dynamic || entry.source)], [['Feed A', 'Feed B'], ['most_reported']]);
-  assert.match(row('name').notes[0], /^A dynamic rule picks the most reported value across every source, so source order and refresh rules do not decide it\.$/);
-  assert.deepEqual(dynamic.overridden.map(rule => [rule.source || rule.dynamic, rule.attributes, rule.overridden_by]), [['Feed C', ['os', 'name'], [LIN, COM]], ['most_reported', ['os'], [LIN]]]);
+  assert.deepEqual([row('os').order.map(entry => entry.source), row('name').order.map(entry => entry.dynamic || entry.source)], [['Feed A', 'Feed B'], ['largest_value']]);
+  assert.match(row('name').notes[0], /^A dynamic rule picks the largest value across every source, so source order and refresh rules do not decide it\.$/);
+  assert.deepEqual(dynamic.overridden.map(rule => [rule.source || rule.dynamic, rule.attributes, rule.overridden_by]), [['Feed C', ['os', 'name'], [LIN, COM]], ['largest_value', ['os'], [LIN]]]);
   // A rule for the whole child class does not beat the dynamic rule that names the attribute, and a source whose rule lost is told so.
   const rules = mock.tables.get('cmdb_reconciliation_definition');
   const only = async (definitions, ...args) => { mock.tables.set('cmdb_reconciliation_definition', reconciliationTables({ rules: definitions }).cmdb_reconciliation_definition); return show(...args); };
   const lost = await only([[LIN, 'Feed A', 100, '', { null_update: 'cost,name' }], [COM, 'Feed C', 10, 'name']], '--source', 'Feed C');
   assert.deepEqual([lost.rows.map(entry => [entry.attributes, entry.order[0].dynamic, entry.rank]), lost.filter.has_rule, lost.overridden.map(rule => rule.source), lost.notes[0]],
-    [[[['name', 'os'], 'most_reported', null]], true, ['Feed C'], 'Every rule for Feed C is overridden here. A dynamic rule takes values from every source.']);
+    [[[['name', 'os'], 'largest_value', null]], true, ['Feed C'], 'Every rule for Feed C is overridden here. A dynamic rule takes values from every source.']);
   // Without CMDB 360's setting both answers are shown. A whole-class rule clears only what no rule names.
   denied = 'sys_properties';
   const either = await show();
-  assert.deepEqual(either.rows.map(entry => [entry.attributes, entry.order.map(rule => [rule.level, rule.dynamic || rule.source])]), [[['name'], [[1, 'most_reported'], [2, 'Feed C']]], [['os'], [[1, 'most_reported'], [2, 'Feed A']]], ['every other attribute', [[1, 'Feed A']]]]);
+  assert.deepEqual(either.rows.map(entry => [entry.attributes, entry.order.map(rule => [rule.level, rule.dynamic || rule.source])]), [[['name'], [[1, 'largest_value'], [2, 'Feed C']]], [['os'], [[1, 'largest_value'], [2, 'Feed A']]], ['every other attribute', [[1, 'Feed A']]]]);
   assert.match(either.rows[0].notes[0], /^Level 1: If CMDB 360 is on, a dynamic rule picks .* If it is off, that rule does nothing\.$/);
   assert.deepEqual(either.rows[2].order[0].may_clear, ['cost']);
   denied = 'sys_choice';
