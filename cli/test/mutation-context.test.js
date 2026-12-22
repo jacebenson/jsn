@@ -183,6 +183,9 @@ it('a write naming another in-progress scope and update set selects them, writes
   assert.equal(stale.exit, 0, stale.stdout + stale.stderr);
   assert.deepEqual(mock.writes().slice(4).map(req => `${req.method} ${req.pathname}`), ['PUT /api/now/ui/concoursepicker/application', `PUT /api/now/table/sys_user_preference/${'1'.repeat(32)}`, 'POST /api/now/table/sys_script']);
   assert.equal(stale.envelope.context.mutation.update_set.sys_id, laneId);
+  const [note] = stale.envelope.context.mutation.diagnostics;
+  assert.deepEqual([note.code, note.update_set.sys_id, 'previous_update_set' in note, 'switch_back' in note], ['selection_switched', laneId, false, false], 'the set just selected is not named as the one before it');
+  assert.match(stale.stderr, /for this write, the pair its intent names\. They stay selected\.$/m);
   const inDefault = await write(['--expect-scope', appId, '--expect-update-set', 'Default']);
   assert.equal(inDefault.exit, 0, inDefault.stdout + inDefault.stderr);
   assert.equal(inDefault.envelope.context.mutation.update_set.sys_id, appDefault);
