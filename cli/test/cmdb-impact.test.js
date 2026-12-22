@@ -48,7 +48,7 @@ test('cmdb relationships --impact lists services linked only through svc_ci_asso
   assert.deepEqual(impact.data.columns, ['name', 'class', 'operational_status', 'type', 'source', 'direction', 'sys_id', 'depth']);
   assert.deepEqual(impact.data.meta.service_associations, { included: true, count: 1 });
   assert.equal(impact.data.warnings, undefined);
-  const tree = formatCMDBGraph(impact.data.root, impact.data.records);
+  const tree = formatCMDBGraph(impact.data.root, impact.data.records, [], true);
   assert.match(tree, /↑ Old Portal \(Application Service, Retired\) — Service association \(svc_ci_assoc\)/);
   assert.match(tree, /↑ Payroll \(Application Service, Operational\) — Depends on::Used by \(also svc_ci_assoc\)/);
 
@@ -73,9 +73,15 @@ test('cmdb relationships --impact lists services linked only through svc_ci_asso
   for (const type of ['Used by::Uses', 'Consumed by::Consumes', 'Provides::Provided by', 'Provides storage for::Stored on', 'Powers::Powered by', 'Feeds::Fed By', 'Cools::Cooled By', 'Impacts::Impacted By']) {
     const supplied = await cmdb(t, { relationships: [[SERVER, PAYROLL, type], [INTRANET, PAYROLL], [OLD, SERVER, type], [GROUP, OLD], [APP, SERVER, 'Uses::Used by']], associations: [] });
     const walk = async (...flags) => (await supplied.run(['cmdb', 'relationships', '--ci', SERVER, ...flags])).data.records.map(row => `${row.name} ${row.direction} ${row.depth}`);
-    assert.deepEqual(await walk('--impact'), ['Payroll upstream 1', 'tomcat upstream 1', 'Intranet upstream 2'], type);
+    assert.deepEqual(await walk('--impact'), ['Payroll downstream 1', 'tomcat upstream 1', 'Intranet upstream 2'], type);
     assert.deepEqual(await walk('--direction', 'upstream'), ['Old Portal upstream 1', 'Finance upstream 2', 'tomcat upstream 1'], type);
   }
+  // The tree shows a child that relies on the CI among the rest, and a CI linked both ways round is listed once.
+  const both = await (await cmdb(t, { relationships: [[SERVER, PAYROLL, 'Used by::Uses'], [PAYROLL, SERVER], [INTRANET, PAYROLL]], associations: [] })).run(['cmdb', 'relationships', '--ci', SERVER, '--impact']);
+  assert.deepEqual([links(both).map(([name]) => name), both.data.meta.direction], [['Payroll', 'Intranet'], 'impact']);
+  const drawn = formatCMDBGraph(both.data.root, both.data.records, [], true);
+  assert.match(drawn, /▶ RELIES ON THIS CI\n└─ ↓ Payroll .*Used by::Uses\n {3}└─ ↑ Intranet /);
+  assert.doesNotMatch(drawn, /PARENTS|CHILDREN/);
 
   // --via reads one table alone; without it, both. It picks how an impact walk finds services, and nothing else.
   const linked = { relationships: [[APP, SERVER], [PAYROLL, APP]], associations: [[OLD, SERVER], [PAYROLL, APP]] };
