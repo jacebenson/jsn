@@ -25,8 +25,8 @@ and `cli/package-lock.json`, pushes a `release/vX.Y.Z` branch and opens a pull
 request. It does not merge, tag, publish or push to `main`.
 
 The same workflow then validates that exact release pull request commit with
-`cli.yml` (`full_suite: true`) and the protected `vendor-2` YAML live-acceptance
-gate (`yaml-live-acceptance.yml`). Only after both jobs succeed does its
+`cli.yml` (`full_suite: true`) and the release-approved `vendor-2` YAML
+live-acceptance gate (`yaml-live-acceptance.yml`). Only after both jobs succeed does its
 evidence job publish `Release validation` and the required `Tests` check runs on
 the exact candidate SHA through the Checks API. It does not add a workflow job
 named `Tests`. Because a bot-created pull request does not trigger ordinary
@@ -52,11 +52,14 @@ verifier, full all-platform validation of the immutable tag SHA, `prod`
 environment and npm OIDC trusted-publishing identity. Development publishing is
 unchanged.
 
-Release acceptance on `vendor-2` runs unattended; its reviewer rule was removed
-with maintainer authorization. The separate `pdi` reviewer rule is unchanged.
-Publication approval is the release PR merge. See
-`.github/scripts/acceptance/yaml-demo/README.md` for the workflow inputs, secrets,
-BLOCKED allowlist, fork limitation and evidence requirements.
+Release acceptance is gated by the dedicated `release-acceptance-approval`
+environment with required reviewers. `yaml-live-acceptance.yml` validates the
+candidate from canonical `main`, waits for that approval job, then executes the
+candidate in `vendor-2` using the existing environment variables/secrets without
+a vendor-2 reviewer rule. Routine acceptance on `vendor-2` runs unattended; the
+separate `pdi` reviewer rule is unchanged. Publication approval is the release
+PR merge. See `.github/scripts/acceptance/yaml-demo/README.md` for the workflow
+inputs, secrets, BLOCKED allowlist, fork limitation and evidence requirements.
 
 ## Trust boundary
 
@@ -68,9 +71,9 @@ workflow. Release preparation and live acceptance run only from canonical
 `main` with an immutable candidate SHA; candidate code runs only after trusted
 provenance validation. Main policy and GitHub-hosted runner tools are trusted.
 External enforcement would require separately managed repository/environment
-ref restrictions or publisher policy. This change does not edit those settings
-or add approval steps. No live publishing or OIDC exchange is exercised by the
-local tests.
+ref restrictions or publisher policy. The live acceptance approval relies on the
+repository's `release-acceptance-approval` environment configuration. No live
+publishing or OIDC exchange is exercised by the local tests.
 
 `.github/tests/production-release.test.js` and
 `.github/tests/release-pr-flow.test.js` document the intentional workflow

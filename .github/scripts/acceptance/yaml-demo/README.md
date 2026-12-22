@@ -116,11 +116,15 @@ has only `workflow_call` and `workflow_dispatch`, with one required exact input:
   environment or its secrets automatically. Fork contributors need a maintainer
   to mirror the commit on a same-repository branch/PR before live evidence can be
   produced.
-- **Protected environment:** the execution job uses the `vendor-2` environment with
-  required reviewers. Before any credentials are injected the workflow rechecks
-  through the GitHub API that `vendor-2` still has `required_reviewers` with at least
-  one reviewer. The reviewer confirms the target is the disposable vendor-2 target. Secrets
-  are never available to PRs from forks or to the unprivileged validation job.
+- **Protected environment:** the dedicated `approval` job runs after candidate
+  validation in the `release-acceptance-approval` environment with required
+  reviewers, checks out no candidate code, and has no secrets. It rechecks through
+  the GitHub API that `release-acceptance-approval` still has `required_reviewers`
+  with at least one reviewer. The `live-yaml` job depends on both `validate` and
+  `approval`, then uses the `vendor-2` environment only for its existing
+  configuration and secrets. Routine acceptance on `vendor-2` stays unattended.
+  Secrets are never available to PRs from forks or to the unprivileged
+  validation/approval jobs.
 - **Configuration:** no new secrets are introduced. The `vendor-2` environment uses
   `JSN_VERIFY_ENABLED=true`, `JSN_INSTANCE_URL`, optional
   `JSN_OAUTH_CLIENT_ID` as variables, and `JSN_OAUTH_TOKEN` (legacy fallback)
