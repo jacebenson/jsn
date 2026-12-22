@@ -717,6 +717,14 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   reply = { items: [{ ...reply.items[2], identificationAttempts: [{ info: 'sys_object_source MATCHED', attemptResult: 'MATCHED', identifierName: '', attributes: [], hybridEntryCiAttributes: [] }] }], relations: [] };
   assert.match((await mock.run(['cmdb', 'reconcile', attemptPath, '--styled'])).stdout, /Matched entry: sys_object_source MATCHED\n/);
 
+  // Dynamic IRE names no rule on any attempt, and its reply says "dynamic" whether or not something matched.
+  const ownKey = { info: 'sys_object_source SKIPPED', attemptResult: 'SKIPPED', identifierName: '', attributes: ['source_name', 'source_native_key'], hybridEntryCiAttributes: [], searchOnTable: 'sys_object_source' };
+  const byDynamic = attributes => ({ attemptResult: 'MATCHED', attributes, hybridEntryCiAttributes: [], searchOnTable: 'cmdb_ci_hardware' });
+  reply = { items: [{ ...reply.items[0], identifierEntrySysId: 'dynamic', identificationAttempts: [ownKey, byDynamic(['name']), byDynamic(['name', 'fqdn'])] }], relations: [] };
+  assert.match((await mock.run(['cmdb', 'reconcile', attemptPath, '--styled'])).stdout, /Matched entry: Dynamic IRE, which uses no identification rule \[dynamic\]\n +Attempt 1: by source_name, source_native_key on sys_object_source: SKIPPED [^\n]*\n +Attempt 2: by name on cmdb_ci_hardware: MATCHED\n +Attempt 3: by name, fqdn on cmdb_ci_hardware: MATCHED\n/);
+  reply.items[0].identificationAttempts = [ownKey];
+  assert.match((await mock.run(['cmdb', 'reconcile', attemptPath, '--styled'])).stdout, /Matched entry: none \[dynamic\]\n/);
+
   // A related item the engine refused fails the run, as an item or a relation does.
   reply.items[0].relatedItems = [{ ...lookup, errorCount: 1, errors: [{ error: 'INVALID_INPUT_DATA', message: 'no serial' }] }];
   const refusedRelated = await mock.run(['cmdb', 'reconcile', attemptPath]);
