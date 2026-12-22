@@ -31,13 +31,15 @@ async function table(sdk, value, flag = '--table') {
   const name = typeof value === 'string' ? value.trim() : '';
   if (!/^[a-z0-9_]{1,80}$/.test(name)) throw refuse(`${flag} must be a table name such as incident.`);
   const metadata = await readTableMetadata(sdk, name);
-  if (metadata.state !== 'observed') throw refuse(`Table ${name} could not be read: ${metadata.reason || metadata.state}.`);
+  // Dictionary rows ACLs hide leave every visible field known; a field the indicator needs that is hidden is named below.
+  if (metadata.state !== 'observed' && !metadata.hidden) throw refuse(`Table ${name} could not be read: ${metadata.reason || metadata.state}.`);
   return { name, metadata };
 }
 
 function field(t, value, flag) {
   const element = typeof value === 'string' ? value.trim() : '';
   const found = /^[a-z0-9_]+$/.test(element) ? resolveField(t.metadata, t.name, element) : null;
+  if (!found && t.metadata.hidden) throw refuse(`${flag} ${element || '(empty)'} is not among the ${t.name} fields this profile can read: ${t.metadata.hidden} of its dictionary rows are hidden by ACLs, so it may exist but cannot be checked.`, `jsn columns list --table ${t.name} shows the fields this profile can read.`);
   if (!found) throw refuse(`${flag} ${element || '(empty)'} is not a field of ${t.name}.`);
   return { name: element, type: found.type };
 }

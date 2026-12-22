@@ -46,6 +46,9 @@ async function world(t, odd = {}) {
   for (const [table, rows] of Object.entries({
     par_dashboard: [{ sys_id: BOARD, name: 'Desk', active: 'true' }], par_dashboard_canvas: [{ sys_id: CANVAS, dashboard: BOARD }],
     sys_user: [{ sys_id: USER, user_name: 'admin' }], sys_user_group: [{ sys_id: GROUP, name: 'Desk team' }],
+    // Outbound mail, and a group whose members include a user named directly: two people in all.
+    sys_properties: [{ sys_id: id('e'), name: 'glide.email.smtp.active', value: odd.mailOff ? 'false' : 'true' }],
+    sys_user_grmember: [{ sys_id: id('c'), group: GROUP, user: USER }, { sys_id: id('d'), group: GROUP, user: id('f') }],
   })) for (const row of rows) mock.add(table, row);
   return { mock, run: (...args) => mock.run(['analytics-exports', ...args, '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']) };
 }
@@ -73,8 +76,13 @@ test('analytics-exports create, update, run and delete a schedule through the pl
   for (const n of ['A', 'B']) mock.add('par_export_job', { sys_id: id(n.toLowerCase()), number: `PAREJ000${n}`, status: 'completed', export_params: JSON.stringify({ job: scheduleId }) });
   const off = await run('update', 'Weekly', '--active', 'false', '--yes');
   assert.deepEqual([off.exit, mock.table('sysauto_par')[0].active, mock.requests.filter(req => req.pathname.includes('/update/')).length], [0, 'false', 1], off.stdout + off.stderr);
+  // With outbound mail on, the preview says how many real people a run emails, and the run says the email went out.
+  const before = await run('run', scheduleId);
+  assert.deepEqual([before.data.preview, before.data.mail.outbound_mail, before.data.mail.people, mock.requests.filter(req => req.pathname.includes('/execute/')).length], [true, true, 2, 0]);
+  assert.match(before.data.mail.note, /Outbound mail is on .*so 2 people will get a real email/);
   const ran = await mock.run(['pa-exports', 'run', scheduleId, '--yes']);
   assert.deepEqual([ran.exit, ran.data.result.job?.number], [0, 'PAREJ0001'], ran.stdout + ran.stderr);
+  assert.match(ran.envelope.summary ?? ran.stdout, /email goes out to 2 people/);
   const gone = await run('delete', scheduleId, '--yes');
   assert.deepEqual([gone.exit, mock.table('sysauto_par').filter(row => row.sys_id === scheduleId).length], [0, 0], gone.stdout + gone.stderr);
 
@@ -99,12 +107,13 @@ test('analytics-exports create, update, run and delete a schedule through the pl
   await gateway.run(...args);
   const gatewayRun = await gateway.run('run', 'Odd', '--yes');
   assert.deepEqual([gatewayRun.exit === 0, gateway.mock.requests.filter(req => req.pathname.includes('/execute/')).length, /may have started/.test(gatewayRun.stdout + gatewayRun.stderr)], [false, 1, true], gatewayRun.stdout + gatewayRun.stderr);
-  const mailed = await world(t, { mailOnly: true });
+  const mailed = await world(t, { mailOnly: true, mailOff: true });
   await mailed.run(...args);
   mailed.mock.add('sys_email', { sys_id: id('7'), target_table: 'par_notification_email_recipients', instance: mailed.mock.table('par_notification_email_recipients')[0].sys_id, type: 'sent', state: 'processed' });
   const mailedRun = await mailed.run('run', 'Odd', '--yes');
   const mailReads = mailed.mock.requests.filter(req => req.pathname === '/api/now/table/sys_email').length;
   assert.deepEqual([mailedRun.exit, mailedRun.data.result.job, mailedRun.data.result.email?.state, mailReads], [0, null, 'ready', 2], 'the queued email ends the wait at the first look');
+  assert.match(mailedRun.data.mail.note, /Outbound mail is off .*queued, not sent/);
   const kept = await world(t, { keepNote: true });
   await kept.run(...args);
   const keptOut = await kept.run('delete', 'Odd', '--yes');

@@ -3,28 +3,33 @@ import assert from 'node:assert/strict';
 import { createYamlWorkflowMock, failure, json } from './helpers/yaml-workflow-mock.js';
 import { rankedDiscoveries } from '../src/commands/find.js';
 import { buildCLI } from '../src/cli.js';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const id = n => n.toString(16).padStart(32, '0');
 const [TRIAGE, IDLE, OFF, CREATE_INC, KB_SEARCH, GONE_TOOL, FLOW, WF, WF_EMPTY, ACTION, MCP_TOOL] = [1, 2, 3, 10, 11, 12, 13, 20, 21, 30, 40].map(id);
 const col = (name, element, label, type = 'string', reference = '') => ({ sys_id: id(5000 + Math.floor(Math.random() * 1e6)), name, element, column_label: label, internal_type: type, reference });
 // Column names the docs do not give: the code must find these by reference and label, not by guessing.
+// As AI Agent Studio 9.1 has them: a task has no agent column; the agent is on the plan.
 const RUN_DICTIONARY = [
   col('sn_aia_execution_plan', 'exec_state', 'Execution state', 'choice'), col('sn_aia_execution_plan', 'why', 'State reason'), col('sn_aia_execution_plan', 'goal', 'Objective'),
-  col('sn_aia_execution_plan', 'flow', 'Agentic workflow', 'reference', 'sn_aia_usecase'),
-  col('sn_aia_execution_task', 'plan_ref', 'Execution plan', 'reference', 'sn_aia_execution_plan'), col('sn_aia_execution_task', 'ai_agent', 'Agent', 'reference', 'sn_aia_agent'),
+  col('sn_aia_execution_plan', 'flow', 'Agentic workflow', 'reference', 'sn_aia_usecase'), col('sn_aia_execution_plan', 'ai_agent', 'Agent', 'reference', 'sn_aia_agent'),
+  col('sn_aia_execution_task', 'plan_ref', 'Execution plan', 'reference', 'sn_aia_execution_plan'),
   col('sn_aia_execution_task', 'state', 'State', 'choice'), col('sn_aia_execution_task', 'state_reason', 'State reason'),
   col('sn_aia_tools_execution', 'plan_ref', 'Execution plan', 'reference', 'sn_aia_execution_plan'), col('sn_aia_tools_execution', 'task_ref', 'Execution task', 'reference', 'sn_aia_execution_task'),
   col('sn_aia_tools_execution', 'tool_ref', 'Tool', 'reference', 'sn_aia_tool'), col('sn_aia_tools_execution', 'status', 'Status', 'choice'), col('sn_aia_tools_execution', 'error', 'Error message'),
 ];
+// The tables as AI Agent Studio 9.1 has them: agents, workflows and teams have no active column, the flag is on
+// sn_aia_agent_config and sn_aia_usecase_config_override, and a team member names its team, not its workflow.
 const TABLES = {
   sn_aia_agent: [
-    { sys_id: TRIAGE, name: 'Triage agent', description: 'Sorts incidents', role: 'Triage', instructions: 'Read the incident', active: 'true', agent_type: 'internal', channel: 'nap_and_va', external: 'false', internal_name: 'triage' },
-    { sys_id: IDLE, name: 'Idle agent', active: 'true', agent_type: 'internal' },
-    { sys_id: OFF, name: 'Retired agent', active: 'false', agent_type: 'internal' },
+    { sys_id: TRIAGE, name: 'Triage agent', description: 'Sorts incidents', role: 'Triage', instructions: 'Read the incident', agent_type: 'internal', channel: 'nap_and_va', external: 'false', internal_name: 'triage' },
+    { sys_id: IDLE, name: 'Idle agent', agent_type: 'internal' },
+    { sys_id: OFF, name: 'Retired agent', agent_type: 'internal' },
   ],
-  sn_aia_agent_config: [{ sys_id: id(50), agent: TRIAGE, active: 'true', public: 'false', run_as_user: '' }, { sys_id: id(51), agent: IDLE, active: 'false', public: 'false' }],
+  sn_aia_agent_config: [{ sys_id: id(50), agent: TRIAGE, active: 'true', public: 'false', run_as_user: '' }, { sys_id: id(51), agent: IDLE, active: 'true', public: 'false' }, { sys_id: id(52), agent: OFF, active: 'false', public: 'false' }],
   sn_aia_agent_tool_m2m: [
-    { sys_id: id(60), agent: TRIAGE, tool: CREATE_INC, name: 'Create incident', active: 'true', execution_mode: 'supervised', max_auto_executions: '10', display_output: 'false' },
+    { sys_id: id(60), agent: TRIAGE, tool: CREATE_INC, name: 'Create incident', active: 'true', execution_mode: 'copilot', max_auto_executions: '10', display_output: 'false' },
     { sys_id: id(61), agent: TRIAGE, tool: GONE_TOOL, name: 'Old lookup', active: 'true' },
     { sys_id: id(62), agent: IDLE, tool: KB_SEARCH, name: 'KB search', active: 'true' },
     { sys_id: id(63), agent: TRIAGE, tool: MCP_TOOL, name: 'Linear issues', active: 'true' },
@@ -36,16 +41,17 @@ const TABLES = {
     { sys_id: MCP_TOOL, name: 'Linear issues', type: 'mcp', active: 'true', target_document_table: 'sn_aia_tool', target_document: '' },
   ],
   sys_hub_action_type_definition: [{ sys_id: ACTION, name: 'Create incident' }],
-  sn_aia_usecase: [{ sys_id: WF, name: 'Incident triage', active: 'true', execution_mode: 'copilot', internal_name: 'incident_triage' }, { sys_id: WF_EMPTY, name: 'Empty flow', active: 'true' }],
-  sn_aia_team_member: [{ sys_id: id(70), agent: TRIAGE, usecase: WF, team: id(71) }],
+  sn_aia_usecase: [{ sys_id: WF, name: 'Incident triage', execution_mode: 'copilot', internal_name: 'incident_triage', team: id(71) }, { sys_id: WF_EMPTY, name: 'Empty flow', team: id(72) }],
+  sn_aia_usecase_config_override: [{ sys_id: id(73), usecase_configuration: WF, active: 'true' }, { sys_id: id(74), usecase_configuration: WF_EMPTY, active: 'true' }],
+  sn_aia_team_member: [{ sys_id: id(70), agent: TRIAGE, team: id(71) }, { sys_id: id(75), agent: OFF, team: id(71) }],
   sn_aia_trigger_configuration: [{ sys_id: id(80), name: 'New P1', active: 'true', target_table: 'incident', condition: 'priority=1', usecase: WF }, { sys_id: id(81), name: 'On retired', active: 'true', usecase: id(99) }],
   sn_aia_trigger_agent_usecase_m2m: [{ sys_id: id(90), active: 'true', related_resource_table: 'sn_aia_agent', related_resource_record: OFF, trigger_configuration: id(82) }],
   sys_dictionary: RUN_DICTIONARY,
   sn_aia_execution_plan: [
-    { sys_id: id(100), sys_created_on: '2026-12-20 10:00:00', exec_state: 'failed', why: 'Tool failed', goal: 'Triage INC0010001', flow: WF },
-    { sys_id: id(101), sys_created_on: '2026-12-20 09:00:00', exec_state: 'complete', why: '', goal: 'Triage INC0010002', flow: WF },
+    { sys_id: id(100), sys_created_on: '2026-12-20 10:00:00', exec_state: 'failed', why: 'Tool failed', goal: 'Triage INC0010001', flow: WF, ai_agent: TRIAGE },
+    { sys_id: id(101), sys_created_on: '2026-12-20 09:00:00', exec_state: 'complete', why: '', goal: 'Triage INC0010002', flow: WF, ai_agent: TRIAGE },
   ],
-  sn_aia_execution_task: [{ sys_id: id(110), plan_ref: id(100), ai_agent: TRIAGE, state: 'failed', state_reason: 'Tool error' }, { sys_id: id(111), plan_ref: id(101), ai_agent: TRIAGE, state: 'complete', state_reason: '' }],
+  sn_aia_execution_task: [{ sys_id: id(110), plan_ref: id(100), state: 'failed', state_reason: 'Tool error' }, { sys_id: id(111), plan_ref: id(101), state: 'complete', state_reason: '' }],
   sn_aia_tools_execution: [{ sys_id: id(120), plan_ref: id(100), task_ref: id(110), tool_ref: CREATE_INC, status: 'error', error: 'Mandatory field missing' }],
   sys_properties: [],
 };
@@ -56,11 +62,15 @@ test('aiagents list, show and workflows report each agent\'s tools, workflows an
   const mock = await instance(t);
   const list = await mock.run(['aiagents', 'list']);
   assert.equal(list.exit, 0, list.stdout + list.stderr);
-  assert.deepEqual(list.data.agents.map(a => [a.name, a.tools, a.workflows, a.config?.active]), [['Triage agent', 2, 1, true], ['Idle agent', 0, 0, false]]);
+  // Active agents are the ones an active config names, by name; workflows are found through the team.
+  assert.deepEqual(list.data.agents.map(a => [a.name, a.active, a.tools, a.workflows]), [['Idle agent', true, 0, 0], ['Triage agent', true, 2, 1]]);
   // A link to an inactive or missing tool is no tool: list agrees with show and audit.
   assert.equal(list.data.counts.without_tools, 1);
-  assert.equal(mock.requestsTo('GET', 'sn_aia_agent_tool_m2m')[0].query, `agentIN${TRIAGE},${IDLE}`);
-  assert.equal((await mock.run(['aiagents', 'list', '--all'])).data.agents.length, 3);
+  assert.equal(mock.requestsTo('GET', 'sn_aia_agent_tool_m2m')[0].query, `agentIN${IDLE},${TRIAGE}`);
+  // No query names a column these tables lack.
+  assert.ok(!mock.requests.some(req => /\/table\/sn_aia_(agent|usecase|team)$/.test(req.pathname) && /(^|\^)active=/.test(req.query)));
+  assert.ok(!mock.requests.some(req => req.pathname.endsWith('/sn_aia_team_member') && /usecase/.test(req.query)));
+  assert.deepEqual((await mock.run(['aiagents', 'list', '--all'])).data.agents.map(a => a.active), [true, true, false]);
 
   for (const name of ['Triage agent', 'triage', TRIAGE]) assert.equal((await mock.run(['aiagents', 'show', name])).data.agent.sys_id, TRIAGE, name);
   const { data } = await mock.run(['aiagents', 'show', 'Triage agent']);
@@ -69,15 +79,21 @@ test('aiagents list, show and workflows report each agent\'s tools, workflows an
   assert.ok(data.warnings.some(text => text.includes(`points at ${GONE_TOOL}, which was not found`)), data.warnings.join('\n'));
   assert.deepEqual(data.workflows, [{ sys_id: WF, name: 'Incident triage', active: true, execution_mode: 'copilot', triggers: [{ sys_id: id(80), name: 'New P1', active: true, table: 'incident', channel: '', condition: 'priority=1', run_as: '', schedule: null }] }]);
   assert.equal(data.runs, `jsn aiagents runs --agent ${TRIAGE}`);
+  assert.match((await mock.run(['aiagents', 'show', OFF])).data.warnings[0], /inactive: its AI Agent config .* is inactive/);
   const idle = (await mock.run(['aiagents', 'show', IDLE])).data;
-  assert.match(idle.warnings[0], /active but its AI Agent config .* is inactive/);
+  assert.equal(idle.agent.active, true);
   assert.ok(idle.warnings.includes('This agent has no active tool.'));
   // The agent's own trigger links are read by its raw sys_id and table.
   assert.equal(mock.requestsTo('GET', 'sn_aia_trigger_agent_usecase_m2m').at(-1).query, `related_resource_table=sn_aia_agent^related_resource_recordIN${IDLE}`);
 
   const flows = (await mock.run(['aiagents', 'workflows'])).data;
-  assert.deepEqual(flows.workflows.map(w => [w.name, w.agents.map(a => a.name), w.triggers.map(tr => tr.name), w.notes]), [['Incident triage', ['Triage agent'], ['New P1'], []], ['Empty flow', [], [], ['It is active and has no active agent.']]]);
+  assert.deepEqual(flows.workflows.map(w => [w.name, w.active, w.agents.map(a => `${a.name} ${a.active}`), w.triggers.map(tr => tr.name), w.notes]), [['Empty flow', true, [], [], ['It is active and has no active agent.']], ['Incident triage', true, ['Triage agent true', 'Retired agent false'], ['New P1'], []]]);
   assert.deepEqual(mock.writes(), []);
+  // A release with its own active column: that flag filters the list, and an inactive config still makes the agent inactive.
+  const older = await instance(t, { tables: { sys_dictionary: [...RUN_DICTIONARY, col('sn_aia_agent', 'active', 'Active', 'boolean')], sn_aia_agent: TABLES.sn_aia_agent.map(row => ({ ...row, active: String(row.sys_id !== OFF) })),
+    sn_aia_agent_config: TABLES.sn_aia_agent_config.map(row => row.agent === IDLE ? { ...row, active: 'false' } : row) } });
+  assert.deepEqual((await older.run(['aiagents', 'list'])).data.agents.map(a => [a.name, a.active]), [['Triage agent', true], ['Idle agent', false]]);
+  assert.equal(older.requestsTo('GET', 'sn_aia_agent')[0].query, 'active=true^ORDERBYname^ORDERBYsys_id');
 
   // Refused before any read: bad bounds, and a name that cannot be matched exactly.
   const reads = aiaReads(mock).length;
@@ -95,7 +111,7 @@ test('aiagents list, show and workflows report each agent\'s tools, workflows an
   for (const args of [['list'], ['show', 'Triage agent'], ['workflows'], ['runs'], ['audit']]) {
     const run = await absent.run(['aiagents', ...args]);
     assert.deepEqual([run.ok, run.exit === 0], [false, false], args.join(' '));
-    assert.match(run.stdout + run.stderr, /AI Agent Studio \(plugin com\.snc\.sn_aia\) is not installed on this instance: the table sn_aia_(agent|usecase|execution_plan) does not exist/, args.join(' '));
+    assert.match(run.stdout + run.stderr, /AI Agent Studio \(plugin com\.snc\.sn_aia\) is not installed on this instance: the table sn_aia_\w+ does not exist/, args.join(' '));
   }
   // A linked row for another agent is the instance misreporting, not a tool to show.
   const crossed = await instance(t, { route: req => req.pathname.endsWith('/sn_aia_agent_tool_m2m') ? json({ result: [{ sys_id: id(60), agent: IDLE, tool: CREATE_INC, active: 'true' }] }) : undefined });
@@ -119,20 +135,24 @@ test('aiagents runs finds execution columns in the dictionary and says where eac
   const mock = await instance(t);
   const runs = await mock.run(['aiagents', 'runs']);
   assert.equal(runs.exit, 0, runs.stdout + runs.stderr);
-  assert.deepEqual(runs.data.columns.plan, { state: 'exec_state', reason: 'why', objective: 'goal', workflow: 'flow' });
+  assert.deepEqual(runs.data.columns.plan, { state: 'exec_state', reason: 'why', objective: 'goal', workflow: 'flow', agent: 'ai_agent' });
   const [bad, good] = runs.data.runs;
   assert.deepEqual([bad.state, bad.objective, bad.failed, good.failed, good.failed_at], ['failed', 'Triage INC0010001', true, false, null]);
   assert.equal(bad.failed_at, `tool ${CREATE_INC} in agent ${TRIAGE}: error, Mandatory field missing`);
-  assert.equal(mock.requestsTo('GET', 'sn_aia_execution_plan')[0].searchParams.get('sysparm_fields'), 'sys_id,sys_created_on,exec_state,why,goal,flow');
+  // A task with no agent column takes its plan's agent, so no run says "Agents: ?".
+  assert.deepEqual([bad.tasks[0].agent.sys_id, runs.data.warnings], [TRIAGE, []]);
+  assert.equal(mock.requestsTo('GET', 'sn_aia_execution_plan')[0].searchParams.get('sysparm_fields'), 'sys_id,sys_created_on,exec_state,why,goal,flow,ai_agent');
   assert.equal((await mock.run(['aiagents', 'runs', '--failed'])).data.runs.length, 1);
-  // By agent: the agent's tasks give the plans, joined on the raw sys_id.
+  // By agent: the plans name it, by raw sys_id.
   const mine = (await mock.run(['aiagents', 'runs', '--agent', 'Triage agent'])).data;
   assert.deepEqual(mine.runs.map(run => run.sys_id), [id(100), id(101)]);
-  assert.equal(mock.requestsTo('GET', 'sn_aia_execution_task').find(req => /ai_agent=/.test(req.query)).query, `ai_agent=${TRIAGE}^ORDERBYDESCsys_created_on`);
+  assert.equal(mock.requestsTo('GET', 'sn_aia_execution_plan').find(req => /ai_agent=/.test(req.query)).query, `ai_agent=${TRIAGE}^ORDERBYDESCsys_created_on`);
   assert.equal((await mock.run(['aiagents', 'runs', '--workflow', 'Incident triage'])).data.runs.length, 2);
 
   const audit = await mock.run(['aiagents', 'audit']);
   assert.equal(audit.exit, 0, audit.stdout + audit.stderr);
+  // Agents and workflows switched on by their configs are audited; an agent an active workflow needs is flagged when its config is off.
+  assert.match(audit.data.findings.find(f => f.type === 'config_inactive').message, /Retired agent is in active workflow Incident triage, but its AI Agent config is inactive/);
   assert.deepEqual(audit.data.findings.map(f => f.type).sort(), ['agent_without_tools', 'config_inactive', 'inactive_tool', 'mcp_tools_disabled', 'missing_target', 'missing_tool', 'trigger_on_inactive', 'trigger_on_missing', 'workflow_without_agents'].sort());
   assert.ok(audit.data.findings.some(f => f.type === 'missing_target' && f.tool === 'Run subflow'), JSON.stringify(audit.data.findings));
   assert.match(audit.data.findings.find(f => f.type === 'mcp_tools_disabled').message, /sn_aia\.enable_mcp_tool is not set/);
@@ -140,8 +160,13 @@ test('aiagents runs finds execution columns in the dictionary and says where eac
   assert.equal(mock.requestsTo('GET', 'sys_hub_action_type_definition')[0].query, `sys_idIN${ACTION}`);
   assert.ok(!audit.data.findings.some(f => f.tool === 'Create incident' && f.type === 'missing_target'));
   assert.deepEqual(mock.writes(), []);
-  // Last, as a new mock takes over the transport: a task row for another agent is the instance misreporting.
-  const crossed = await instance(t, { route: req => req.pathname.endsWith('/sn_aia_execution_task') && /ai_agent=/.test(req.query) ? json({ result: [{ sys_id: id(110), plan_ref: id(100), ai_agent: IDLE }] }) : undefined });
+  // Last, as each new mock takes over the transport. A release whose tasks name their agent: the agent's tasks give the plans.
+  const taskDictionary = [...RUN_DICTIONARY.filter(c => c.element !== 'ai_agent'), col('sn_aia_execution_task', 'ai_agent', 'Agent', 'reference', 'sn_aia_agent')];
+  const older = await instance(t, { tables: { sys_dictionary: taskDictionary, sn_aia_execution_task: TABLES.sn_aia_execution_task.map(task => ({ ...task, ai_agent: TRIAGE })) } });
+  assert.deepEqual((await older.run(['aiagents', 'runs', '--agent', TRIAGE])).data.runs.map(run => run.sys_id), [id(100), id(101)]);
+  assert.equal(older.requestsTo('GET', 'sn_aia_execution_task').find(req => /ai_agent=/.test(req.query)).query, `ai_agent=${TRIAGE}^ORDERBYDESCsys_created_on`);
+  // A plan row for another agent is the instance misreporting.
+  const crossed = await instance(t, { route: req => req.pathname.endsWith('/sn_aia_execution_plan') && /ai_agent=/.test(req.query) ? json({ result: [{ sys_id: id(100), ai_agent: IDLE }] }) : undefined });
   assert.equal((await crossed.run(['aiagents', 'runs', '--agent', TRIAGE])).ok, false);
 });
 
@@ -205,7 +230,8 @@ test('aiagents writes preview until --yes, write what AI Agent Studio writes, re
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
   const plan = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-aia-')), 'plan.md');
   fs.writeFileSync(plan, 'Read the incident, then sort it.');
-  const mock = await instance(t, { tables: { sc_cat_item: [], sn_aia_version: [{ sys_id: id(400), target_table: 'sn_aia_agent', target_id: IDLE, version_number: '1', state: 'draft', instructions: '' }],
+  const modes = ['copilot', 'autopilot'].map((value, n) => ({ sys_id: id(410 + n), name: 'sn_aia_agent_tool_m2m', element: 'execution_mode', value, inactive: 'false' }));
+  const mock = await instance(t, { tables: { sc_cat_item: [], sys_choice: modes, sn_aia_version: [{ sys_id: id(400), target_table: 'sn_aia_agent', target_id: IDLE, version_number: '1', state: 'draft', instructions: '' }],
     sn_aia_usecase: [...TABLES.sn_aia_usecase.map(row => row.sys_id === WF ? { ...row, base_plan: 'Read the incident, then sort it.' } : row)] } });
   const preview = await mock.run(['aiagents', 'create', '--name', 'Change agent', '--role', 'Reviews changes', '--instructions-file', plan, ...INTENT]);
   assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
@@ -219,7 +245,8 @@ test('aiagents writes preview until --yes, write what AI Agent Studio writes, re
   assert.equal(made.exit, 0, made.stdout + made.stderr);
   const [agent] = posted(mock, 'sn_aia_agent');
   const agentId = made.data.steps[0].sys_id;
-  assert.deepEqual([agent.name, agent.internal_name, agent.instructions, agent.strategy, agent.channel, agent.record_type, agent.active], ['Change agent', 'global.global.Change agent', 'Read the incident, then sort it.', 'f0bff21f9f13c6108f431597d90a1c74', 'nap_and_va', 'template', 'true']);
+  // The flag goes on the config only: sn_aia_agent has no active column to take it.
+  assert.deepEqual([agent.name, agent.internal_name, agent.instructions, agent.strategy, agent.channel, agent.record_type, 'active' in agent], ['Change agent', 'global.global.Change agent', 'Read the incident, then sort it.', 'f0bff21f9f13c6108f431597d90a1c74', 'nap_and_va', 'template', false]);
   assert.deepEqual(posted(mock, 'sn_aia_agent_config'), [{ agent: agentId, active: 'true', public: 'false' }]);
   assert.deepEqual(posted(mock, 'sn_aia_version')[0], { target_table: 'sn_aia_agent', target_id: agentId, version_name: 'V1', version_number: '1', instructions: 'Read the incident, then sort it.', state: 'published' });
   assert.equal(made.data.verified, true);
@@ -230,7 +257,7 @@ test('aiagents writes preview until --yes, write what AI Agent Studio writes, re
     [['aiagents', 'update', 'Triage agent', '--role', 'Triage'], /already has those values/],
     [['aiagents', 'create-tool', '--name', 'Lookup', '--type', 'catalog', '--target', id(999)], /No sc_cat_item record/],
     [['aiagents', 'add-tool', 'Triage agent', '--tool', 'Create incident'], /already links Create incident/],
-    [['aiagents', 'update-tool-link', 'Triage agent', '--tool', 'Create incident', '--execution-mode', 'yolo'], /--execution-mode must be one of autopilot, supervised/],
+    [['aiagents', 'update-tool-link', 'Triage agent', '--tool', 'Create incident', '--execution-mode', 'supervised'], /--execution-mode must be one of copilot, autopilot/],
     [['aiagents', 'create-workflow', '--name', 'Twice', '--agents', 'Triage agent,Triage agent'], /names the same agent twice/],
     [['aiagents', 'update-workflow', 'Incident triage', '--add-agents', 'Triage agent'], /Triage agent is already in Incident triage/],
     [['aiagents', 'create-trigger', '--workflow', 'Incident triage', '--name', 'New P1', '--table', 'incident', '--condition', 'priority=1', '--when', 'record_create'], /already has a trigger named New P1/],
@@ -246,24 +273,30 @@ test('aiagents writes preview until --yes, write what AI Agent Studio writes, re
   const reads = mock.requests.length;
   for (const args of [['add-tool', 'Triage agent', '--tool', 'Run subflow', '--max-auto-executions', '101'], ['update', 'Triage agent', '--name', 'x^ORname=y']]) assert.notEqual((await mock.run(['aiagents', ...args, ...INTENT, '--yes'])).exit, 0);
   assert.deepEqual(mock.requests.slice(reads).filter(req => /\/table\/sn_aia_/.test(req.pathname)), []);
-  // Switching an agent off switches its config off with it.
+  // Switching an agent off switches its config off, and reads it back from there.
   const off = await mock.run(['aiagents', 'update', 'Triage agent', '--no-active', ...INTENT, '--yes']);
-  assert.equal(off.exit, 0, off.stdout + off.stderr);
-  assert.deepEqual(patched(mock, 'sn_aia_agent').concat(patched(mock, 'sn_aia_agent_config')), [[TRIAGE, { active: 'false' }], [id(50), { active: 'false' }]]);
+  assert.deepEqual([off.exit, off.data.verified], [0, true], off.stdout + off.stderr);
+  assert.deepEqual(patched(mock, 'sn_aia_agent').concat(patched(mock, 'sn_aia_agent_config')), [[id(50), { active: 'false' }]]);
+  // --help names the modes the platform's choice list holds, the same list validation falls back to.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-aia-help-'));
+  const help = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/jsn.js', import.meta.url)), 'aiagents', 'update-tool-link', '--help'], { encoding: 'utf8',
+    env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_PROMPTS: '1', HOME: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, JSN_DATA_HOME: home } });
+  assert.match(help.stdout, /--execution-mode +copilot or autopilot/, help.stderr);
   const tool = await mock.run(['aiagents', 'create-tool', '--name', 'Raise incident', '--type', 'action', '--target', ACTION, ...INTENT, '--yes']);
   assert.deepEqual(posted(mock, 'sn_aia_tool'), [{ name: 'Raise incident', type: 'action', target_document_table: 'sys_hub_action_type_definition', target_document: ACTION, record_type: 'template', input_schema: '[]', active: 'true' }], tool.stderr);
-  await mock.run(['aiagents', 'add-tool', 'Idle agent', '--tool', 'Run subflow', '--execution-mode', 'supervised', ...INTENT, '--yes']);
-  assert.deepEqual(posted(mock, 'sn_aia_agent_tool_m2m'), [{ agent: IDLE, tool: FLOW, name: 'Run subflow', active: 'true', execution_mode: 'supervised', max_auto_executions: '10', display_output: 'false', tool_attributes: '{}' }]);
+  await mock.run(['aiagents', 'add-tool', 'Idle agent', '--tool', 'Run subflow', '--execution-mode', 'copilot', ...INTENT, '--yes']);
+  assert.deepEqual(posted(mock, 'sn_aia_agent_tool_m2m'), [{ agent: IDLE, tool: FLOW, name: 'Run subflow', active: 'true', execution_mode: 'copilot', max_auto_executions: '10', display_output: 'false', tool_attributes: '{}' }]);
   await mock.run(['aiagents', 'update-tool-link', 'Triage agent', '--tool', 'Create incident', '--execution-mode', 'autopilot', ...INTENT, '--yes']);
   assert.deepEqual(patched(mock, 'sn_aia_agent_tool_m2m'), [[id(60), { execution_mode: 'autopilot' }]]);
   const flow = await mock.run(['aiagents', 'create-workflow', '--name', 'Change review', '--agents', 'Triage agent,Idle agent', '--instructions-file', plan, ...INTENT, '--yes']);
   assert.equal(flow.exit, 0, flow.stdout + flow.stderr);
   const [team, usecase] = flow.data.steps.map(step => step.sys_id);
-  assert.deepEqual(posted(mock, 'sn_aia_usecase').map(row => [row.team, row.internal_name, row.base_plan, row.execution_mode]), [[team, 'global.global.Change review', 'Read the incident, then sort it.', 'copilot']]);
+  assert.deepEqual(posted(mock, 'sn_aia_usecase').map(row => [row.team, row.internal_name, row.base_plan, row.execution_mode, 'active' in row]), [[team, 'global.global.Change review', 'Read the incident, then sort it.', 'copilot', false]]);
+  assert.equal('active' in posted(mock, 'sn_aia_team')[0], false);
   assert.deepEqual(posted(mock, 'sn_aia_usecase_config_override'), [{ usecase_configuration: usecase, active: 'true' }]);
-  assert.deepEqual(posted(mock, 'sn_aia_team_member'), [{ agent: TRIAGE, usecase, team }, { agent: IDLE, usecase, team }]);
+  assert.deepEqual(posted(mock, 'sn_aia_team_member'), [{ agent: TRIAGE, team }, { agent: IDLE, team }]);
   await mock.run(['aiagents', 'update-workflow', 'Empty flow', '--add-agents', 'Idle agent', ...INTENT, '--yes']);
-  assert.deepEqual(posted(mock, 'sn_aia_team_member').at(-1), { agent: IDLE, usecase: WF_EMPTY });
+  assert.deepEqual(posted(mock, 'sn_aia_team_member').at(-1), { agent: IDLE, team: id(72) });
   const trigger = await mock.run(['aiagents', 'create-trigger', '--workflow', 'Incident triage', '--name', 'New P2', '--table', 'incident', '--condition', 'priority=2', '--when', 'record_create', ...INTENT, '--yes']);
   assert.deepEqual(posted(mock, 'sn_aia_trigger_configuration'), [{ name: 'New P2', internal_name: 'global.global.New P2', usecase: WF, target_table: 'incident', condition: 'priority=2', trigger_flow_definition_type: 'record_create', channel: 'b023fcb3537321106167ddeeff7b12a8', active: 'false' }]);
   assert.deepEqual(posted(mock, 'sn_aia_trigger_agent_usecase_m2m'), [{ trigger_configuration: trigger.data.steps[0].sys_id, related_resource_table: 'sn_aia_usecase', related_resource_record: WF, active: 'false' }]);
@@ -278,6 +311,7 @@ test('aiagents writes preview until --yes, write what AI Agent Studio writes, re
   assert.deepEqual(patched(mock, 'sn_aia_trigger_configuration'), [[id(80), { active: 'false' }]]);
   // A refused step stops the rest and names what was written; a value that does not read back exits 1.
   const broken = await instance(t, { route: req => req.method === 'POST' && req.pathname.endsWith('/sn_aia_agent_config') ? failure(403, 'Insert denied')
+    : req.method === 'POST' && req.pathname.endsWith('/sn_aia_agent') && /Lost agent/.test(req.bodyText) ? json({ result: { sys_id: id(777) } })
     : req.method === 'PATCH' && req.pathname.includes('/sn_aia_tool/') ? json({ result: {} }) : undefined });
   const half = await broken.run(['aiagents', 'create', '--name', 'Half agent', ...INTENT, '--yes']);
   assert.equal(half.exit, 1);
@@ -285,6 +319,10 @@ test('aiagents writes preview until --yes, write what AI Agent Studio writes, re
   assert.equal(half.data.failed.note, 'The records in steps were written before it and were not undone.');
   const stale = await broken.run(['aiagents', 'update-tool', 'Create incident', '--description', 'Raises one', ...INTENT, '--yes']);
   assert.deepEqual([stale.exit, stale.data.steps[0].mismatches], [1, ['description']]);
+  // A record that does not read back stops the rest: no config or version is built on it.
+  const configPosts = broken.requestsTo('POST', 'sn_aia_agent_config').length;
+  const lost = await broken.run(['aiagents', 'create', '--name', 'Lost agent', ...INTENT, '--yes']);
+  assert.deepEqual([lost.exit, lost.data.not_written, broken.requestsTo('POST', 'sn_aia_agent_config').length, posted(broken, 'sn_aia_version')], [1, 2, configPosts, []]);
   // No AI Agent Studio: a write says so before writing anything.
   const absent = await instance(t, { route: req => /\/table\/sn_aia_/.test(req.pathname) ? failure(400, `Invalid table ${req.pathname.split('/').at(-1)}`) : undefined });
   const none = await absent.run(['aiagents', 'create', '--name', 'Any', ...INTENT, '--yes']);

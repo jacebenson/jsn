@@ -1267,7 +1267,10 @@ names any link to a missing record. `runs` lists recent executions and, for one
 that failed, the agent and tool where it failed and the reason. `audit` finds
 agents with no tools, links to missing tools or agents, tools built on a missing
 action, subflow, skill, catalog item or topic, and triggers that start an
-inactive workflow or agent. When AI Agent Studio is not installed, each says so.
+inactive workflow or agent. Whether an agent or workflow is active comes from
+its config (`sn_aia_agent_config`, `sn_aia_usecase_config_override`), and from
+its own `active` column on releases that have one; a workflow's agents are its
+team's members. When AI Agent Studio is not installed, each says so.
 `mcpservers list` shows the MCP servers the instance serves with the tools each
 exposes, MCP server connections with their auth scopes, the known MCP client
 patterns (add `--elevate security_admin` to read them) and the external servers
@@ -1281,8 +1284,9 @@ workflow triggers, and switches each on or off with `--active` or
 that an MCP server connection names, and known-client patterns, which need
 `--elevate security_admin`. AI Agent Studio records and auth scopes are
 application files, so those writes take `--expect-scope` and
-`--expect-update-set`. A write that fails stops the rest and names what was
-written. Nothing runs an agent, and a new agent or workflow gets no access ACL:
+`--expect-update-set`. A write that fails or does not read back stops the rest
+and names what was written. `update-tool-link --execution-mode` takes the
+values in the instance's choice list (copilot or autopilot). Nothing runs an agent, and a new agent or workflow gets no access ACL:
 set who may use it in AI Agent Studio.
 
 ## AI Search configuration
@@ -1356,7 +1360,9 @@ active assistant offers, and rows of deleted assistants.
 `add-search`, `remove-search`, `add-tool`, `remove-tool`, `set-message`,
 `unset-message`, `command-off` and `command-on` preview without `--yes`, refuse
 what the platform's form and business rules refuse before writing anything, and
-read every change back. They are captured in update sets, so they need
+read every change back. `command-off` and `command-on` find a command by sys_id
+or by name without regard to case or surrounding spaces, and refuse a name more
+than one command matches. They are captured in update sets, so they need
 `--expect-scope` and `--expect-update-set`. Which channels and portals an
 assistant is displayed on, its branding and its persona belong to the Now Assist
 in Virtual Agent plugin and are not covered.
@@ -2020,8 +2026,10 @@ export screen uses, so its access checks and side rows are the platform's.
 `update` changes the name or active flag and sends the current items back
 unchanged. `run` is Execute now: it starts the export and waits up to 20 seconds for
 the run to show, as a `par_export_job` row or as the email it queues for the
-schedule's recipients (`sys_email`). Whether that email leaves the instance is
-up to its outbound mail settings. Each previews unless `--yes`.
+schedule's recipients (`sys_email`). The preview and the run read
+`glide.email.smtp.active` and count the people the schedule sends to: with
+outbound mail on, the preview warns that they will get a real email and the run
+says it went out. Each previews unless `--yes`.
 
 ## Performance Analytics configuration
 

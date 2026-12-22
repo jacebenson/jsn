@@ -157,9 +157,26 @@ export async function applyCreate(sdk, plan) {
   return back;
 }
 
+// Whether a run emails people: the outbound mail switch and who the schedule sends to, counted as distinct users with
+// each group's members. A switch that cannot be read is said as unknown, never as off.
+async function mailCheck(sdk, item) {
+  const prop = await read(sdk, 'sys_properties', 'name=glide.email.smtp.active', 1, 0, 'sys_id,name,value').catch(error => { if ([403, 404].includes(error?.status)) return null; throw error; });
+  const on = prop?.length ? raw(prop[0].value) === 'true' : null;
+  const members = item.recipients.groups.length ? await read(sdk, 'sys_user_grmember', `groupIN${item.recipients.groups.join(',')}`, 1001, 0, 'sys_id,user').catch(error => { if ([403, 404].includes(error?.status)) return null; throw error; }) : [];
+  const people = new Set([...item.recipients.users, ...(members ?? []).slice(0, 1000).map(row => raw(row.user)).filter(Boolean)]);
+  return { outbound_mail: on, people: people.size, people_exact: members !== null && members.length <= 1000, addresses: item.notification?.addresses || null };
+}
+const peopleText = mail => `${mail.people_exact ? '' : 'at least '}${mail.people} ${mail.people === 1 ? 'person' : 'people'}${mail.addresses ? ` and ${mail.addresses}` : ''}`;
+export function mailNote(mail, done) {
+  if (mail.outbound_mail === true) return done ? `Outbound mail is on (glide.email.smtp.active), so the run's email goes out to ${peopleText(mail)}.` : `Outbound mail is on (glide.email.smtp.active), so ${peopleText(mail)} will get a real email.`;
+  if (mail.outbound_mail === false) return `Outbound mail is off (glide.email.smtp.active), so the email to ${peopleText(mail)} is queued, not sent.`;
+  return `glide.email.smtp.active could not be read or is not set, so ${peopleText(mail)} may get a real email.`;
+}
+
 export async function planTarget(app, argv, verb) {
   const row = await resolveSchedule(app.sdk, argv.schedule);
   const item = await describe(app.sdk, row, { jobs: 10 });
+  if (verb === 'run') return { verb, item, mail: await mailCheck(app.sdk, item) };
   if (verb === 'update') {
     const changes = {};
     if (argv.name !== undefined) changes.name = String(argv.name).trim();

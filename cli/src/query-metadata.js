@@ -67,7 +67,8 @@ async function tableSuggestions(sdk, table, requests) {
  * Read table + ancestor field metadata as visible to the caller's own ACLs.
  * States: observed | denied | unavailable | incomplete.
  * `incomplete` is never absence: callers must not treat missing fields as
- * definitively unknown-to-the-platform.
+ * definitively unknown-to-the-platform. `hidden` (a count) is set only when
+ * ACL-hidden dictionary rows are the sole gap: every visible field is known.
  */
 export async function readTableMetadata(sdk, table, { maxDepth = MAX_DEPTH, limit = FIELD_LIMIT } = {}) {
   if (!isName(table)) {
@@ -167,13 +168,23 @@ export async function readTableMetadata(sdk, table, { maxDepth = MAX_DEPTH, limi
       reference: isName(raw(row.reference)) ? raw(row.reference) : '',
     };
   }
-  if (!dictionary.rows.length || !Number.isSafeInteger(dictionary.total)
-    || dictionary.total !== dictionary.rows.length || dictionary.rows.length >= limit) {
-    state = state === 'observed' ? 'incomplete' : state;
+  // A read cut at the limit is truncation. Fewer rows than the count, short of the limit, are rows ACLs hide: coverage
+  // is still incomplete, but `hidden` says that is the only gap, so a caller can name the one field it cannot see.
+  const clean = state === 'observed';
+  let hidden = 0;
+  if (dictionary.rows.length >= limit) {
+    state = clean ? 'incomplete' : state;
     reason ||= `sys_dictionary limit ${limit} reached; field coverage is incomplete`;
+  } else if (!dictionary.rows.length || !Number.isSafeInteger(dictionary.total) || dictionary.total < dictionary.rows.length) {
+    state = clean ? 'incomplete' : state;
+    reason ||= 'sys_dictionary returned no rows or no usable row count; field coverage is unknown';
+  } else if (dictionary.total > dictionary.rows.length) {
+    state = clean ? 'incomplete' : state;
+    if (clean) hidden = dictionary.total - dictionary.rows.length;
+    reason ||= `${dictionary.total - dictionary.rows.length} of ${dictionary.total} sys_dictionary rows are hidden from this identity by ACLs; fields defined only there cannot be checked`;
   }
   return { state, table, hierarchy: names, fields, reason, requests,
-    complete: state === 'observed', source: 'table-api', total: dictionary.total };
+    complete: state === 'observed', source: 'table-api', total: dictionary.total, ...(hidden ? { hidden } : {}) };
 }
 
 /** Resolve one field through the dictionary, marking where it was inherited. */
