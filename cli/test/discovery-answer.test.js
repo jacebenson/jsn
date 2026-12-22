@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { formatRun } from '../src/commands/discovery/patterns-results.js';
 import { binary, createYamlWorkflowMock, json } from './helpers/yaml-workflow-mock.js';
 import { ANSWER, FILE, PATTERN, PATTERN_NAME, REQUEST, answer, answerRow, id, log, requestRow, result, step } from './helpers/discovery-fixtures.js';
 
@@ -76,6 +77,13 @@ test('discovery patterns results names each failed step and its reason, and neve
   assert.deepEqual(data.failed_steps, [{ name: 'Call API', status: 'FAILURE', reason: 'Pattern exit because the API returned 401' }, { name: 'Clean up', status: 'FAILURE', reason: 'No session to close' }]);
 
   assert.equal(data.pattern_note, 'its request is gone');
+
+  // A real run that worked is SUCCEED while its steps are SUCCESS. A step its condition skipped is NOP and a parent of mixed children is MIXED: neither failed.
+  const early = step('Check cluster', 'GRACEFUL_TERMINATION', [['Pattern exit because Graceful Termination, reason: No cluster\n  Failed Condition(s): none', 'DEBUG']]);
+  const worked = await (await queue(t, answer(result(log([step('Identity', 'MIXED', [], [step('Read serial'), step('Fall back', 'NOP')]), early]), { status: 'SUCCEED' })))).run([...results, REQUEST]);
+  assert.deepEqual([worked.data.status, worked.data.steps.by_status, worked.data.failed_steps], ['SUCCEED', { GRACEFUL_TERMINATION: 1, MIXED: 1, NOP: 1, SUCCESS: 1 },
+    [{ name: 'Check cluster', status: 'GRACEFUL_TERMINATION', reason: 'Pattern exit because Graceful Termination, reason: No cluster Failed Condition(s): none' }]]);
+  assert.match(formatRun(worked.data), /\nended early: Check cluster: Pattern exit because Graceful Termination, reason: No cluster Failed Condition\(s\): none$/);
   assert.equal((await (await queue(t, answer(result(ok)), { request: requestRow({ payload: '<see_attachment/>' }) })).run([...results, REQUEST])).data.pattern_note, 'its request does not name one');
 
   // A log that is not gzip, that is no step tree, or that expands past the bound, is reported and exits 1; what was read is still shown.
