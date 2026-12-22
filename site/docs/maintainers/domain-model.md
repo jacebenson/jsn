@@ -378,7 +378,9 @@ recorded". Values are compared as stored text, with three exceptions, because Di
 sends them that way: a reference sent as its display value, a date-time with zero
 fractions of a second, and in a number column an equal number written another way
 (1960 and 1960.0). `sys_dictionary` supplies the column type, and is read only when a
-value needs it. Without a type the field stays shown as different and a warning says why.
+value needs it, for the record's own class and the ones it extends. Without a type the field
+stays shown as different and a warning says why. A name is not always unique, so a warning
+lists the references that matched by name alone.
 
 `held_back` comes only from the reply's `maskedAttributes`, which ServiceNow documents
 for the IdentificationEngine script API but not for REST. On the Brazil release the
