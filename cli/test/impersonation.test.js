@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import '../src/cli.js';
+import { cli as jsn } from '../src/cli.js';
 import { yargs } from '../src/cli-adapter.js';
 import { evalCmd } from '../src/commands/eval.js';
 import { recordsCmd } from '../src/commands/records.js';
@@ -225,6 +225,7 @@ test('a write as another user needs --impersonate-writes, which the help read be
     }
     assert.match(page, /\n\nTo test what .*\n\nCustomization writes require/, 'on eval it is the note straight after the options');
   } finally { stdout.mock.restore(); }
+  assert.match(jsn.rootHelpRenderer(), /\nFLAGS\n(?: .*\n)* +--impersonate +Run this command as another user/, 'the front page lists it');
   await withInstance({}, async ({ fail, calls }) => {
     for (const rest of [create, ['records', 'delete', '--table', 'incident', '--sys-id', id(9), '--force', '--json', '--impersonate', 'abel.tuter']]) {
       const error = await fail(rest);
