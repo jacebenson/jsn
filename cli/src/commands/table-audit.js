@@ -73,7 +73,7 @@ const READ_EPILOGUE = [
   'Changing audit settings is a separate verb: tables audit enable|disable <table>, audit exclude|include <table> <field>, and audit deletes <table> on|off. Each previews unless --yes, writes the table\'s or field\'s own sys_dictionary row, then adds or removes the matching sys_schema_attribute_m2m row unless the platform already has, and re-reads the status. A field defined on a parent table is refused, since changing it there changes every table that extends it, and so is one a dictionary override governs on this table, since the column\'s own row decides nothing there. They are refused on read-only profiles and need the capture context any customization write needs.',
   'Reads are never audited: the platform audits create, update and delete only.',
   "Table auditing is the Audit tick on the table's own collection row; it does not inherit from parent tables.",
-  "A dictionary override's attributes replace the column's own on its table and on the tables that extend it, so verdicts follow the nearest override.",
+  "A dictionary override's attributes replace the column's own on its table and on the tables that extend it, so verdicts follow the nearest override that has a base table and attributes; one left empty changes nothing.",
   'Attributes are read from the dictionary attributes string and from sys_schema_attribute_m2m rows; verdicts follow the string, and any disagreement is listed.',
   'Deleted records go to sys_audit_delete whether or not the table is audited, unless no_audit_delete, glide.db.audit.ignore.delete or the sys_ table rule excludes them.',
 ].join('\n');

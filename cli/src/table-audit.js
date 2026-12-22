@@ -108,10 +108,10 @@ export async function readTableAudit(sdk, table, { field, fields = field === und
   for (const name of [...names].reverse()) for (const row of rows) if (raw(row, 'name') === name && raw(row, 'element')) columns.set(raw(row, 'element'), row);
   const columnList = [...columns.values()].sort((a, b) => raw(a, 'element').localeCompare(raw(b, 'element')));
   // Extending tables inherit an override, and its attributes replace the base table's whole list ("Define a dictionary override").
-  // One saved with no base table was seen on an instance to change nothing; the docs do not cover it.
+  // One saved with no base table, or with no attributes, was seen on an instance to change nothing; the docs do not cover either.
   const depth = row => names.indexOf(raw(row, 'name'));
-  const overriding = new Map(), unbased = new Map();
-  for (const item of [...overrides].sort((a, b) => depth(b) - depth(a))) (raw(item, 'base_table') ? overriding : unbased).set(raw(item, 'element'), item);
+  const overriding = new Map(), idle = new Map();
+  for (const item of [...overrides].sort((a, b) => depth(b) - depth(a))) (raw(item, 'base_table') && raw(item, 'attributes').trim() ? overriding : idle).set(raw(item, 'element'), item);
   const governing = row => overriding.get(raw(row, 'element'));
   const attributesOf = row => parseAttributes(raw(governing(row) || row, 'attributes'));
   const entry = row => ({ field: raw(row, 'element'), table: raw(row, 'name'), ...(governing(row) ? { override: raw(governing(row), 'name') } : {}) });
@@ -159,15 +159,15 @@ export async function readTableAudit(sdk, table, { field, fields = field === und
   const unknown = wanted.filter(name => !columns.has(name));
   if (unknown.length) throw errUsage(`Field${unknown.length > 1 ? 's' : ''} ${unknown.join(', ')} ${unknown.length > 1 ? 'were' : 'was'} not found on ${table} or its parents.`);
   const verdicts = wanted.map(name => {
-    const row = columns.get(name), override = overriding.get(name), ignored = unbased.get(name);
+    const row = columns.get(name), override = overriding.get(name), ignored = idle.get(name);
     const mismatch = override ? [] : disagreements.filter(item => item.field === name);
     const verdict = fieldVerdict(data, row, override);
-    if (ignored) verdict.reason += ` The dictionary override ${raw(ignored, 'sys_id')} on ${raw(ignored, 'name')} has no base table, so it is not counted.`;
+    if (ignored) verdict.reason += ` The dictionary override ${raw(ignored, 'sys_id')} on ${raw(ignored, 'name')} has no ${raw(ignored, 'base_table') ? 'attributes' : 'base table'}, so it is not counted.`;
     return { name, table: raw(row, 'name'), ...verdict, ...(override ? { override: { sys_id: raw(override, 'sys_id'), table: raw(override, 'name'), attributes: raw(override, 'attributes') } } : {}), ...(mismatch.length ? { attribute_disagreements: mismatch } : {}) };
   });
   if (verdicts.length) Object.assign(data, verdicts.length > 1 ? { fields: verdicts } : { field: verdicts[0] });
   // The rows a switch writes to, kept off the JSON output.
-  Object.defineProperty(data, 'source', { value: { own, columns, overriding, attributeIds: new Map([...attributeName].map(([sysId, name]) => [name, sysId])) } });
+  Object.defineProperty(data, 'source', { value: { own, columns, overriding, idle, attributeIds: new Map([...attributeName].map(([sysId, name]) => [name, sysId])) } });
   return data;
 }
 
@@ -183,7 +183,7 @@ const editAttributes = (text, key, add) => [...String(text || '').split(',').map
 
 // What one switch writes: the dictionary row, its new value, and the attribute row to bring in line.
 export function planAuditChange(data, { name, value }) {
-  const { own, columns, overriding, attributeIds } = data.source;
+  const { own, columns, overriding, idle, attributeIds } = data.source;
   const target = row => ({ table: 'sys_dictionary', sys_id: raw(row, 'sys_id'), name: raw(row, 'name'), element: raw(row, 'element') || null });
   if (name === 'on' || name === 'off') {
     return data.audited === (name === 'on') ? { target: target(own), already: `Table auditing is already ${name} for ${data.table}.` } : { target: target(own), set: { audit: String(name === 'on') } };
@@ -198,12 +198,15 @@ export function planAuditChange(data, { name, value }) {
   if (!row) throw errUsage(`Field ${value} was not found on ${data.table} or its parents. No change was made.`);
   const whitelist = data.mode === 'whitelist', key = whitelist ? 'audit' : 'no_audit', add = (name === 'include') === whitelist;
   // Under an override the column's own attributes decide nothing on this table, so writing them would change nothing.
-  const override = overriding.get(value);
+  const override = overriding.get(value), empty = idle.get(value);
+  // An override left empty gives the column's own attributes back, so one that would be empty gets the opposite attribute instead.
+  const overrideWith = (item, from) => `jsn records update --table sys_dictionary_override --sys-id ${raw(item, 'sys_id')} -f ${quoteShellArg(`attributes=${editAttributes(raw(from, 'attributes'), key, add) || `${whitelist ? 'no_audit' : 'audit'}=true`}`)}`;
   if (override && carries(override, key) === add) return { target: { ...target(override), table: 'sys_dictionary_override' }, already: `the dictionary override of ${value} on ${raw(override, 'name')} ${add ? 'already carries' : 'does not carry'} ${key}${key === 'audit' ? '=true' : ''}.` };
   if (override) throw errUsageHint(`${value} on ${data.table} follows the dictionary override ${raw(override, 'sys_id')} on ${raw(override, 'name')}, whose attributes replace the column's own, so changing the column would not change its auditing on ${data.table}. No change was made.`,
-    `Change that override, which also reaches the tables that extend ${raw(override, 'name')}: jsn records update --table sys_dictionary_override --sys-id ${raw(override, 'sys_id')} -f ${quoteShellArg(`attributes=${editAttributes(raw(override, 'attributes'), key, add)}`)}`);
+    `Change that override, which also reaches the tables that extend ${raw(override, 'name')}: ${overrideWith(override, override)}`);
   const owner = raw(row, 'name');
-  if (owner !== data.table) throw errUsageHint(`${value} is defined on ${owner}; changing it there changes every table that extends ${owner}, except where a dictionary override applies. No change was made.`, `To change it for all of them: jsn tables audit ${name} ${owner} ${value}`);
+  if (owner !== data.table) throw errUsageHint(`${value} is defined on ${owner}; changing it there changes every table that extends ${owner}, except where a dictionary override applies. No change was made.`,
+    `${empty && raw(empty, 'base_table') && carries(row, key) !== add ? `The dictionary override of ${value} on ${raw(empty, 'name')} has no attributes, so it does not change its auditing. To change it there and on the tables that extend ${raw(empty, 'name')}: ${overrideWith(empty, row)}\n` : ''}To change it for all of them: jsn tables audit ${name} ${owner} ${value}`);
   return attribute(row, key, add);
 }
 
