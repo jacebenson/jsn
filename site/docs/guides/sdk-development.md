@@ -138,15 +138,4 @@ Complete the update set only when the human explicitly asks. Completing is not t
 automatic end of development and it moves the selection to another set. Otherwise leave
 the set in progress and report its name and the records it captured.
 
-## What this guide verifies
-
-Verified locally against jsn 5.8.10 for this change: `jsn app convert` (dry-run and
-real) and `jsn app build --backend update-set` on the repository's recorded
-`now-sdk build` fixture produced `app.js`, three record files, and a 4,448-byte
-update-set XML envelope. The instance steps — scope/update-set selection, import,
-preview, commit, read-back, capture verification, and completion — were **not run** against a live instance by this documentation change; they mutate an instance and
-require a development target plus human approval. Their syntax was checked against
-`--help`, but they are unrun procedures here, not evidence that a deployment
-happened.
-
 [App packages](/docs/app-packages/) · [Update sets](/docs/updatesets/) · [Security and profiles](/docs/security/) · [Safety](/docs/safety/)
