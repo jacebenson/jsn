@@ -377,6 +377,14 @@ unknown too, never as an empty value, so a rule without its columns is not read 
 whole-class or unfiltered and a source row without `discovery_source` is not "none
 recorded". Values are compared as stored text.
 
+Each item carries `identifier_entry` (the reply's
+`identifierEntrySysId`, a `cmdb_identifier_entry` sys_id, or ServiceNow's own text
+"Unknown" when nothing matched) and `attempts`, the engine's `identificationAttempts`
+in its order. Related items carry both too, but ServiceNow documents only their class and
+position for this endpoint. What the reply leaves out is null, never an empty list. An
+error on a related item fails the run as an item's does. CSV and TSV print one row per
+attempt; an entry with none, and each relation, keeps one row.
+
 `held_back` comes only from the reply's `maskedAttributes`, which ServiceNow documents
 for the IdentificationEngine script API but not for REST. On the Brazil release the
 write reply carries it and the query reply omits it, so previews there show null and
