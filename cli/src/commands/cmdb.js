@@ -3,7 +3,8 @@
 // relationship BFS walk modeled on @onlyflows/servicenow-mcp
 // relationships.ts (hand-rolled, zero extra deps — jsn's sdk already does
 // Table API GETs). Direction semantics: parent=current → other is child →
-// downstream; child=current → other is parent → upstream.
+// downstream; child=current → other is parent → upstream. An impact walk swaps
+// the two for types whose parent supplies the child (PARENT_SUPPLIES).
 
 import { deferredFamilyDefinition } from '../command-families.js';
 import {
@@ -28,6 +29,8 @@ const MAX_HOP_LIMIT = 1000;
 const SHOW_GROUP_CAP = 4;
 const REL_TABLE = 'cmdb_rel_ci';
 const SERVICE_TABLE = 'svc_ci_assoc';
+// Relationship types, by parent descriptor, whose child relies on the parent.
+const PARENT_SUPPLIES = new Set(['used by', 'consumed by', 'provides', 'provides storage for', 'powers', 'feeds', 'cools', 'impacts']);
 const SERVICE_LINK = 'Service association';
 const DEFAULT_CI_COLUMNS = ['name', 'operational_status', 'ip_address'];
 
@@ -178,6 +181,7 @@ async function fetchRelRows(app, currentId, { direction = 'both', type, hopLimit
     const parentName = extractDisplay(rec.parent);
     const childName = extractDisplay(rec.child);
     const typeName = extractDisplay(rec.type) || 'Related to';
+    const swapped = impact && PARENT_SUPPLIES.has(typeName.split('::')[0].trim().toLowerCase());
 
     let otherId;
     let otherName;
@@ -185,11 +189,11 @@ async function fetchRelRows(app, currentId, { direction = 'both', type, hopLimit
     if (parentId === currentId) {
       otherId = childId;
       otherName = childName;
-      relDir = 'downstream';
+      relDir = swapped ? 'upstream' : 'downstream';
     } else if (childId === currentId) {
       otherId = parentId;
       otherName = parentName;
-      relDir = 'upstream';
+      relDir = swapped ? 'downstream' : 'upstream';
     } else {
       continue;
     }
@@ -633,11 +637,11 @@ export function cmdbCmd(wrap) {
           describe: 'Traverse CMDB CI relationships (BFS graph walk) — impact analysis and dependency mapping',
           builder: (y) => y
             .option('ci', { type: 'string', demandOption: true, describe: 'Root CI: sys_id or name' })
-            .option('direction', { type: 'string', choices: ['upstream', 'downstream', 'both'], default: 'both', describe: 'Traversal direction' })
+            .option('direction', { type: 'string', choices: ['upstream', 'downstream', 'both'], default: 'both', describe: 'Traversal direction: upstream is to parents, downstream to children' })
             .option('depth', { type: 'number', default: 3, describe: 'How many levels deep to traverse (1-5)' })
             .option('type', { type: 'string', describe: 'Filter by relationship type name (substring match)' })
             .option('class', { type: 'string', describe: 'Filter CIs by class name (substring match)' })
-            .option('impact', { type: 'boolean', default: false, describe: 'Impact analysis mode: walks upstream only, adds services linked in svc_ci_assoc (see --via), and shows operational status' })
+            .option('impact', { type: 'boolean', default: false, describe: 'Impact analysis mode: walks only to what relies on the CI, which is the parent in most relationship types and the child in types such as Used by::Uses; adds services linked in svc_ci_assoc (see --via), and shows operational status' })
             .option('via', { type: 'string', choices: ['relationships', 'associations', 'both'], describe: 'With --impact, how to find services: CI relationships (cmdb_rel_ci), service associations (svc_ci_assoc), or both, the default' })
             .option('limit', { type: 'number', default: 100, describe: 'Max relationships to fetch per hop' }),
           handler: wrap(async (argv, app) => {
