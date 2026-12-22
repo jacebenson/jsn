@@ -1,7 +1,9 @@
 // Edit the reconciliation rules of a class through a file: export, plan, apply and remove, over the loopback instance.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { operationOf } from '../../src/capabilities.js';
 import { needsMutationContext } from '../../src/mutation-context.js';
 import { isMutationCommand } from '../../src/mutations.js';
@@ -11,6 +13,7 @@ import { createYamlWorkflowMock, failure } from './yaml-workflow-mock.js';
 
 const LIN = 'cmdb_ci_linux_server', COM = 'cmdb_ci_computer', KIOSK = 'cmdb_ci_kiosk';
 const RULES = ['cmdb_reconciliation_definition', 'cmdb_dynamic_reconciliation_definition', 'cmdb_datasource_staleness'];
+const help = verb => execFileSync(process.execPath, [fileURLToPath(new URL('../../bin/jsn.js', import.meta.url)), 'cmdb', 'reconciliation', verb, '--help'], { encoding: 'utf8', env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' } });
 const LINE = [LIN, 'cmdb_ci_server', COM, 'cmdb_ci_hardware', 'cmdb_ci', 'cmdb'];
 
 export async function applyScenario(t) {
@@ -89,6 +92,14 @@ export async function applyScenario(t) {
     '- dynamic_rules[2] (rule_type newest): rule_type must be one of last_reported, first_reported, most_reported, largest_value, smallest_value, not "newest".',
     '- dynamic_rules[3] (rule_type largest_value): largest_value takes numeric columns only, and drops cpu_name.',
   ]);
+  const guessed = await viewer('plan', save({ class: LIN, rules: [{ attribute: 'os' }, { attribute: 'ram' }] }));
+  assert.deepEqual(guessed.envelope.error.split('\n').slice(1).map(line => line.replace(/ It may hold: .*/, '')), ['- rules[0] has an unknown key "attribute".', '- rules[1] has an unknown key "attribute".', '- rules[0] needs discovery_source.', '- rules[1] needs discovery_source.']);
+  // An empty export shows no row, so the plan help gives one of each list, and each can be planned as it stands.
+  const shown = Object.fromEntries([...help('plan').matchAll(/^ {2}(\w+): (\{.*\})$/gm)].map(([, key, row]) => [key, [JSON.parse(row.replace('ServiceNow', 'Feed C'))]]));
+  assert.deepEqual(Object.keys(shown), ['rules', 'dynamic_rules', 'refresh_rules']);
+  const sample = await viewer('plan', save({ class: LIN, ...shown }), '--delete-missing');
+  assert.equal(sample.exit, 0, sample.stdout);
+  assert.match(help('apply'), /plan --help shows a row of each list/);
   // Dynamic rules do nothing without CMDB 360, so a new one is refused there. One that is stored already can still be edited.
   const more = { class: LIN, dynamic_rules: [{ rule_type: 'largest_value', attributes: 'cost' }] };
   mock.tables.get('sys_properties')[0].value = 'false';

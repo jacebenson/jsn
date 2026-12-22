@@ -66,7 +66,7 @@ const NOT_NUMERIC = /^(string|reference|boolean|choice|glide_date|glide_date_tim
 
 /** Two changed or stored rows that claim the same thing, reported once for each pair that the file has a part in. */
 function clashes(rows, problems, shared, say) {
-  rows.filter(row => !row.invalid.length).forEach((row, i, sound) => sound.slice(i + 1).forEach(other => {
+  rows.filter(row => !row.invalid.length && (row.values.discovery_source || row.values.rule_type)).forEach((row, i, sound) => sound.slice(i + 1).forEach(other => {
     const both = (row.changed || other.changed) && shared(row, other);
     if (both?.length) problems.push(say(row, other, both.join(', ')));
   }));

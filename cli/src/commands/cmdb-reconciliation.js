@@ -6,7 +6,11 @@ const FAMILY = {
   name: 'reconciliation', noun: 'reconciliation rules', rows: 'rules', keys: '"class", "rules" (static), "dynamic_rules" and "refresh_rules"',
   show: showReconciliation, format: formatReconciliation, plan: planReconciliation, write: writeReconciliation, planRemoval: planReconciliationRemoval, remove: writeReconciliation,
   exportNote: 'Only rules on the class itself are written. Rules it inherits stay with the class that owns them.',
-  planNote: 'A refresh period is written as 7d, 12h, 1d 12h or 0.',
+  planNote: `A refresh period is written as 7d, 12h, 1d 12h or 0. A row of each list, with every column it takes:
+  rules: {"discovery_source":"ServiceNow","priority":100,"attributes":"os,ram","null_update":"","condition":"","active":true}
+  dynamic_rules: {"rule_type":"most_reported","attributes":"cpu_name","condition":"","active":true}
+  refresh_rules: {"discovery_source":"ServiceNow","duration":"7d","active":true}`,
+  applyNote: ' plan --help shows a row of each list.',
   removeNote: 'Static, dynamic and data refresh rules are deleted one at a time.',
   async export(sdk, name) {
     const { file, inherited_from: from } = await exportReconciliation(sdk, name);
