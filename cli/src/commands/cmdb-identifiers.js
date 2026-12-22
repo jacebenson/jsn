@@ -1,7 +1,21 @@
-import { quoteShellArg } from '../helpers.js';
 import { formatIdentifiers, showIdentifiers } from '../cmdb-identifiers.js';
+import { exportIdentifiers, planIdentifiers } from '../cmdb-identifiers-plan.js';
+import { connectionOf, plural, ruleVerbs } from './cmdb-rule-verbs.js';
+
+const FAMILY = {
+  noun: 'identification rule', rows: 'entries', keys: '"class", "rule", "entries" and "related_entries"',
+  format: formatIdentifiers, plan: planIdentifiers,
+  exportNote: 'A class that inherits its rule gets the inherited rule written as a new one of its own, with no sys_ids.',
+  planNote: 'Containment and hosting rules are not in the file. Change those in CI Class Manager.',
+  async export(sdk, name) {
+    const { file, inherited_from: from } = await exportIdentifiers(sdk, name);
+    return { file, summary: `${file.class}: ${from ? `inherits the ${from} rule, written here as a new rule of its own` : 'own rule'}, ${plural(file.entries.length, 'entry', 'entries')}, ${plural(file.related_entries.length, 'related entry', 'related entries')}`,
+      warning: from && `${file.class} inherits its rule from ${from}. This file would give it a rule of its own.` };
+  },
+};
 
 export function cmdbIdentifiersCmd(wrap) {
+  const verbs = ruleVerbs(wrap, FAMILY);
   return { command: 'identifiers <verb>', describe: 'Identification rules: how IRE matches a class, and which parents a dependent class needs',
     builder: y => y.strict()
       .command({ command: 'show <class>', describe: 'Show the identification rule in force for a class, own or inherited, with its parents up to an independent class',
@@ -12,12 +26,13 @@ export function cmdbIdentifiersCmd(wrap) {
           app.requireInstance();
           const data = await showIdentifiers(app.sdk, argv.class, { all: argv.all === true });
           Object.defineProperty(data, '_formatted', { value: formatIdentifiers(data), enumerable: false });
-          const connection = argv.profile ? ` --profile ${quoteShellArg(argv.profile)}` : argv.instance ? ` --instance ${quoteShellArg(argv.instance)}` : '';
+          const connection = connectionOf(argv);
           const { rule } = data;
           const summary = !rule ? `No identification rule that you can read covers ${data.class}`
             : `${data.class}: ${rule.independent ? 'independent' : 'dependent'}, ${rule.inherited ? `rule inherited from ${rule.class}` : 'own rule'}, ${rule.entries.filter(entry => entry.active).length} active entry(ies)${data.reaches_independent !== false ? '' : ', no parent chain to an independent class'}`;
           app.ok(data, { summary, breadcrumbs: [...new Set(data.parents.filter(step => step.level === 1).map(step => step.parent))].slice(0, 3)
             .map(parent => ({ action: 'show', cmd: `jsn cmdb identifiers show ${parent}${connection}`, description: `Rule for the parent class ${parent}` })) });
         }) })
-      .demandCommand(1, 'Name an identifiers verb: show') };
+      .command(verbs.export).command(verbs.plan)
+      .demandCommand(1, 'Name an identifiers verb: show, export or plan') };
 }

@@ -418,8 +418,23 @@ true, and null when that property has no row this user can read. Rows an ACL hid
 as none, so a missing rule is reported as none "that you can read".
 
 Inactive rules and entries are counted in `hidden`, and `--all` lists them. A read that fails
-or omits a column fails the command; it is never shown as "no rule". Conditions are reported,
-not evaluated.
+or omits a column fails the command; it is never shown as "no rule".
+
+`cmdb identifiers export <class>` prints the rule a class owns as one JSON object: `class`,
+`rule`, `entries` and `related_entries`, with the platform's column names. A class that inherits
+its rule gets the inherited one written as a new rule of its own, without sys_ids. `plan <file>`
+compares an edited file with what is stored and only reads, so it works on a read-only profile.
+It lists every problem in one refusal, then shows each change in the order it has to be written,
+the selected scope and update set, and the rule the class would use afterwards. A row with a
+sys_id changes that row, and a row without one is added. A column the file leaves out keeps its
+value. A stored row the file leaves out is kept and listed. With `--delete-missing` it is planned
+as a delete, but only for a list the file holds: a file with no `related_entries` deletes none.
+
+The checks cover the rows the file adds or changes: columns against `sys_dictionary`, conditions
+as encoded queries, the reference column a lookup or related table needs, tied priorities, and a
+dependent rule with no containment or hosting rule. The platform also excludes some attributes
+from identification. That list is not readable, so a plan cannot find one. Containment and
+hosting rules are read for the checks and are not in the file.
 
 ## Record metadata reader
 
