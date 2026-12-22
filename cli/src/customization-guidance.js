@@ -3,7 +3,8 @@
 
 /**
  * The intent-flag note printed on the help page of every command whose writes
- * need capture context.
+ * need capture context, above the options: a reader who takes only the first
+ * lines of a page still meets it.
  *
  * The guard message was the only place that named --expect-scope and
  * --expect-update-set, so an operator (or an agent) met the requirement as a

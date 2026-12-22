@@ -542,7 +542,7 @@ export class LocalCLI {
     const commands = this._commandRows(node);
     process.stdout.write(renderSubcommandHelp({
       usage: this._usageLine(node, path, commands.length > 0),
-      description: node.definition.describe,
+      description: [node.definition.describe, mutationContextNote(path)].filter(Boolean).join('\n\n'),
       commands,
       options: [...this._optionRows(node, path), ...(printsShortWrite(node, path) ? [{ label: '--full', description: 'Print the whole result; what the default leaves out is named in meta.omitted' }] : [])],
       epilogue: this._docsEpilogue(node, path),
@@ -558,11 +558,8 @@ export class LocalCLI {
    * it, and a family with no migrated guide gains no invented URL.
    */
   _docsEpilogue(node, path) {
-    let base = typeof node.epilogueText === 'function'
+    const base = typeof node.epilogueText === 'function'
       ? node.epilogueText(this.parseGlobalOptions(this.args) || {}) : node.epilogueText;
-    // A command whose write needs the intent flags says how they behave on its page.
-    const note = mutationContextNote(path);
-    if (note) base = base ? `${base}\n\n${note}` : note;
     const link = path.length ? resolveDocLink(path[0]) : null;
     if (!link || (base && base.includes(link))) return base;
     const line = `Documentation: ${link}`;
