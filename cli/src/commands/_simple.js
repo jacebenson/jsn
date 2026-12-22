@@ -17,6 +17,9 @@ import { withWidgetCreate } from './spwidgets-create.js';
 import { withPageTree, withSubcommands, withWidgetWhere } from './sp-layout.js';
 import { pageWriteCommands, widgetUpdateCommand } from './sp-write.js';
 import { widgetDevCommands } from './sp-widget-dev.js';
+import { findOne } from '../sp-portal.js';
+import { isSysId, unwrapSysId } from '../resolve-record.js';
+import { CodeNotFound } from '../errors.js';
 // Simple table-based commands — singular names passed for grammar
 // Default columns and aliases match the Go version exactly
 
@@ -131,7 +134,15 @@ export const spPagesCmd = (wrap) => withSubcommands(withPageTree(withPageCreate(
     { name: 'add-widget', description: 'Place a widget on a page with its options' }, { name: 'move-widget', description: 'Move a widget instance' },
     { name: 'remove-widget', description: 'Delete a widget instance' }, { name: 'set-options', description: 'Set a widget instance\'s options' }],
 }), wrap), wrap), pageWriteCommands(wrap));
+// list and where print a widget's id, and every other widget command takes it; a value that is no widget's id is looked up as a name or sys_id.
+async function widgetById(argv, app) {
+  if (argv.identifierField !== undefined || isSysId(argv.identifier)) return argv.identifier;
+  try { return unwrapSysId(await findOne(app.sdk, 'sp_widget', argv.identifier, { by: ['id'], fields: ['name'], what: 'Service Portal widget' })); }
+  catch (error) { if (error?.code === CodeNotFound) return argv.identifier; throw error; }
+}
 export const spWidgetsCmd = (wrap) => withSubcommands(withWidgetWhere(withWidgetCreate(buildProfileCommand('spwidgets', wrap, {
+  resolveIdentifier: widgetById, identifierRequired: true, showDescribe: 'Show a Service Portal widget by id, name or sys_id',
+  notFoundHint: () => 'Find it: jsn spwidgets list --columns id,name,sys_id',
   extraSubcommands: [{ name: 'create', description: 'Create a widget from files, with its Angular providers' },
     { name: 'where', description: 'Every page, portal, menu, theme and widget that uses a widget' },
     { name: 'update', description: 'Update a widget from files' }, { name: 'pull', description: 'Write a widget\'s parts to files' },
