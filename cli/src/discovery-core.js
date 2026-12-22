@@ -5,7 +5,8 @@ import { SYS_ID, nameArg, pageArgs, params, raw, shown } from './pa-core.js';
 
 export { SYS_ID, nameArg, pageArgs, raw, shown };
 export const malformed = detail => new AppError(CodeAPI, `Malformed Discovery response: ${detail}.`);
-export const ref = value => raw(value) ? { sys_id: raw(value), name: shown(value) } : null;
+/** A reference; the name is null when the instance gives no display value, as it does for a record that is gone. */
+export const ref = value => raw(value) ? { sys_id: raw(value), name: shown(value) === raw(value) ? null : shown(value) || null } : null;
 export const bool = value => ['true', '1'].includes(raw(value));
 export const int = value => /^-?\d+$/.test(raw(value)) ? Number(raw(value)) : null;
 /** A glide_list value: comma-separated sys_ids, duplicates dropped. */
@@ -21,11 +22,13 @@ export const KINDS = {
 const notInstalled = (table, cause) => new AppError(CodeNotFound, `This instance has no ${table} table, so there is nothing to read.`,
   'The Discovery (com.snc.discovery) or Service Mapping (com.snc.service-mapping) plugin creates it. jsn plugins show com.snc.discovery says whether it is active.', 400, cause);
 
-export async function read(sdk, table, query, fields, limit, offset = 0) {
-  let rows;
-  try { rows = await sdk.listStrict(table, params(query, fields, limit, offset)); } catch (error) { throw absent(error) ? notInstalled(table, error) : error; }
+const checked = (table, rows) => {
   if (rows.some(row => !row || typeof row !== 'object' || Array.isArray(row) || !SYS_ID.test(raw(row.sys_id)))) throw malformed(`a ${table} row has no sys_id`);
   return rows;
+};
+
+export async function read(sdk, table, query, fields, limit, offset = 0) {
+  try { return checked(table, await sdk.listStrict(table, params(query, fields, limit, offset))); } catch (error) { throw absent(error) ? notInstalled(table, error) : error; }
 }
 
 /** One record by sys_id or exact name; several with the name is ambiguous, never a guess. */
@@ -51,4 +54,37 @@ export async function listed(sdk, noun, fields, { name, query, limit, offset, wh
   const rows = await read(sdk, KINDS[noun].table, [...parts.filter(Boolean), 'ORDERBYname^ORDERBYsys_id'].join('^'), `sys_id,name,${fields}`, page.limit + 1, page.offset);
   const more = rows.length > page.limit;
   return { rows: rows.slice(0, page.limit), pagination: { ...page, has_more: more, ...(more ? { next_offset: page.offset + page.limit } : {}) } };
+}
+
+/**
+ * The related rows of one record. rows() returns null, never [], when the instance does not have the table, and refuses a
+ * reply holding a row the query did not ask for: the Table API drops a condition on a column it does not know.
+ */
+export function relatedRows(sdk, limit) {
+  const page = pageArgs({ limit });
+  const missing = new Set(), cut = new Set();
+  return {
+    limit: page.limit,
+    async rows(key, table, query, fields, belongs) {
+      let rows;
+      try { rows = await sdk.listStrict(table, params(`${query}${/ORDERBY/.test(query) ? '' : '^ORDERBYname'}^ORDERBYsys_id`, `sys_id,${fields}`, page.limit + 1)); } catch (error) {
+        if (!absent(error)) throw error;
+        missing.add(table);
+        return null;
+      }
+      checked(table, rows);
+      if (!rows.every(belongs)) throw malformed(`a ${table} row is not one that was asked for`);
+      if (rows.length > page.limit) cut.add(key);
+      return rows.slice(0, page.limit);
+    },
+    /** Rows by sys_id, such as a list field's; the ids past the limit are not read. */
+    async byId(key, table, ids, fields) {
+      if (ids.length > page.limit) cut.add(key);
+      const wanted = ids.slice(0, page.limit);
+      return wanted.length ? this.rows(key, table, `sys_idIN${wanted.join(',')}`, fields, row => wanted.includes(raw(row.sys_id))) : [];
+    },
+    cut: key => cut.has(key),
+    mark: key => cut.add(key),
+    notes: () => ({ ...(cut.size ? { truncated: [...cut] } : {}), ...(missing.size ? { missing_tables: [...missing] } : {}) }),
+  };
 }
