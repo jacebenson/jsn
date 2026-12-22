@@ -109,6 +109,10 @@ it('an audit verdict follows the dictionary override that governs the field on t
     await assert.rejects(change(verb, table, 'u_owner', { overrides, copies }), error => error.message.includes(`u_owner on ${table} follows the dictionary override ${id(30)} on u_supply`) && /No change was made\.$/.test(error.message)
       && error.hint.endsWith(`jsn records update --table sys_dictionary_override --sys-id ${id(30)} -f attributes=${attributes}`));
   }
+  // An empty one on the table that defines the column governs nothing there, so the switch plans the column's own row.
+  const own = fixture({ supply: '', overrides: [override(39, 'u_supply', 'u_terms', '')] }).app;
+  await findHandler(findCommand(tablesCmd(fn => fn), 'audit'), 'exclude')({ table: 'u_supply', field: 'u_terms' }, own);
+  assert.deepEqual([own.lastOk.data.target, own.lastOk.data.set, own.lastOk.data.dry_run], [{ table: 'sys_dictionary', sys_id: id(23), name: 'u_supply', element: 'u_terms' }, { attributes: 'audit=true,no_audit=true' }, true]);
   // The value they hand over is never empty, which would bring the column's own attributes back, and keeps the ones an empty override would drop.
   for (const [verb, name, supply, rows, value] of [
     ['include', 'u_rate', '', [override(38, 'u_supply', 'u_rate', 'no_audit=true')], 'audit=true'],
