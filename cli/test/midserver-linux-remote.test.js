@@ -60,6 +60,40 @@ test('native Linux fails closed on public metadata, ambiguous responses and cred
   assert.throws(() => logsLinuxRemoteMidServer({ directory: f.directory, tail: 10001 }), /1–10000/);
 });
 
+test('a failed remote step names its phase and HTTP status, and never repeats what the host printed', { skip: process.platform === 'win32' }, t => {
+  const install = stderr => {
+    const f = fake(t);
+    let failure;
+    try { installLinuxRemoteMidServer({ directory: f.directory, releaseName: 'glide-australia-01-01-2026', username: 'user', password: 'private-secret', run: () => { throw Object.assign(new Error('private-secret'), { stderr }); } }); }
+    catch (error) { failure = error; }
+    return [failure.message, failure.phase, JSON.parse(fs.readFileSync(path.join(f.directory, '.jsn-mid-linux-remote.json'))).failedPhase];
+  };
+  const required = '; Python 3 and a non-root Linux x64 account are required', inspect = '. Inspect owned installation before retrying.';
+  assert.deepEqual(install('banner private-secret\nJSN_PHASE_FAILED:download:404\n'), [`Remote Linux MID operation failed during download (HTTP 404)${inspect}`, 'download', 'download']);
+  assert.deepEqual(install('JSN_PHASE_FAILED:extract\r\n'), [`Remote Linux MID operation failed during extract${inspect}`, 'extract', 'extract']);
+  assert.deepEqual(install('JSN_PHASE_FAILED:account\n'), [`Remote Linux MID operation failed during account${required}${inspect}`, 'account', 'account']);
+  for (const stderr of ['', 'JSN_PHASE_FAILED:private-secret\n', 'x JSN_PHASE_FAILED:download\n']) assert.deepEqual(install(stderr), [`Remote Linux MID operation failed${required}${inspect}`, undefined, undefined]);
+});
+
+test('the remote program reports the phase it stopped in, with the HTTP status of a refused download', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, t => {
+  const f = fixture(t), home = path.join(f.root, 'home'); fs.mkdirSync(home, { mode: 0o700 });
+  // Runs the real program here; only the platform names and the network are replaced.
+  const run = (_command, args, options) => {
+    const source = Buffer.from(args.at(-1).match(/b64decode\("([A-Za-z0-9+/=]+)"\)/)[1], 'base64').toString();
+    const prelude = `import platform,types,urllib.request,urllib.error
+platform.system=lambda:'Linux'
+platform.machine=lambda:'x86_64'
+def refuse(*a,**k): raise urllib.error.HTTPError(a[0],404,'secret-value',{},None)
+urllib.request.build_opener=lambda *a:types.SimpleNamespace(open=refuse)
+`;
+    return execFileSync('python3', ['-c', prelude + source], { input: options.input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: home } });
+  };
+  prepareLinuxRemoteMidServer({ target: 'fixture-host', instanceURL: 'https://fixture.service-now.com', name: 'native1', directory: f.directory, run });
+  const install = () => installLinuxRemoteMidServer({ directory: f.directory, releaseName: 'glide-australia-01-01-2026', username: 'u', password: 'secret-value', run });
+  assert.throws(install, { message: 'Remote Linux MID operation failed during download (HTTP 404). Inspect owned installation before retrying.', phase: 'download' });
+  assert.ok(!fs.readFileSync(path.join(f.directory, '.jsn-mid-linux-remote.json'), 'utf8').includes('secret-value'));
+});
+
 test('static native runner executes read-only Linux preflight without creating remote paths', { skip: process.platform !== 'linux' || process.getuid?.() === 0 }, t => {
   const f = fixture(t); const home = path.join(f.root, 'home'); fs.mkdirSync(home, { mode: 0o700 });
   const run = (_command, args, options) => {
