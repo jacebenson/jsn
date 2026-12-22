@@ -9,6 +9,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import '../src/cli.js';
+import { yargs } from '../src/cli-adapter.js';
+import { evalCmd } from '../src/commands/eval.js';
+import { recordsCmd } from '../src/commands/records.js';
 import { impersonationRefusal, confirmImpersonatedWrite, runImpersonated } from '../src/impersonation.js';
 import { SDKClient } from '../src/sdk.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
@@ -211,7 +214,17 @@ test('refused commands send nothing to the instance', async () => {
 
 const create = ['records', 'create', '--table', 'incident', '--data', '{"short_description":"x"}', '--yes', '--json', '--impersonate', 'abel.tuter'];
 
-test('a write as another user needs --impersonate-writes, and without it nothing is sent', async () => {
+test('a write as another user needs --impersonate-writes, which the help read before testing access names, and without it nothing is sent', async t => {
+  let page = '';
+  const stdout = t.mock.method(process.stdout, 'write', text => { page += text; return true; });
+  try {
+    for (const words of [['records', 'list'], ['records', 'create'], ['records', 'update'], ['records', 'delete'], ['eval']]) {
+      page = '';
+      await yargs([...words, '--help']).command(recordsCmd(fn => fn)).command(evalCmd(fn => fn)).parse();
+      assert.match(page, /^To test what another user can see or do, no script is needed: add --impersonate <user_name> to jsn records list, .*--impersonate-writes once your user approves/m, words.join(' '));
+    }
+    assert.match(page, /\n\nTo test what .*\n\nCustomization writes require/, 'on eval it is the note straight after the options');
+  } finally { stdout.mock.restore(); }
   await withInstance({}, async ({ fail, calls }) => {
     for (const rest of [create, ['records', 'delete', '--table', 'incident', '--sys-id', id(9), '--force', '--json', '--impersonate', 'abel.tuter']]) {
       const error = await fail(rest);
