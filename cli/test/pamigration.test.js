@@ -42,8 +42,12 @@ async function world(t) {
   return { s, api: () => mock.requests.filter(req => req.pathname.startsWith('/api/now/')), stats, run: (...args) => mock.run(['pamigration', 'status', ...args]) };
 }
 
-test('pamigration status reads the properties, counts what is migrated as MigrationStats does, lists bridge rows to --limit and counts what no bridge row names', async t => {
-  const { stats, run } = await world(t);
+test('pamigration status reads the properties, counts what is migrated as MigrationStats does, lists bridge rows to --limit and counts what no bridge row names, refuses a bad --limit before any request and never reports a malformed or denied read as success', async t => {
+  const { s, api, stats, run } = await world(t);
+  const saved = TABLES.sys_properties;
+  t.after(() => { TABLES.sys_properties = saved; });
+  for (const limit of ['0', '201', '1.5']) assert.equal((await run('--limit', limit)).exit, 2, limit);
+  assert.equal(api().length, 0);
   const out = await run('--limit', '2');
   assert.equal(out.exit, 0, out.stdout + out.stderr);
   const d = out.data;
@@ -62,14 +66,6 @@ test('pamigration status reads the properties, counts what is migrated as Migrat
   assert.match(text, /Fully migrated: widget 3, report 1, dashboard 2\n {2}Partially migrated: dashboard 1, widget 1, report 0, content block 0, other 0/);
   assert.match(text, /dashboards \(par_coreui_migration_bridge_dashboard\): 3\n {4}2026-12-01 00:00:00 c{32} \[c{32}\] to d{32} \[d{32}\]; compatibility mode widget, latest; active experience next\n.*\n {4}1 more; raise --limit/);
   assert.match(text, /widgets: 201 of 204 pa_widgets row\(s\) have no bridge row/);
-});
-
-test('pamigration status refuses a bad --limit before any request and never reports a malformed or denied read as success', async t => {
-  const { s, api, run } = await world(t);
-  const saved = TABLES.sys_properties;
-  t.after(() => { TABLES.sys_properties = saved; });
-  for (const limit of ['0', '201', '1.5']) assert.equal((await run('--limit', limit)).exit, 2, limit);
-  assert.equal(api().length, 0);
   const failed = async (pattern) => {
     const out = await run();
     assert.deepEqual([out.exit !== 0, out.ok], [true, false]);

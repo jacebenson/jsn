@@ -40,6 +40,11 @@ async function world(t, { cards } = {}) {
       if (req.pathname === '/api/now/pa/scorecards') return s.cards ? s.cards(req.searchParams) : json({ result: [{ indicator: dv(req.searchParams.get('sysparm_uuid').slice(0, 32), ''), uuid: req.searchParams.get('sysparm_uuid'), value: 12, period: 'Dec 20', change: 2, changeperc: 20, frequency_label: 'Daily',
         scores: [{ start_at: '2026-12-20', value: 12 }, { start_at: '2026-12-19', value: 10 }, { start_at: '2026-12-18', value: null }] }] });
       if (req.pathname === '/api/now/stats/pa_scores_l1') return s.stats ? json(s.stats) : json({ result: [{ groupby_fields: [{ field: 'indicator', value: '7' }], stats: { max: { start_at: today } } }] });
+      // Dictionary rows an ACL hides: the count includes them, the rows do not.
+      if (s.hiddenDictionary && req.pathname === '/api/now/table/sys_dictionary') {
+        const names = (/nameIN([^^]+)/.exec(req.query)?.[1] ?? '').split(','), rows = mock.table('sys_dictionary').filter(r => names.includes(r.name));
+        return json({ result: rows }, { headers: { 'X-Total-Count': String(rows.length + s.hiddenDictionary) } });
+      }
       // Encoded-query operators the generic fixture does not evaluate.
       if (req.pathname === '/api/now/table/pa_job_logs' && /sys_created_on>=/.test(req.query)) return json({ result: mock.table('pa_job_logs').slice().reverse() });
       if (req.pathname === '/sys.scripts.do') {
@@ -197,6 +202,14 @@ test('pa writes preview without writing, refuse what the platform would refuse b
   assert.deepEqual([drift.exit, drift.data.verified, drift.data.records[0].differs], [1, false, [{ field: 'conditions', sent: 'active=false', stored: 'active=true' }]]);
   const job = await run('jobs', 'create', '--name', 'History', '--run', 'on_demand', '--start-ago', '30', '--end-ago', '0', '--yes', ...INTENT);
   assert.deepEqual([job.exit, mock.table('sysauto_pa').at(-1).score_relative_start, mock.table('sysauto_pa').at(-1).score_relative_end], [0, '30', '0']);
+  // One incident or task dictionary row hidden by an ACL is no truncation: a visible field is used, and a field that
+  // cannot be seen is named on its own, never covered by a "limit reached" refusal.
+  s.hiddenDictionary = 1;
+  const visible = await run('indicators', 'create', '--name', 'Reopened', '--source', 'Open incidents', '--aggregate', 'sum', '--field', 'reopen_count', ...INTENT);
+  assert.equal(visible.exit, 0, visible.stdout + visible.stderr);
+  const unseen = await run('indicators', 'create', '--name', 'Reopened', '--source', 'Open incidents', '--aggregate', 'sum', '--field', 'u_secret', ...INTENT);
+  assert.match(unseen.stdout + unseen.stderr, /--field u_secret is not among the incident fields this profile can read: 1 of its dictionary rows are hidden by ACLs/);
+  assert.doesNotMatch(unseen.stdout + unseen.stderr, /limit/);
 });
 
 test('pa jobs run previews the range, refuses a job that collects nothing, runs Execute Now once, and waits for the new log', async t => {

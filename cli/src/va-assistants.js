@@ -568,8 +568,21 @@ export async function planUnsetMessage(sdk, identifier, type, { context }) {
 }
 
 // Commands (hi, bye, agent, restart...) are on in every channel except those their Excluded channel list names.
+// A command by sys_id, or by name compared without case or surrounding spaces ("bye" finds "Bye"); more than one is refused.
+async function findCommand(sdk, identifier) {
+  const hint = 'jsn records list --table sys_cs_contextual_action --fields name,keywords lists them.';
+  const value = String(identifier ?? '').trim();
+  if (!value || isSysId(value)) return findOne(sdk, 'sys_cs_contextual_action', value, { fields: 'sys_id,name,sys_scope', resource: 'Command', hint });
+  const rows = await read(sdk, 'sys_cs_contextual_action', 'ORDERBYname', 'sys_id,name,sys_scope', ALL + 1);
+  if (rows.length > ALL) throw errUsage(`More than ${ALL} commands exist, so "${value}" cannot be matched by name. Name it by sys_id. ${NOTHING}`);
+  const found = rows.filter(row => raw(row.name).trim().toLowerCase() === value.toLowerCase());
+  if (found.length > 1) throw new AppError(CodeAmbiguous, `${found.length} commands are named "${value}" when case and spaces are ignored. Name one by sys_id. ${NOTHING}`, found.map(row => `${raw(row.sys_id)}  ${raw(row.name)}`).join('\n'));
+  if (!found.length) throw errNotFoundHint('Command', value, hint);
+  return found[0];
+}
+
 export async function planCommandChannel(sdk, command, channel, { off, context }) {
-  const cmd = await findOne(sdk, 'sys_cs_contextual_action', command, { fields: 'sys_id,name,sys_scope', resource: 'Command', hint: 'jsn records list --table sys_cs_contextual_action --fields name,keywords lists them.' });
+  const cmd = await findCommand(sdk, command);
   assertMutationScope(context, cmd.sys_scope, 'Command');
   const chan = await findOne(sdk, 'sys_cs_channel', channel, { fields: 'sys_id,name', resource: 'Channel', hint: 'jsn assistants channels lists them.' });
   const rows = await read(sdk, EXCLUDED, `contextual_action=${raw(cmd.sys_id)}^channel=${raw(chan.sys_id)}`, 'sys_id', 10);

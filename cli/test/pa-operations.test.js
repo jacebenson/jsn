@@ -313,3 +313,106 @@ test('pa diagnostics run and mark preview first, refuse before writing, act the 
   assert.deepEqual([stuck.exit, stuck.data.failed.map(f => f.error)], [1, ['reads back as new']]);
   assert.equal(isMutationCommand({ _: ['pa', 'diagnostics', 'run'] }) && isMutationCommand({ _: ['pa', 'diagnostics', 'mark'] }) && !isMutationCommand({ _: ['pa', 'diagnostics', 'list'] }) && !isMutationCommand({ _: ['pa', 'health'] }), true);
 });
+
+// KPI Signals: configuration rows key indicators by integer id, so the fixture carries the dot-walked sys_ids jsn reads.
+async function signalsWorld(t) {
+  const IND = id('1'), BD = id('2'), DIM = id('3'), EL = id('4'), PROC = id('5'), SIG = id('6'), BASE = id('7');
+  const s = { procs: {}, tables: {
+    pa_indicators: [{ sys_id: IND, name: 'Open incidents', type: '1' }], pa_breakdowns: [{ sys_id: BD, name: 'Priority', dimension: DIM }],
+    pa_indicator_breakdowns: [{ sys_id: id('8'), indicator: IND, breakdown: BD }], pa_dimensions: [{ sys_id: DIM, facts_table: 'sys_choice' }], sys_choice: [{ sys_id: EL }],
+    pa_xmr_processes: [], pa_xmr_signals: [], pa_xmr_signal_actions: [], pa_xmr_baselines: [{ sys_id: BASE, start_at: '20261118', point_count: '5', x_bar: '48', r_bar: '2.6', trend: '', reset_type: { value: '1', display_value: 'User' } }],
+    sys_properties: [{ sys_id: id('9'), name: 'pa.xmr.processes.limit', value: '1000' }],
+  }, fail: {} };
+  const proc = uuid => s.procs[uuid] || { active: false, baselinePoints: 14, trendMethod: 'SIMPLE_REGRESSION', responsibleUsers: [], reminderCount: 2, stabilityFactor: 2, incomplete: false };
+  const row = (uuid, p) => { const [ind, bd, el] = uuid.split(':'); return { sys_id: PROC, indicator: { value: '29', display_value: 'Open incidents' }, 'indicator.sys_id': ind, breakdown: bd ? 'Priority' : '', 'breakdown.sys_id': bd || '', element: el || '',
+    breakdown_level2: '', aggregate: '', active: String(p.active), start_at: p.baselineStart || '', baseline_points: String(p.baselinePoints), trend_method: p.trendMethod === 'NONE' ? '0' : '1', responsible_users: p.responsibleUsers.map(u => u.sysId).join(',') }; };
+  const mock = await createYamlWorkflowMock(t, { route: req => {
+    const api = req.pathname.match(/^\/api\/now\/pa\/predictive\/([0-9a-f:]+)\/(process|signals)(?:\/([0-9a-f]{32})\/actions)?$/);
+    if (api) {
+      const [, uuid, kind, signal] = api;
+      if (kind === 'process' && req.method === 'GET') return json({ result: proc(uuid) });
+      if (kind === 'process' && req.method === 'PATCH') {
+        const body = req.json(), p = { ...proc(uuid) };
+        p.active = body.active; if (body.baselineStart) p.baselineStart = body.baselineStart; if (body.trendMethod) p.trendMethod = body.trendMethod;
+        if (body.baselinePoints !== undefined && !s.ignorePoints) p.baselinePoints = body.baselinePoints;
+        p.responsibleUsers = [...p.responsibleUsers.filter(u => !body.responsibleUsers.remove.some(r => r.sysId === u.sysId)), ...body.responsibleUsers.add];
+        s.procs[uuid] = p; s.tables.pa_xmr_processes = [row(uuid, p)];
+        return json({ result: p });
+      }
+      if (kind === 'signals' && !signal) {
+        s.tables.pa_xmr_signals.push({ sys_id: SIG, process: PROC, 'process.indicator': { value: '29', display_value: 'Open incidents' }, 'process.indicator.sys_id': IND, 'process.breakdown.sys_id': '', 'process.element': '',
+          signal_type: '2', start_at: '20261212', end_at: '20261218', length: '7', score: '53', active: 'true', baseline: BASE });
+        return json({ result: [{ sysId: SIG, active: true, signalType: 'LONG_RUN', text: '7 consecutive scores are above the average value.' }] });
+      }
+      s.tables.pa_xmr_signals.find(r => r.sys_id === signal).active = 'false';
+      s.tables.pa_xmr_signal_actions.push({ sys_id: id('a'), signal, action_type: req.json().action === 'dismiss' ? '2' : '1', note: req.json().note, sys_created_by: 'fixture' });
+      return json({ result: {} });
+    }
+    const [, kind, table] = req.pathname.match(/^\/api\/now\/(table|stats)\/([a-z_0-9]+)$/) || [];
+    if (!table || !(table in s.tables)) return undefined;
+    if (s.fail[table]) return s.fail[table];
+    if (kind === 'stats') return json({ result: [{ stats: { count: '1', max: { start_at: '20261212' } }, groupby_fields: [{ field: 'process', value: PROC }] }] });
+    return json({ result: exact(s.tables[table], req.query).slice(0, Number(req.searchParams.get('sysparm_limit')) || undefined) });
+  } });
+  return { s, mock, ids: { IND, BD, EL, PROC, SIG }, run: (...args) => mock.run(['pa', 'signals', ...args]) };
+}
+
+test('pa signals reads configurations and signals by raw sys_id, previews every write, writes only through the KPI Signals API, and reads each write back', async t => {
+  const { s, mock, ids, run } = await signalsWorld(t);
+  const api = () => mock.requests.filter(r => r.pathname.startsWith('/api/now/pa/predictive') && r.method !== 'GET');
+  // Bad input is refused before any request.
+  const before = mock.requests.length;
+  for (const args of [['list', '--state', 'stuck'], ['list', '--type', 'spike'], ['list', '--from', '2026-13-01'], ['config', ids.IND, '--element', ids.EL], ['config', ids.IND, '--breakdown', ids.BD, '--element', 'Critical'],
+    ['enable', ids.IND, '--points', '4'], ['enable', ids.IND, '--trend', 'cubic'], ['enable', ids.IND, '--baseline-start', '2999-01-01'], ['dismiss', 'abc', '--note', 'x'], ['dismiss', ids.SIG, '--note', ' ']]) {
+    const bad = await run(...args);
+    assert.notEqual(bad.exit, 0, args.join(' '));
+  }
+  assert.equal(mock.requests.length, before);
+
+  // Unconfigured: config shows the API's defaults; disable and detect refuse; enable previews the signed-in user as responsible.
+  const fresh = await run('config', 'Open incidents');
+  assert.deepEqual([fresh.exit, fresh.data.configured, fresh.data.settings.baseline_points, fresh.data.uuid], [0, false, 14, ids.IND]);
+  for (const verb of ['disable', 'detect']) assert.match((await run(verb, ids.IND, '--yes')).stdout, /not (configured|active)/);
+  assert.match((await run('enable', ids.IND, '--breakdown', ids.BD, '--element', id('c'))).stdout, /No sys_choice record c{32}/);
+  const preview = await run('enable', ids.IND, '--points', '5');
+  assert.deepEqual([preview.exit, preview.data.dry_run, preview.data.changes.map(c => c.field)], [0, true, ['active', 'baseline_points', 'responsible_users']]);
+  assert.equal(preview.data.changes[2].add[0].sys_id, mock.context.user);
+  assert.equal(api().length, 0);
+
+  const enabled = await run('enable', ids.IND, '--points', '5', '--trend', 'none', '--yes');
+  assert.equal(enabled.exit, 0, enabled.stdout);
+  assert.deepEqual(api()[0].json(), { active: true, baselinePoints: 5, trendMethod: 'NONE', responsibleUsers: { add: [{ name: 'Fixture User', sysId: mock.context.user }], remove: [] } });
+  assert.deepEqual([enabled.data.ok, enabled.data.after.trend, enabled.data.configuration.sys_id], [true, 'none', ids.PROC]);
+  assert.equal(mock.writes().filter(w => w.pathname.startsWith('/api/now/table/')).length, 0);
+  // A setting that does not read back is a failure, not success.
+  s.ignorePoints = true;
+  const unsaved = await run('enable', ids.IND, '--points', '9', '--yes');
+  assert.deepEqual([unsaved.exit, unsaved.data.mismatches], [1, ['baseline points read back 5']]);
+  delete s.ignorePoints;
+
+  const detected = await run('detect', ids.IND, '--yes');
+  assert.deepEqual([detected.exit, detected.data.new_signals.map(x => [x.sys_id, x.type])], [0, [[ids.SIG, 'long run']]]);
+  const listed = await run('list', '--indicator', 'Open incidents', '--type', 'long-run', '--from', '2026-12-01');
+  assert.deepEqual(listed.data.signals.map(x => x.sys_id), [ids.SIG]);
+  assert.match(mock.requestsTo('GET', '/api/now/table/pa_xmr_signals').at(-1).query, new RegExp(`^active=true\\^signal_type=2\\^process\\.indicator\\.sys_id=${ids.IND}\\^start_at>=20261201\\^ORDERBYDESCstart_at`));
+  const summary = await run('summary');
+  assert.deepEqual([summary.data.active, summary.data.open_signals, summary.data.configuration_limit, summary.data.indicators[0].indicator.sys_id], [1, 1, 1000, ids.IND]);
+
+  const dismissPreview = await run('dismiss', ids.SIG, '--note', 'Holiday backlog');
+  assert.deepEqual([dismissPreview.data.dry_run, api().length], [true, 2]);
+  const dismissed = await run('dismiss', ids.SIG, '--note', 'Holiday backlog', '--yes');
+  assert.deepEqual([dismissed.exit, api().at(-1).json(), dismissed.data.after.open, dismissed.data.after.actions.map(a => a.action)], [0, { action: 'dismiss', note: 'Holiday backlog' }, false, ['dismissed']]);
+  assert.match((await run('reset-baseline', ids.SIG, '--note', 'again', '--yes')).stdout, /already closed/);
+  assert.equal(api().length, 3);
+  // Reopened, the same signal takes a baseline reset that defaults to the signal's first date and the configuration's points.
+  s.tables.pa_xmr_signals[0].active = 'true';
+  const reset = await run('reset-baseline', ids.SIG, '--note', 'New intake', '--yes');
+  assert.deepEqual([reset.exit, api().at(-1).json(), reset.data.after.actions.map(a => a.action)], [0, { action: 'ACCEPT', note: 'New intake', baselineStart: '2026-12-12', baselinePoints: 5 }, ['dismissed', 'baseline reset']]);
+  assert.equal(api().at(-1).pathname, `/api/now/pa/predictive/${ids.IND}/signals/${ids.SIG}/actions`);
+
+  s.fail.pa_xmr_signals = failure(403, 'ACL denied');
+  const denied = await run('list');
+  assert.deepEqual([denied.exit !== 0, /ACL denied|403/.test(denied.stdout + denied.stderr)], [true, true]);
+  const { isMutationCommand } = await import('../src/mutations.js');
+  for (const verb of ['enable', 'disable', 'detect', 'dismiss', 'reset-baseline']) assert.equal(isMutationCommand({ _: ['pa', 'signals', verb] }), true, verb);
+});

@@ -169,6 +169,9 @@ test('assistants writes refuse bad input and what the platform would refuse befo
   await refuse(['command-on', 'Bye', 'Teams'], /Bye on Teams is already on/);
   mock.add('sys_cs_contextual_action', { sys_id: id(61), name: 'Agent', sys_scope: id(99) });
   await refuse(['command-off', 'Agent', 'Teams'], /Command scope is unknown or differs/);
+  // A name matches without case or surrounding spaces, so two commands can match: refused, naming both.
+  mock.add('sys_cs_contextual_action', { sys_id: id(62), name: 'bye ', sys_scope: 'global' });
+  await refuse(['command-off', 'BYE', 'Teams'], new RegExp(`2 commands are named \\\\?"BYE\\\\?"[\\s\\S]*${id(60)}[\\s\\S]*${id(62)}`));
   for (let n = 0; n < 4; n++) mock.add('sys_cs_context_profile_promotion', { sys_id: id(170 + n), context_profile: HR, topic: id(180 + n), order: '30' });
   mock.add('sys_cs_topic', topic(id(190), 'Seventh'));
   await refuse(['promote', 'HR assistant', 'Seventh'], /already promotes 6 topics; the platform allows 6/);
@@ -206,7 +209,7 @@ test('assistants writes preview first, then write the platform\'s rows and read 
     [['add-search', 'HR assistant', 'VA Search'], 'POST', 'sys_cs_context_profile_search', { context_profile: HR, search_context_config: id(40), search_result_config: id(41), active: 'true' }],
     [['set-message', 'HR assistant', 'fallback', '--text', 'Try rephrasing that.'], 'POST', 'sys_cs_context_profile_message', { context_profile: HR, type: 'fallback', message: 'Try rephrasing that.' }],
     [['unset-message', 'HR assistant', 'greeting'], 'DELETE', `sys_cs_context_profile_message/${id(140)}`, undefined],
-    [['command-off', 'Bye', 'Teams'], 'POST', 'sys_cs_contextual_action_excluded_channel', { contextual_action: id(60), channel: id(50) }],
+    [['command-off', 'bye', 'Teams'], 'POST', 'sys_cs_contextual_action_excluded_channel', { contextual_action: id(60), channel: id(50) }],
   ];
   for (const [args, method, path, body] of steps) {
     const before = mock.writes().length;

@@ -4,11 +4,13 @@
 // its instructions; a workflow (sn_aia_usecase) with its team (sn_aia_team), team members and a version; a tool
 // (sn_aia_tool) built on an action, subflow, skill, catalog item or topic; a tool link (sn_aia_agent_tool_m2m); and a
 // workflow trigger (sn_aia_trigger_configuration). Every input is checked before the first write, every write is read
-// back, and a step that fails stops the rest and exits 1 naming what was written. Nothing here runs an agent, and the
-// access ACL AI Agent Studio adds to a new agent or workflow is not created.
+// back, and a step that fails or does not read back stops the rest and exits 1 naming what was written. An active flag
+// goes where the release keeps it (see shape in aiagents.js): on the config always, and on the record only where the
+// dictionary has the column. Nothing here runs an agent, and the access ACL AI Agent Studio adds to a new agent or
+// workflow is not created.
 import fs from 'node:fs';
 import { AppError, CodeAPI, errUsage } from './errors.js';
-import { AIA, absent, findAgent, findWorkflow, isOn, notInstalled, raw, read } from './aiagents.js';
+import { AIA, absent, findAgent, findWorkflow, isOn, notInstalled, raw, read, shape } from './aiagents.js';
 import { isSysId } from './resolve-record.js';
 import { assertSafeExactMatch, buildRerunCommand } from './helpers.js';
 
@@ -103,15 +105,25 @@ async function apply(sdk, steps) {
     const row = await byId(sdk, step.table, sysId, ['sys_id', ...Object.keys(write)].join(','));
     const mismatches = row ? Object.entries(write).filter(([key, value]) => raw(row[key]) !== String(value)).map(([key]) => key) : ['the record could not be read back'];
     done.push({ table: step.table, what: step.what, sys_id: sysId, ...(mismatches.length ? { mismatches } : {}) });
+    // A record that did not hold stops the rest, so nothing more is built on it.
+    if (mismatches.length) return { done, failed: null, left: steps.length - done.length };
   }
-  return { done, failed: null };
+  return { done, failed: null, left: 0 };
 }
 async function plan(sdk, steps, yes, extra = {}) {
   const preview = steps.map(step => ({ table: step.table, what: step.what, ...(step.id ? { sys_id: step.id } : {}), write: typeof step.write === 'function' ? step.write(new Proxy({}, { get: (_, key) => `<${String(key)}>` })) : step.write }));
   if (!yes) return { dry_run: true, writes_performed: false, ...extra, steps: preview };
-  const { done, failed } = await apply(sdk, steps);
+  const { done, failed, left } = await apply(sdk, steps);
   const verified = !failed && done.every(step => !step.mismatches);
-  return { dry_run: false, writes_performed: done.length > 0, ...extra, steps: done, verified, ...(failed ? { failed } : {}) };
+  return { dry_run: false, writes_performed: done.length > 0, ...extra, steps: done, verified, ...(failed ? { failed } : {}), ...(left ? { not_written: left } : {}) };
+}
+
+// The active flag on a record's configs: each that differs changes, and a record with none gets one.
+async function configSteps(sdk, table, key, id, on, extra = {}) {
+  const rows = await read(sdk, table, `${key}=${id}`, `sys_id,${key},active`, 21);
+  if (rows.some(row => raw(row[key]) !== id)) throw new AppError(CodeAPI, `${table} returned a config for another record. ${NOTHING}`);
+  if (!rows.length) return [{ table, what: 'config', write: { [key]: id, active: on, ...extra } }];
+  return rows.filter(row => raw(row.active) !== on).map(row => ({ table, what: 'config', id: raw(row.sys_id), write: { active: on } }));
 }
 
 // ---- agents
@@ -126,8 +138,9 @@ export async function createAgent(sdk, { name, description, role, instructionsFi
   const instructions = fileText(instructionsFile, '--instructions-file', readFile);
   const fields = defined({ description: text(description, '--description'), role: text(role, '--role') });
   await freeName(sdk, 'sn_aia_agent', agentName, 'AI agent');
+  const own = await shape(sdk);
   const steps = [
-    { table: 'sn_aia_agent', what: 'agent', as: 'agent', write: defined({ name: agentName, internal_name: internalName(scope, agentName), ...fields, instructions, record_type: 'template', agent_type: 'internal', channel: 'nap_and_va', strategy: AGENT_STRATEGY, active: flag(active) }) },
+    { table: 'sn_aia_agent', what: 'agent', as: 'agent', write: defined({ name: agentName, internal_name: internalName(scope, agentName), ...fields, instructions, record_type: 'template', agent_type: 'internal', channel: 'nap_and_va', strategy: AGENT_STRATEGY, active: own.agent ? flag(active) : undefined }) },
     { table: 'sn_aia_agent_config', what: 'agent config', write: ids => ({ agent: ids.agent, active: flag(active), public: 'false' }) },
     { table: 'sn_aia_version', what: 'version V1', write: ids => ({ target_table: 'sn_aia_agent', target_id: ids.agent, version_name: 'V1', version_number: '1', instructions: instructions ?? '', state: instructions ? 'published' : 'draft' }) },
   ];
@@ -136,22 +149,19 @@ export async function createAgent(sdk, { name, description, role, instructionsFi
 
 export async function updateAgent(sdk, identifier, { name, description, role, instructionsFile, active, yes = false, readFile } = {}) {
   const instructions = fileText(instructionsFile, '--instructions-file', readFile);
-  const change = defined({ name: nameOf(name, '--name'), description: text(description, '--description'), role: text(role, '--role'), instructions, active: flag(active) });
-  if (!Object.keys(change).length) throw errUsage(`Give at least one of --name, --description, --role, --instructions-file or --active. ${NOTHING}`);
+  const change = defined({ name: nameOf(name, '--name'), description: text(description, '--description'), role: text(role, '--role'), instructions });
+  const on = flag(active);
+  if (!Object.keys(change).length && on === undefined) throw errUsage(`Give at least one of --name, --description, --role, --instructions-file or --active. ${NOTHING}`);
+  const own = await shape(sdk);
   const row = await findAgent(sdk, identifier);
   const id = raw(row.sys_id);
-  const write = Object.fromEntries(Object.entries(change).filter(([key, value]) => raw(row[key]) !== value));
-  if (!Object.keys(write).length) throw errUsage(`${raw(row.name)} already has those values. ${NOTHING}`);
+  const write = Object.fromEntries(Object.entries({ ...change, ...(own.agent && on !== undefined ? { active: on } : {}) }).filter(([key, value]) => raw(row[key]) !== value));
   if (write.name) await freeName(sdk, 'sn_aia_agent', write.name, 'AI agent');
-  const steps = [{ table: 'sn_aia_agent', what: 'agent', id, write }];
-  if (write.active !== undefined) {
-    for (const config of await read(sdk, 'sn_aia_agent_config', `agent=${id}`, 'sys_id,agent,active', 21)) {
-      if (raw(config.agent) !== id) throw new AppError(CodeAPI, `sn_aia_agent_config returned a config for another agent. ${NOTHING}`);
-      if (raw(config.active) !== write.active) steps.push({ table: 'sn_aia_agent_config', what: 'agent config', id: raw(config.sys_id), write: { active: write.active } });
-    }
-  }
+  const steps = Object.keys(write).length ? [{ table: 'sn_aia_agent', what: 'agent', id, write }] : [];
+  if (on !== undefined) steps.push(...await configSteps(sdk, 'sn_aia_agent_config', 'agent', id, on, { public: 'false' }));
   // The agent's instructions are its published version's, so that version changes with them.
   if (write.instructions !== undefined) steps.push(...await versionSteps(sdk, 'sn_aia_agent', id, write.instructions));
+  if (!steps.length) throw errUsage(`${raw(row.name)} already has those values. ${NOTHING}`);
   return plan(sdk, steps, yes, { agent: { sys_id: id, name: raw(row.name) } });
 }
 
@@ -189,7 +199,9 @@ export async function updateTool(sdk, identifier, { name, description, active, y
   return plan(sdk, [{ table: 'sn_aia_tool', what: 'tool', id: raw(row.sys_id), write }], yes, { tool: { sys_id: raw(row.sys_id), name: raw(row.name) } });
 }
 
-const MODES = ['autopilot', 'supervised'];
+// The link's execution modes as the platform's choice list holds them: the instance's own list decides, and this one is
+// what --help shows and what is used when that list cannot be read.
+export const MODES = ['copilot', 'autopilot'];
 async function linkOptions(sdk, { executionMode, maxAutoExecutions, displayOutput }) {
   return defined({ execution_mode: await oneOf(sdk, 'sn_aia_agent_tool_m2m', 'execution_mode', executionMode, MODES, '--execution-mode'),
     max_auto_executions: maxAutoExecutions === undefined ? undefined : String(maxAutoExecutions), display_output: flag(displayOutput) });
@@ -245,11 +257,12 @@ export async function createWorkflow(sdk, { name, description, instructionsFile,
   const mode = await oneOf(sdk, 'sn_aia_usecase', 'execution_mode', text(executionMode, '--execution-mode'), FLOW_MODES, '--execution-mode') ?? 'copilot';
   await freeName(sdk, 'sn_aia_usecase', flowName, 'agentic workflow');
   const members = await agentList(sdk, agents);
+  const own = await shape(sdk);
   const steps = [
-    { table: 'sn_aia_team', what: 'team', as: 'team', write: defined({ name: flowName, description: desc ?? '', active: 'true' }) },
-    { table: 'sn_aia_usecase', what: 'workflow', as: 'usecase', write: ids => defined({ name: flowName, internal_name: internalName(scope, flowName), description: desc, team: ids.team, base_plan: instructions, execution_mode: mode, strategy: WORKFLOW_STRATEGY, record_type: 'template', active: flag(active) }) },
+    { table: 'sn_aia_team', what: 'team', as: 'team', write: defined({ name: flowName, description: desc ?? '', active: own.team ? 'true' : undefined }) },
+    { table: 'sn_aia_usecase', what: 'workflow', as: 'usecase', write: ids => defined({ name: flowName, internal_name: internalName(scope, flowName), description: desc, team: ids.team, base_plan: instructions, execution_mode: mode, strategy: WORKFLOW_STRATEGY, record_type: 'template', active: own.workflow ? flag(active) : undefined }) },
     { table: 'sn_aia_usecase_config_override', what: 'workflow config', write: ids => ({ usecase_configuration: ids.usecase, active: flag(active) }) },
-    ...members.map(agent => ({ table: 'sn_aia_team_member', what: `member ${raw(agent.name)}`, write: ids => ({ agent: raw(agent.sys_id), usecase: ids.usecase, team: ids.team }) })),
+    ...members.map(agent => ({ table: 'sn_aia_team_member', what: `member ${raw(agent.name)}`, write: ids => defined({ agent: raw(agent.sys_id), usecase: own.memberUsecase ? ids.usecase : undefined, team: ids.team }) })),
     { table: 'sn_aia_version', what: 'version V1', write: ids => ({ target_table: 'sn_aia_usecase', target_id: ids.usecase, version_name: 'V1', version_number: '1', instructions: instructions ?? '', state: instructions ? 'published' : 'draft' }) },
   ];
   return plan(sdk, steps, yes, { name: flowName, agents: members.map(a => ({ sys_id: raw(a.sys_id), name: raw(a.name) })) });
@@ -257,11 +270,14 @@ export async function createWorkflow(sdk, { name, description, instructionsFile,
 
 export async function updateWorkflow(sdk, identifier, { name, description, instructionsFile, addAgents, executionMode, active, yes = false, readFile } = {}) {
   const instructions = fileText(instructionsFile, '--instructions-file', readFile);
-  const change = defined({ name: nameOf(name, '--name'), description: text(description, '--description'), base_plan: instructions, active: flag(active),
+  const change = defined({ name: nameOf(name, '--name'), description: text(description, '--description'), base_plan: instructions,
     execution_mode: await oneOf(sdk, 'sn_aia_usecase', 'execution_mode', text(executionMode, '--execution-mode'), FLOW_MODES, '--execution-mode') });
-  if (!Object.keys(change).length && addAgents === undefined) throw errUsage(`Give at least one of --name, --description, --instructions-file, --execution-mode, --active or --add-agents. ${NOTHING}`);
+  const on = flag(active);
+  if (!Object.keys(change).length && on === undefined && addAgents === undefined) throw errUsage(`Give at least one of --name, --description, --instructions-file, --execution-mode, --active or --add-agents. ${NOTHING}`);
   const row = await findWorkflow(sdk, identifier);
+  const own = await shape(sdk);
   const id = raw(row.sys_id), team = raw(row.team);
+  if (own.workflow && on !== undefined) change.active = on;
   // The plan is long, so only a change to it reads it.
   if (instructions !== undefined) {
     const [current] = await read(sdk, 'sn_aia_usecase', `sys_id=${id}`, 'sys_id,base_plan', 1);
@@ -271,11 +287,17 @@ export async function updateWorkflow(sdk, identifier, { name, description, instr
   const write = Object.fromEntries(Object.entries(change).filter(([key, value]) => raw(row[key]) !== value));
   if (write.name) await freeName(sdk, 'sn_aia_usecase', write.name, 'agentic workflow');
   const steps = Object.keys(write).length ? [{ table: 'sn_aia_usecase', what: 'workflow', id, write }] : [];
+  if (on !== undefined) steps.push(...await configSteps(sdk, 'sn_aia_usecase_config_override', 'usecase_configuration', id, on));
+  // A workflow's agents are its team's members.
   if (addAgents !== undefined) {
-    const current = new Set((await read(sdk, 'sn_aia_team_member', `usecase=${id}`, 'agent,usecase', 201)).map(m => raw(m.agent)));
+    if (!isSysId(team)) throw errUsage(`${raw(row.name)} has no team, so its members cannot be read or added. ${NOTHING}`);
+    const rows = await read(sdk, 'sn_aia_team_member', `team=${team}`, 'agent,team', 201);
+    if (rows.some(m => raw(m.team) !== team)) throw new AppError(CodeAPI, `sn_aia_team_member returned a member of another team. ${NOTHING}`);
+    if (rows.length > 200) throw new AppError(CodeAPI, `${raw(row.name)}'s team has more than 200 members, so a repeat cannot be ruled out. ${NOTHING}`);
+    const current = new Set(rows.map(m => raw(m.agent)));
     for (const agent of await agentList(sdk, addAgents)) {
       if (current.has(raw(agent.sys_id))) throw errUsage(`${raw(agent.name)} is already in ${raw(row.name)}. ${NOTHING}`);
-      steps.push({ table: 'sn_aia_team_member', what: `member ${raw(agent.name)}`, write: defined({ agent: raw(agent.sys_id), usecase: id, team: isSysId(team) ? team : undefined }) });
+      steps.push({ table: 'sn_aia_team_member', what: `member ${raw(agent.name)}`, write: defined({ agent: raw(agent.sys_id), team, usecase: own.memberUsecase ? id : undefined }) });
     }
   }
   if (write.base_plan !== undefined) steps.push(...await versionSteps(sdk, 'sn_aia_usecase', id, write.base_plan));
@@ -338,5 +360,6 @@ export function formatWrite(data) {
   }
   for (const step of data.steps) lines.push(`${step.mismatches ? '!' : 'Wrote'} ${step.what} ${step.table} ${step.sys_id}${step.mismatches ? `: ${step.mismatches.join(', ')} did not read back as sent` : ''}`);
   if (data.failed) lines.push(`Stopped: the ${data.failed.step} write on ${data.failed.table} failed: ${data.failed.error}. ${data.failed.note}`);
+  if (data.not_written) lines.push(`Stopped: ${data.not_written} later step(s) were not written. The records above were not undone.`);
   return lines.join('\n');
 }
