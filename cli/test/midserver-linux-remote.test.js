@@ -6,6 +6,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { prepareLinuxRemoteMidServer, installLinuxRemoteMidServer, inspectLinuxRemoteMidServer,
   startLinuxRemoteMidServer, stopLinuxRemoteMidServer, logsLinuxRemoteMidServer, removeLinuxRemoteMidServer } from '../src/midserver-linux-remote.js';
+import { buildMidZipUrl } from '../src/midserver-direct.js';
+import { buildMidRecipeUrl } from '../src/midserver-install.js';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-linux-remote-'));
@@ -29,7 +31,7 @@ function fake(t) {
   return { ...f, run, calls };
 }
 
-test('native Linux API reports privileges and sends credentials only through SSH stdin', { skip: process.platform === 'win32' }, t => {
+test('native Linux API reports privileges, asks for the published archive name and sends credentials only through SSH stdin', { skip: process.platform === 'win32' }, t => {
   const f = fake(t);
   const m = installLinuxRemoteMidServer({ directory: f.directory, releaseName: 'glide-australia-01-01-2026', username: 'private-user', password: 'secret-value', run: f.run });
   assert.equal(m.state, 'installed');
@@ -38,6 +40,13 @@ test('native Linux API reports privileges and sends credentials only through SSH
   const call = f.calls.at(-1);
   assert.equal(call.command, 'ssh');
   assert.ok(call.p.archiveURL.endsWith('.linux.x86-64.zip'));
+  // mid.version starts with glide-, the published file names do not.
+  const base = 'https://install.service-now.com/glide/distribution/builds/package/app-signed', build = 'brazil-08-25-2026__patch2-10-22-2026_11-03-2026_2245';
+  for (const version of [`glide-${build}`, build]) {
+    assert.equal(buildMidZipUrl(version, 'linux'), `${base}/mid/2026/11/03/mid.${build}.linux.x86-64.zip`);
+    assert.equal(buildMidZipUrl(version, 'win32'), `${base}/mid/2026/11/03/mid.${build}.windows.x86-64.zip`);
+    assert.equal(buildMidRecipeUrl(version), `${base}/mid-linux-container-recipe/2026/11/03/mid-linux-container-recipe.${build}.linux.x86-64.zip`);
+  }
   assert.ok(call.options.input.includes('secret-value'));
   assert.ok(!call.args.join(' ').includes('secret-value'));
   assert.ok(!fs.readFileSync(path.join(f.directory, '.jsn-mid-linux-remote.json'), 'utf8').includes('secret-value'));
