@@ -37,6 +37,11 @@ Paths below are relative to `cli/`.
 
 ## Documentation
 
+- Use plain, direct language in documentation, command help, and errors. Use
+  the same term for the same concept and preserve exact command, API, field,
+  and ServiceNow names. Explain actions and consequences without losing
+  technical accuracy or safety limits. Apply this to text you change; do not
+  rewrite unrelated wording or claim ASD-STE100 compliance.
 - Do not append per-command reference sections or feature write-ups to
   `cli/README.md` or `README.md`; both are concise landing pages (enforced by
   `.github/scripts/check-docs.mjs`).

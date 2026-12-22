@@ -28,7 +28,7 @@ jsn updatesets complete "My Feature" --notes "Adds the VPN request form"
 
 Before writing developer artifacts, `jsn` checks your active scope and update set so changes land in the intended set instead of `Default`.
 
-`current` reads the saved selection and the session pickers and changes neither. `writes_ready` says whether a customization write would pass the context check, and `problems` lists what it would refuse: a set that is not in progress or belongs to another application, a session that differs from the saved selection, Global + Default (which needs approval for each write), or a read-only profile. It names no `--expect-*` values: those still come from the task. With no update set selected it fails and names `jsn updatesets set`; an unreadable session picker exits 1.
+`current` reads the saved selection and the session pickers and changes neither. `writes_ready` says whether a customization write would pass the context check. `problems` lists what it would refuse: a set that is not in progress or belongs to another application, a session that differs from the saved selection, Global + Default (which needs approval for each write), or a read-only profile. It names no `--expect-*` values; those still come from the task. With no update set selected it fails and names `jsn updatesets set`. An unreadable session picker exits 1.
 
 ## Delete an update set
 
@@ -75,7 +75,7 @@ You can also retrieve from a configured remote update source (`jsn updatesets re
 
 ## Cross-instance update-set diff
 
-Compare the update sets one profile captured with what another profile has retrieved and committed. Contents are compared only for sets the target has committed:
+Compare the update sets one profile captured with what another profile has retrieved and committed. jsn compares contents only for sets the target has committed:
 
 ```bash
 jsn updatesets diff --source dev --target prod
