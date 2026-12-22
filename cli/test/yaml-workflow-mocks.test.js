@@ -2,13 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createYamlWorkflowMock, failure, json, IDS } from './helpers/yaml-workflow-mock.js';
 import { quoteShellArg } from '../src/helpers.js';
+import { isMutationCommand } from '../src/mutations.js';
 
 const yaml = createRequire(new URL('../package.json', import.meta.url))('js-yaml');
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
@@ -445,7 +447,13 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
     if (req.method === 'POST' && req.pathname === '/api/now/identifyreconcile') return failure(500, 'write endpoint must not be called');
     return undefined;
   };
-  mock = await createYamlWorkflowMock(t, { route });
+  // A refusal ends the process, so refused runs go to a child whose read-only profile points at a server that counts what arrives.
+  let arrived = 0;
+  const server = http.createServer((request, response) => { arrived++; response.writeHead(500).end(); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const profile = { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', skip_confirmations: true, read_only: false };
+  mock = await createYamlWorkflowMock(t, { route, profiles: { fixture: profile, locked: { ...profile, instance_url: `http://127.0.0.1:${server.address().port}`, read_only: true } } });
   // YAML: .github/scripts/acceptance/yaml-demo/10-mid-ecc-discovery-ire/scenario.yaml
   const context = await mock.run(['scopes', 'current']);
   assert.equal(context.exit, 0, context.stderr);
@@ -467,6 +475,18 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   assert.equal(query.length, 1);
   assert.deepEqual(query[0].json(), payload);
   assert.equal(mock.writes().filter(req => req.pathname !== '/api/now/identifyreconcile/query').length, 0, 'IRE preview writes no records');
+  // The preview is a read, so a read-only profile runs it; either flag that would write is refused before any request.
+  const posted = mock.writes().length;
+  const lockedPreview = await mock.run(['cmdb', 'reconcile', payloadPath], { profile: 'locked' });
+  assert.equal(lockedPreview.exit, 0, lockedPreview.stdout + lockedPreview.stderr);
+  assert.deepEqual([lockedPreview.envelope.data.dry_run, lockedPreview.envelope.data.written], [true, false]);
+  assert.deepEqual(mock.writes().slice(posted).map(req => req.pathname), ['/api/now/identifyreconcile/query']);
+  assert.deepEqual([{}, { yes: false }, { source: 'ServiceNow' }, { yes: true }, { force: true }, { yes: false, force: true }].map(flags => isMutationCommand({ _: ['cmdb', 'reconcile'], ...flags })), [false, false, false, true, true, true]);
+  for (const flags of [['--yes'], ['--no-yes', '--force']]) {
+    const refused = await new Promise(resolve => execFile(process.execPath, [path.join(REPO, 'cli/bin/jsn.js'), '--profile', 'locked', 'cmdb', 'reconcile', payloadPath, ...flags, '--json'], { timeout: 20000 }, (error, stdout) => resolve({ exit: error?.code, stdout })));
+    assert.deepEqual([refused.exit, JSON.parse(refused.stdout).code], [1, 'read_only'], flags.join(' '));
+  }
+  assert.equal(arrived, 0, 'a refused reconcile sends nothing');
 
   // Field preview: one server whose rules, recorded sources and held back fields differ per field, beside a record the reply says nothing more about.
   const WEB = '1'.repeat(32), DB = '2'.repeat(32), OLD_OWNER = '3'.repeat(32), NEW_OWNER = '4'.repeat(32);

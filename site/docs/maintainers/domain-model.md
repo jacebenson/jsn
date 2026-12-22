@@ -368,7 +368,8 @@ claiming an unreadable count is zero. Failed strict reads remain errors.
 
 ## CI reconciliation preview
 
-`cmdb reconcile` without `--yes` posts to the engine's query endpoint, then compares
+`cmdb reconcile` declares `mutationWriteFlags`, so without `--yes` or `--force` it is a read
+to every guard and runs on a read-only profile. It posts to the engine's query endpoint, then compares
 the first 50 matched records field by field with bounded reads. A failed read is
 reported as unknown, never as "no rule" or "no recorded source", and does not fail
 the preview. A column ServiceNow omits because the user cannot read it is treated as
