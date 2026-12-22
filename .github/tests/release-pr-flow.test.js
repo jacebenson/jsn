@@ -276,10 +276,15 @@ test('release finalizer tags only merged version bumps and dispatches existing p
   assert.match(run, /gh release create/);
   assert.match(run, /gh workflow run publish-prod\.yml --ref main -f tag="\$TAG"/);
   assert.match(run, /gh workflow run promote-main-to-dev\.yml --ref main/);
-  assert.match(run, /gh workflow run acceptance\.yml --ref "\$TAG"/);
+  assert.doesNotMatch(run, /gh workflow run acceptance\.yml/);
   assert.doesNotMatch(run, /HEAD:main|push origin main|npm publish/);
-  const acceptance = job.steps.find(step => /gh workflow run acceptance\.yml/.test(String(step.run || '')));
-  assert.equal(acceptance['continue-on-error'], true);
+
+  const publish = workflow('publish-prod.yml');
+  assert.deepEqual(publish.jobs.notify.needs, ['verify', 'publish']);
+  assert.equal(publish.jobs.notify.permissions['pull-requests'], 'write');
+  const notifyRun = publish.jobs.notify.steps.map(step => String(step.run || '')).join('\n');
+  assert.match(notifyRun, /gh pr comment/);
+  assert.match(notifyRun, /npmjs\.com\/package\/@jacebenson\/jsn\/v\//);
 });
 
 test('finalize ensures one immutable production tag and reuses it for the same commit', async (t) => {

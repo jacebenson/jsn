@@ -422,5 +422,5 @@ test('trusted workflow rejects unsafe trigger/regression and restores pass', () 
   }
   const release = load(fs.readFileSync(path.join(root, '.github/workflows/release-finalize.yml'), 'utf8'));
   const dispatch = release.jobs.release.steps.find(s => s.run?.includes('gh workflow run acceptance.yml'));
-  assert.match(dispatch.run, /--ref "\$TAG"/); assert.equal(dispatch['continue-on-error'], true);
+  assert.equal(dispatch, undefined);
 });
