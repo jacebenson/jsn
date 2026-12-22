@@ -43,7 +43,7 @@ export async function identifiersFile(t) {
       for (const row of mock.table('cmdb_identifier')) row.sys_scope ||= 'global';
       for (const row of [...mock.table('cmdb_identifier_entry'), ...mock.table('cmdb_related_entry')]) {
         const owner = mock.table('cmdb_identifier').find(item => item.sys_id === row.identifier);
-        Object.assign(row, { 'identifier.applies_to': owner?.applies_to, 'identifier.active': owner?.active, sys_scope: row.sys_scope || 'global', condition: row.condition && !row.condition.endsWith('^EQ') ? `${row.condition}^EQ` : row.condition });
+        Object.assign(row, { 'identifier.applies_to': owner?.applies_to, 'identifier.active': owner?.active, 'identifier.independent': owner?.independent, sys_scope: row.sys_scope || 'global', condition: row.condition && !row.condition.endsWith('^EQ') ? `${row.condition}^EQ` : row.condition });
       }
       return undefined;
     }

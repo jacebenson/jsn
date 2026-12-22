@@ -95,6 +95,8 @@ export function compareRows(spec, stored, wanted, { deleteMissing = false, probl
     if (row.sys_id && used.has(row.sys_id)) { problems.push(`${row.where}: sys_id ${row.sys_id} is in the file twice.`); continue; }
     used.add(row.sys_id);
     const values = { ...(before ? before.values : spec.defaults), ...row.values };
+    const twin = !before && !row.invalid.length && stored.find(item => Object.keys(spec.fields).every(key => values[key] !== undefined && same(spec.fields[key], item.values[key], values[key])));
+    if (twin) { problems.push(`${row.where}: this ${spec.kind} is stored already. Give it "sys_id": "${twin.sys_id}", or leave it out.`); continue; }
     const fields = Object.fromEntries(Object.keys(spec.fields).filter(key => (before ? !same(spec.fields[key], before.values[key], values[key]) : values[key] !== undefined)).map(key => [key, values[key]]));
     const changed = !before || Object.keys(fields).length > 0;
     if (changed) for (const key of spec.required) if (!values[key] && (!before || Object.hasOwn(fields, key)) && !row.invalid.includes(key)) problems.push(`${row.where} needs ${key}.`);
@@ -171,5 +173,7 @@ export function formatPlan(data, formatView) {
   if (data.warnings?.length) lines.push('', ...data.warnings.map(text => `Warning: ${text}`));
   if (data.target) lines.push('', `Scope ${data.target.scope}; update set ${data.target.update_set}`);
   if (data.after) lines.push('', data.action === 'none' ? 'The class uses' : 'Afterwards', formatView(data.after));
+  // After the delete this is the only copy, and the styled view would not show it otherwise.
+  if (data.removed && 'verified' in data) lines.push('', 'What was deleted, as a file that apply takes:', JSON.stringify(data.removed, null, 2));
   return lines.join('\n').replace(/^\n+/, '');
 }

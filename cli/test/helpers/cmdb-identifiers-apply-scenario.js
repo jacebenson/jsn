@@ -1,5 +1,7 @@
 // Write an identification rule from a file, and remove one, on the instance that the file scenario set up.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { operationOf } from '../../src/capabilities.js';
 import { needsMutationContext } from '../../src/mutation-context.js';
 import { isMutationCommand } from '../../src/mutations.js';
@@ -23,9 +25,20 @@ export async function identifiersApply({ mock, site, reset, viewer, file, save, 
   assert.equal((await verb('remove', 'cmdb_ci_laptop', ...TARGET)).envelope.code, 'confirmation_required');
   const inherits = (await verb('remove', 'cmdb_ci_tablet', ...APPROVED)).envelope;
   assert.deepEqual([inherits.error, /inherits its rule from cmdb_ci_laptop/.test(inherits.hint)], ['Own identification rule not found: cmdb_ci_tablet', true]);
-  mock.tables.get('cmdb_identifier')[1].sys_scope = hex(77);
+  mock.tables.get('cmdb_identifier_entry')[3].sys_scope = hex(77);
   assert.match((await verb('apply', file, ...APPROVED)).envelope.error, /scope is unknown or differs/);
   assert.match((await verb('remove', 'cmdb_ci_laptop', ...APPROVED)).envelope.error, /scope is unknown or differs/);
+  assert.deepEqual(writes(), []);
+
+  // A profile that turned an operation off gets none of the rows, whichever kind the command counts as.
+  reset();
+  const config = path.join(mock.configDir, 'servicenow', 'config.json'), stored = fs.readFileSync(config, 'utf8');
+  for (const [operation, flags] of [['create', []], ['update', ['--delete-missing']]]) {
+    fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(stored), preferences: { operations: { [operation]: false } } }));
+    const denied = await verb('apply', file, ...flags, ...APPROVED);
+    assert.deepEqual([denied.exit, denied.envelope.code, denied.envelope.error], [1, 'operation_denied', `${operation} operations are disabled by JSN preferences for profile "fixture".`], denied.stdout);
+  }
+  fs.writeFileSync(config, stored);
   assert.deepEqual(writes(), []);
 
   // Applied, read back, and then the same file has nothing left to change, whatever the platform appended to the condition.
@@ -39,6 +52,13 @@ export async function identifiersApply({ mock, site, reset, viewer, file, save, 
   const settled = await verb('apply', save(again), ...APPROVED), trimmed = await verb('apply', file, '--delete-missing', ...APPROVED);
   assert.deepEqual([settled.data?.action, trimmed.data?.verified], ['none', true], settled.stdout + trimmed.stdout);
   assert.deepEqual([writes().slice(2).map(([method, table]) => [method, table]), mock.table('cmdb_identifier_entry').some(item => item.sys_id === old.sys_id)], [[['DELETE', 'cmdb_identifier_entry']], false]);
+
+  // A row added without a sys_id is refused once it is stored, so the same file applied twice does not add it twice.
+  reset();
+  const extra = { ...laptop, related_entries: [...laptop.related_entries, { order: 200, table: 'cmdb_key_value', referenced_field: 'configuration_item', attributes: ['key'], condition: 'value!=x' }] };
+  const added = await verb('apply', save(extra), ...APPROVED), twice = await verb('apply', file, ...APPROVED);
+  assert.deepEqual([added.data?.verified, twice.exit, twice.envelope.code, writes().length], [true, 2, 'usage_error', 1], added.stdout + twice.stdout);
+  assert.match(twice.envelope.error, new RegExp(`^1 problem.*\\n- related_entries\\[1\\] \\(order 200\\): this related entry is stored already\\. Give it "sys_id": "${added.data.changes[0].sys_id}", or leave it out\\.$`));
 
   // A row stored differently, or a write that fails, stops the rest: what was written, what was not, and how to put it back.
   reset(); site.blank = 'attributes';
@@ -65,7 +85,12 @@ export async function identifiersApply({ mock, site, reset, viewer, file, save, 
   reset(); site.stuck = old.sys_id;
   const stuck = await verb('apply', file, '--delete-missing', ...APPROVED);
   assert.deepEqual([stuck.exit, stuck.data.changes.at(-1).status, stuck.data.restore.length], [1, 'unconfirmed', 2]);
-  assert.match(stuck.data.error, /the row is still there/);
+  assert.match(stuck.data.error, /the row is still there$/);
+  // A delete that got no clear answer may have been made, so its error says how to put the row back.
+  reset(); site.silent = 3;
+  const lost = await verb('apply', file, '--delete-missing', ...APPROVED);
+  assert.deepEqual([lost.exit, lost.data.changes.at(-1).status, lost.data.restore.length], [1, 'unconfirmed', 2]);
+  assert.match(lost.data.error, new RegExp(`may have been written: fetch failed\\. If the row is gone, put it back with: jsn records create --table cmdb_identifier_entry --field identifier=${LAPTOP} --field order=900 .*--expect-scope global --expect-update-set 'Fixture Set'$`));
   reset(); site.fail = 3;
   const partial = await verb('apply', file, '--delete-missing', ...APPROVED);
   assert.deepEqual([partial.exit, partial.data.changes.map(change => change.status), partial.data.not_tried, writes().length], [1, ['done', 'done', 'failed'], [], 3]);
@@ -102,17 +127,42 @@ export async function identifiersApply({ mock, site, reset, viewer, file, save, 
   // Removing a rule: what the class falls back to and who else uses it, then one delete, confirmed, that the saved answer can undo.
   reset();
   const preview = await viewer('remove', 'cmdb_ci_laptop', '--dry-run');
-  assert.deepEqual([preview.exit, preview.data.falls_back_to, preview.data.used_by, preview.data.after.rule.class, writes()], [0, 'cmdb_ci_hardware', { inherited_by: ['cmdb_ci_tablet'], dependent_classes: ['cmdb_ci_appl'] }, 'cmdb_ci_hardware', []]);
+  assert.deepEqual([preview.exit, preview.data.falls_back_to, preview.data.used_by, preview.data.after.rule.class, writes()], [0, 'cmdb_ci_hardware', { inherited_by: ['cmdb_ci_tablet'], fallback_from: [], dependent_classes: ['cmdb_ci_appl'] }, 'cmdb_ci_hardware', []]);
   assert.match(preview.data.warnings.join('\n'), /1 class\(es\) inherit this rule[\s\S]*1 dependent class\(es\) name cmdb_ci_laptop as a parent/);
   const refused = await verb('remove', 'cmdb_ci_laptop', ...TARGET);
   assert.match(refused.envelope.error, /would use the cmdb_ci_hardware rule instead, and so would 1 class that inherit/);
   const removed = await verb('remove', 'cmdb_ci_laptop', ...APPROVED);
   assert.deepEqual([removed.exit, removed.data.verified, writes().map(([method, table]) => [method, table]), mock.table('cmdb_identifier_entry').filter(item => item.identifier === LAPTOP)], [0, true, [['DELETE', 'cmdb_identifier']], []]);
+  // In a terminal the deleted rule is printed as the file that makes it again.
+  assert.doesNotMatch((await viewer('remove', 'cmdb_ci_hardware', '--dry-run', '--styled')).stdout, /"class"/);
+  const shown = (await verb('remove', 'cmdb_ci_hardware', '--styled', ...APPROVED)).stdout, printed = JSON.parse(shown.slice(shown.indexOf('\n{'), shown.indexOf('\n}') + 2));
+  assert.match(shown, /^Deleted the cmdb_ci_hardware identification rule[\s\S]*What was deleted, as a file that apply takes:\n\{/);
+  assert.deepEqual([printed.class, printed.entries.length], ['cmdb_ci_hardware', 2]);
+  assert.equal((await verb('apply', save(printed), ...APPROVED)).data.verified, true);
   const back = await verb('apply', save(removed.envelope), ...APPROVED);
   assert.deepEqual([back.data.action, back.data.verified, back.data.after.rule.entries.length], ['create', true, 2], back.stdout);
   const last = await viewer('remove', 'cmdb_ci_hardware', '--dry-run');
   assert.deepEqual([last.data.falls_back_to, last.data.used_by.inherited_by], [null, []]);
   assert.match(last.data.warnings.join('\n'), /would have no identification rule at all/);
+  // A class with its own dependent rule may fall back to this one, and loses that.
+  reset();
+  mock.tables.get('cmdb_identifier').push({ ...mock.table('cmdb_identifier')[2], sys_id: hex(60), applies_to: 'cmdb_ci_tablet' });
+  mock.tables.get('cmdb_identifier_entry').push({ ...mock.table('cmdb_identifier_entry')[5], sys_id: hex(61), identifier: hex(60), table: 'cmdb_ci_tablet', allow_fallback: 'true' });
+  const fallback = await viewer('remove', 'cmdb_ci_laptop', '--dry-run');
+  assert.deepEqual([fallback.data.used_by.inherited_by, fallback.data.used_by.fallback_from], [[], ['cmdb_ci_tablet']], fallback.stdout);
+  assert.match(fallback.data.warnings.join('\n'), /1 class\(es\) may fall back to this rule and no longer could: cmdb_ci_tablet\./);
+  assert.match((await verb('remove', 'cmdb_ci_laptop', ...TARGET)).envelope.error, /and 1 class could no longer fall back to it/);
+  for (const [table, column, value] of [['cmdb_identifier', 'independent', 'true'], ['cmdb_identifier_entry', 'allow_fallback', 'false']]) {
+    const row = mock.tables.get(table).at(-1), before = row[column];
+    row[column] = value;
+    assert.deepEqual((await viewer('remove', 'cmdb_ci_laptop', '--dry-run')).data.used_by.fallback_from, [], column);
+    row[column] = before;
+  }
+  // Removing a rule that IRE passes over changes nothing for any class, and says so.
+  reset(); mock.tables.get('cmdb_identifier')[1].active = 'false';
+  const idle = await viewer('remove', 'cmdb_ci_laptop', '--dry-run');
+  assert.deepEqual([idle.data.in_force, idle.data.falls_back_to, idle.data.used_by, idle.data.warnings], [false, 'cmdb_ci_hardware', { inherited_by: [], fallback_from: [], dependent_classes: [] }, ['This rule is inactive, so it is not in force and removing it changes no class.']]);
+  assert.match((await verb('remove', 'cmdb_ci_laptop', '--styled', ...APPROVED)).stdout, /^Deleted .*; it was not in force, and cmdb_ci_laptop still uses the cmdb_ci_hardware rule\n/);
   // A tie that is stored would be refused in a new rule, so the preview says the saved answer needs a fix first.
   reset(); mock.tables.get('cmdb_identifier_entry')[3].order = '100';
   assert.match((await viewer('remove', 'cmdb_ci_laptop', '--dry-run')).data.warnings.join('\n'), /apply would refuse the saved answer until this is fixed in it: .* have the same priority 100/);

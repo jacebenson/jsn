@@ -4,7 +4,7 @@ import { raw, read, readChains, requireFields, unique } from './cmdb-reconcile-p
 import { same, say } from './cmdb-rule-plan.js';
 import { quoteShellArg } from './helpers.js';
 
-const MAX_DESCENDANTS = 1000;
+const MAX_DESCENDANTS = 5000;
 
 /** The names of the classes that extend this one. */
 export async function readSubclasses(sdk, name) {
@@ -20,6 +20,7 @@ export async function readDescendants(sdk, name) {
   return { chains, unread: found.length - chains.size };
 }
 
+const STILL_THERE = 'the row is still there';
 const setFields = fields => Object.entries(fields).map(([key, value]) => ` --field ${quoteShellArg(`${key}=${value}`)}`).join('');
 const undoOf = (change, suffix) => {
   if (change.op === 'insert') return `jsn records delete ${change.sys_id} --table ${change.table}${suffix}`;
@@ -56,7 +57,7 @@ export async function writeChanges(sdk, specs, changes, { parent = null, suffix 
     parent ||= change.sys_id;
     try {
       const fields = ['sys_id', ...Object.keys(change.fields || {})], [row] = requireFields(change.table, await read(sdk, change.table, `sys_id=${change.sys_id}`, fields, 1), fields);
-      if (change.op === 'delete') { if (row) change.error = 'the row is still there'; }
+      if (change.op === 'delete') { if (row) change.error = STILL_THERE; }
       else if (!row) change.error = 'the row was not found when read back';
       else {
         const different = Object.entries(change.fields).filter(([key, value]) => !same(spec.fields[key] || 'text', raw(row[key]), String(value)));
@@ -66,6 +67,9 @@ export async function writeChanges(sdk, specs, changes, { parent = null, suffix 
     if (change.error) break;
     change.status = 'done';
   }
+  // A delete that got no clear answer may have been made. Its row cannot be put back while it may still be there.
+  const lost = results.at(-1);
+  if (lost?.op === 'delete' && lost.status === 'unconfirmed' && lost.error !== STILL_THERE) lost.error += `. If the row is gone, put it back with: ${undoOf(lost, suffix)}`;
   const verified = results.length === changes.length && results.every(change => change.status === 'done');
   // Last written first. A rule made here takes its rows with it, and a delete that is not confirmed has nothing to put back yet.
   const written = results.filter(change => change.status === 'done' || (change.status === 'unconfirmed' && change.op !== 'delete' && change.sys_id));

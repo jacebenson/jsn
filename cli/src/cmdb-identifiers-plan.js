@@ -46,7 +46,7 @@ export function className(name) {
 }
 
 // Why IRE would pass over a rule that is stored: it takes the nearest active rule with an active entry.
-const unusedReason = ({ values, entries }) => (values.active !== 'true' ? 'is inactive' : entries.some(row => row.values.active === 'true') ? null : 'has no active entry that you can read');
+export const unusedReason = ({ values, entries }) => (values.active !== 'true' ? 'is inactive' : entries.some(row => row.values.active === 'true') ? null : 'has no active entry that you can read');
 
 /** The class's own rule as a file. A class that inherits gets the inherited rule written as a new one of its own, with no sys_ids. */
 export function exportIdentifiers(sdk, given) {
