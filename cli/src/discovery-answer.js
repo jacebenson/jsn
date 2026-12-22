@@ -14,7 +14,7 @@ const QUEUE_FIELDS = 'sys_id,queue,topic,name,source,agent,state,error_string,pa
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const clip = text => text.length > TEXT ? `${text.slice(0, TEXT)}…` : text;
-const succeeded = status => /^success$/i.test(status);
+export const succeeded = status => /^success$/i.test(status);
 const count = names => Object.fromEntries(Object.entries(names.reduce((sum, name) => ({ ...sum, [name]: (sum[name] || 0) + 1 }), {})).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])));
 
 /** The text of the first <name> element, its CDATA sections as they are and its entities decoded; null when it is absent or cut off. */

@@ -105,9 +105,8 @@ test('a denied census or stop, a process still running, an unknown path or a mis
     assert.equal(contents(m), before, kind);
     assert.equal(fs.existsSync(path.join(m.installDir, 'keep')), true, kind);
   }
-});
 
-test('a process that exits before identity recheck needs no kill; respawn during stop preserves files', t => {
+  // A process that exits before the identity recheck needs no kill; one that comes back during the stop keeps its files.
   const m = installation(t), p = owned(m);
   let calls = 0;
   const transport = { list: () => ++calls === 1 ? [p] : [], get: () => null, terminate: () => assert.fail('already exited') };

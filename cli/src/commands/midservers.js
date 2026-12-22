@@ -85,23 +85,27 @@ function probeOutcome(response) {
   return { failure, unread, processing };
 }
 
-// A MID stores a large answer as an attachment on the input row and leaves <see_attachment/> as the payload.
-async function readAttachedAnswer(sdk, inputSysId, hint, skipSensor) {
-  const params = new URLSearchParams({ sysparm_query: `table_name=${QUEUE_TABLE}^table_sys_id=${inputSysId}^file_nameIN${ATTACHED_ANSWER}`, sysparm_limit: '1' });
+// A payload too large for its row is stored as an attachment on it, with <see_attachment/> left in its place.
+async function readQueueAttachment(sdk, rowSysId, hint, { what = "The MID Server's answer", row = 'ECC input', gone } = {}) {
+  const params = new URLSearchParams({ sysparm_query: `table_name=${QUEUE_TABLE}^table_sys_id=${rowSysId}^file_nameIN${ATTACHED_ANSWER}`, sysparm_limit: '1' });
   const reply = await sdk.request(`${sdk.baseURL}/api/now/attachment?${params}`, { method: 'GET' });
-  if (!Array.isArray(reply?.result)) throw new AppError('malformed_response', `ServiceNow returned no attachment list for ECC input ${inputSysId}`, hint);
+  if (!Array.isArray(reply?.result)) throw new AppError('malformed_response', `ServiceNow returned no attachment list for ${row} ${rowSysId}`, hint);
   const [attachment] = reply.result;
-  // Discovery sensors delete an input's attachments once they have processed it.
-  if (!attachment) throw new AppError('midserver_result_unread', `The MID Server's answer is in an attachment, but ECC input ${inputSysId} has no ${ATTACHED_ANSWER.join(' or ')} attachment this user can read`, [hint, !skipSensor && 'Sensors may have processed the answer and deleted its attachment. A run with --skip-sensor keeps the next answer, and queues the probe again.'].filter(Boolean).join('\n'));
+  if (!attachment) throw new AppError('midserver_result_unread', `${what} is in an attachment, but ${row} ${rowSysId} has no ${ATTACHED_ANSWER.join(' or ')} attachment this user can read`, [hint, gone].filter(Boolean).join('\n'));
   const id = getStringField(attachment, 'sys_id'), name = getStringField(attachment, 'file_name');
-  if (!/^[0-9a-f]{32}$/.test(id) || getStringField(attachment, 'table_sys_id') !== inputSysId || !ATTACHED_ANSWER.includes(name)) {
-    throw new AppError('malformed_response', `ServiceNow returned another record's attachment for ECC input ${inputSysId}`, hint);
+  if (!/^[0-9a-f]{32}$/.test(id) || getStringField(attachment, 'table_sys_id') !== rowSysId || !ATTACHED_ANSWER.includes(name)) {
+    throw new AppError('malformed_response', `ServiceNow returned another record's attachment for ${row} ${rowSysId}`, hint);
   }
-  const tooLarge = () => new AppError('midserver_result_too_large', `The MID Server's answer is a ${name} attachment over the ${MAX_ATTACHED_ANSWER_BYTES}-byte limit`, `Save it with: jsn attachments download ${id} --out ${name}`);
+  const tooLarge = () => new AppError('midserver_result_too_large', `${what} is a ${name} attachment over the ${MAX_ATTACHED_ANSWER_BYTES}-byte limit`, `Save it with: jsn attachments download ${id} --out ${name}`);
   if (Number(getStringField(attachment, 'size_bytes')) > MAX_ATTACHED_ANSWER_BYTES) throw tooLarge();
   const bytes = await sdk.getAttachment(id, { maxBytes: MAX_ATTACHED_ANSWER_BYTES });
   if (bytes.length > MAX_ATTACHED_ANSWER_BYTES) throw tooLarge();
-  const text = bytes.toString('utf8');
+  return { name, text: bytes.toString('utf8') };
+}
+
+async function readAttachedAnswer(sdk, inputSysId, hint, skipSensor) {
+  // Discovery sensors delete an input's attachments once they have processed it.
+  const { name, text } = await readQueueAttachment(sdk, inputSysId, hint, { gone: !skipSensor && 'Sensors may have processed the answer and deleted its attachment. A run with --skip-sensor keeps the next answer, and queues the probe again.' });
   // A cut-off file would otherwise parse as an empty answer.
   if (!/<result\b[^>]*>[\s\S]*?<\/result>|<results?\b[^>]*\serror="/i.test(text)) throw new AppError('malformed_response', `The ${name} attachment on ECC input ${inputSysId} holds no complete <result> element`, hint);
   return text;
@@ -1195,4 +1199,4 @@ export function midserversCmd(wrap) {
   };
 }
 
-export { ATTACHMENT_MARKER, decodeXml, probeOutcome, readAttachedAnswer, waitForCommandResult };
+export { ATTACHMENT_MARKER, decodeXml, probeOutcome, readAttachedAnswer, readQueueAttachment, resolveMidServer, waitForCommandResult };
