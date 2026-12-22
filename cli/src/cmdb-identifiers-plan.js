@@ -64,11 +64,16 @@ export function exportIdentifiers(sdk, given) {
 }
 
 function checkRule({ name, origin, rule, entries, related, touched, chain, problems, warnings }, sdk) {
-  const active = entries.filter(row => row.values.active === 'true'), ranked = active.filter(row => !row.invalid.includes('order'));
+  const active = entries.filter(row => row.values.active === 'true');
   const independent = rule.values.independent === 'true';
-  for (const order of unique(ranked.map(row => Number(row.values.order)))) {
-    const tied = ranked.filter(row => Number(row.values.order) === order);
-    if (tied.length > 1 && tied.some(row => row.edited.includes('order') || row.edited.includes('active'))) problems.push(`${tied.map(row => row.where).join(' and ')} have the same priority ${order}; ServiceNow tries tied entries in random order.`);
+  // Entries are ranked across the rule, related entries only against others of the same table.
+  const groups = [[active, ['order', 'active']], ...unique(related.map(row => row.values.table)).map(table => [related.filter(row => row.values.active === 'true' && row.values.table === table), ['order', 'active', 'table']])];
+  for (const [rows, keys] of groups) {
+    const ranked = rows.filter(row => !row.invalid.includes('order'));
+    for (const order of unique(ranked.map(row => Number(row.values.order)))) {
+      const tied = ranked.filter(row => Number(row.values.order) === order);
+      if (tied.length > 1 && tied.some(row => keys.some(key => row.edited.includes(key)))) problems.push(`${tied.map(row => row.where).join(' and ')} have the same priority ${order}; ServiceNow tries tied entries in random order.`);
+    }
   }
   for (const row of entries) if (independent && row.values.allow_fallback === 'true' && (row.changed || rule.changed)) problems.push(`${row.where}: allow_fallback needs a dependent rule, and this one is independent, so ServiceNow refuses to save it. Set allow_fallback to false.`);
   if (touched && rule.values.active === 'true' && !active.length) problems.push('An active rule needs at least one active entry.');
@@ -138,10 +143,12 @@ export async function planIdentifiers(sdk, file, { deleteMissing = false } = {})
     refuseProblems(problems);
 
     const rows = [...entries.changes, ...related.changes].sort((x, y) => ['insert', 'update', 'delete'].indexOf(x.op) - ['insert', 'update', 'delete'].indexOf(y.op));
-    let changes;
-    if (!stored) {
+    if (after.values.active === 'true' && stored?.values.active !== 'true') {
       const inherited = (await showIdentifiers(sdk, name)).rule;
       if (inherited) warnings.push(`${name} inherits the ${inherited.class} rule now. A rule of its own replaces it whole: none of those entries would apply.`);
+    }
+    let changes;
+    if (!stored) {
       // Made inactive and switched on last, so a failure part way leaves the class on the rule it has now.
       const [create] = compared.changes, on = create.fields.active === 'true';
       changes = [{ ...create, fields: { applies_to: name, ...create.fields, active: 'false' } }, ...rows,

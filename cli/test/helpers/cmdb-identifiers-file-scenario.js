@@ -36,6 +36,7 @@ export async function identifiersFile(t) {
     const [, table] = req.pathname.match(/^\/api\/now\/table\/([^/]+)/) || [];
     if (!table) return undefined;
     if (req.method === 'GET') {
+      if (site.columns && table === 'sys_dictionary') return failure(site.columns, 'Read failed');
       if (site.lost && table === 'sys_user_preference') return failure(500, 'Read failed');
       if (table === 'sys_db_object' && /^name=/.test(req.query) && !NAMES.includes(req.query.slice(5).split('^')[0])) return json({ result: [] }, { headers: { 'X-Total-Count': '0' } });
       for (const row of [...mock.table('cmdb_identifier_entry'), ...mock.table('cmdb_related_entry')]) {
@@ -84,6 +85,19 @@ export async function identifiersFile(t) {
   const unused = await viewer('plan', save(parts('tablet', 'widget')));
   assert.deepEqual([unused.exit, unused.data?.counts.added, unused.data?.warnings], [0, 2, ['related_entries[1] (order 201): cmdb_key_value.widget points at cmdb_ci_widget, which no cmdb_ci_laptop CI is, so IRE would never use this entry for the class.']], unused.stdout);
 
+  // Related entries are ranked within their own table, so only two of one table can tie.
+  const related = table => ({ ...laptop, related_entries: [...laptop.related_entries, { order: 100, table, referenced_field: table === 'cmdb_serial_number' ? 'cmdb_ci' : 'configuration_item', attributes: table === 'cmdb_serial_number' ? 'serial_number' : 'key' }] });
+  assert.match((await viewer('plan', save(related('cmdb_key_value')))).envelope.error, /^1 problem.*\n- related_entries\[0\] \(order 100\) and related_entries\[1\] \(order 100\) have the same priority 100;/);
+  assert.equal((await viewer('plan', save(related('cmdb_serial_number')))).data?.counts.added, 1);
+  // A column read that fails is a failed read, not a mistake in the file.
+  for (const status of [403, 500]) {
+    site.columns = status;
+    const unread = await viewer('plan', save(edited));
+    assert.deepEqual([unread.exit, unread.envelope.code], [1, 'api_error'], unread.stdout);
+    assert.match(unread.envelope.error, /^The columns of table cmdb_ci_laptop could not be read, so the file cannot be checked/);
+  }
+  delete site.columns;
+
   // Every CI class has duplicate_of, a reference to a CI, which does not make another class a lookup table.
   assert.match((await viewer('plan', save({ ...laptop, entries: [{ ...serial, table: 'cmdb_ci_widget', condition: '' }] }))).envelope.error, /^1 problem.*\n- entries\[0\] \(order 100\): cmdb_ci_widget has no reference column to cmdb_ci_laptop/);
 
@@ -122,6 +136,7 @@ export async function identifiersFile(t) {
   assert.equal((await viewer('plan', save({ ...blank, entries: blank.entries.map(item => ({ ...item, condition: item.condition.replace(/\^EQ$/, '') })) }))).data?.action, 'none');
   assert.equal((await viewer('plan', save({ ...blank, entries: blank.entries.map(item => (item.order === null ? { ...item, attributes: ['name'] } : item)) }))).data?.counts.changed, 1);
   assert.match((await viewer('plan', save(add([{ order: null, table: 'cmdb_ci_laptop', attributes: ['name'] }])))).envelope.error, /^1 problem.*\n- entries\[3\] \(order null\) needs order\.$/);
+  assert.deepEqual(mock.writes(), []);
   reset();
   // A tie that is already stored does not block another edit. A class with two rules is not guessed at.
   mock.tables.get('cmdb_identifier_entry')[3].order = '100';
@@ -143,6 +158,7 @@ export async function identifiersFile(t) {
   assert.deepEqual((await viewer('plan', save({ ...appl, entries: [{ ...appl.entries[0], allow_fallback: false }] }))).data?.changes.map(change => [change.kind, change.fields]), [['rule', { independent: 'false' }], ['entry', { active: 'true', allow_fallback: 'false' }]]);
   mock.tables.get('cmdb_identifier').push(rule(hex(9), 'cmdb_ci_laptop', 'true'));
   assert.equal((await viewer('export', 'cmdb_ci_laptop')).envelope.code, 'ambiguous');
+  assert.deepEqual(mock.writes(), []);
   reset();
 
   // Neither verb is a write for the guards. A rule in another application is a warning, because the write would be refused.
@@ -151,6 +167,7 @@ export async function identifiersFile(t) {
   assert.deepEqual((await viewer('plan', save(edited))).data.warnings, []);
   assert.match((await viewer('plan', save({ ...edited, rule: { ...laptop.rule, description: 'Serial first' } }))).data.warnings.join('\n'), /belong to more than one application/);
   assert.match((await viewer('plan', save({ class: 'cmdb_ci_laptop', rule: { ...laptop.rule, description: 'Serial first' } }))).data.warnings.join('\n'), /belongs to another application/);
+  assert.deepEqual(mock.writes(), []);
   reset();
 
   // A class that inherits: the export is the inherited rule as a new one of its own, and the plan says what that overrides.
@@ -160,6 +177,18 @@ export async function identifiersFile(t) {
   const fresh = await viewer('plan', save(tablet.envelope));
   assert.deepEqual([fresh.data.action, fresh.data.counts, fresh.data.after.rule.class], ['create', { added: 4, changed: 0, deleted: 0 }, 'cmdb_ci_tablet']);
   assert.match(fresh.data.warnings.join('\n'), /inherits the cmdb_ci_laptop rule now/);
+  // A new rule that stays inactive overrides nothing yet. Switching it on later does.
+  const idle = await viewer('plan', save({ ...tablet.data, rule: { ...tablet.data.rule, active: false } }));
+  assert.deepEqual([idle.data.action, idle.data.warnings, idle.data.after.rule.class], ['create', [], 'cmdb_ci_laptop']);
+  mock.tables.get('cmdb_identifier').push({ ...rule(hex(8), 'cmdb_ci_tablet', 'true'), active: 'false' });
+  mock.tables.get('cmdb_identifier_entry').push(entry(80, hex(8), 100, 'cmdb_ci_tablet', 'name'));
+  const parked = (await viewer('export', 'cmdb_ci_tablet')).data;
+  const live = await viewer('plan', save({ ...parked, rule: { ...parked.rule, active: true } }));
+  assert.deepEqual([live.data?.action, live.data?.after.rule.class], ['update', 'cmdb_ci_tablet'], live.stdout);
+  assert.match(live.data.warnings.join('\n'), /inherits the cmdb_ci_laptop rule now/);
+  assert.deepEqual((await viewer('plan', save({ ...parked, rule: { ...parked.rule, description: 'Parked' } }))).data?.warnings, []);
+  mock.tables.get('cmdb_identifier').pop();
+  mock.tables.get('cmdb_identifier_entry').pop();
   // The new rule starts inactive and is switched on last, so the class keeps its inherited rule until every entry is in.
   assert.deepEqual([fresh.data.changes[0].fields.applies_to, fresh.data.changes[0].fields.active, fresh.data.changes.at(-1).fields], ['cmdb_ci_tablet', 'false', { active: 'true' }]);
   // Another class's file with only the class renamed: its entries still name the old class. Once they are moved, the plan says the old rule stays.
