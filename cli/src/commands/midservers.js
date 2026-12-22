@@ -1195,4 +1195,4 @@ export function midserversCmd(wrap) {
   };
 }
 
-export { waitForCommandResult };
+export { ATTACHMENT_MARKER, decodeXml, probeOutcome, readAttachedAnswer, waitForCommandResult };

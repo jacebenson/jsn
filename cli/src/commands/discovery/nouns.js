@@ -3,5 +3,6 @@
 // another module defines (it then gives only noun and subcommands).
 export { patternsNouns } from './patterns.js';
 export { classifiersNouns } from './classifiers.js';
+export { patternsResultsNouns } from './patterns-results.js';
 export { portprobesNouns } from './portprobes.js';
 export { functionsNouns } from './functions.js';
