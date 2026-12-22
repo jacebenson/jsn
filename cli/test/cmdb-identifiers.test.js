@@ -24,7 +24,7 @@ const APPL = ['cmdb_ci_appl', ...CI];
 const TOMCAT = ['cmdb_ci_app_server_tomcat', 'cmdb_ci_app_server', ...APPL];
 const steps = data => data.parents.map(step => [step.level, step.class, step.kind, step.parent, step.parent_independent, step.defined_on]);
 
-test('cmdb identifiers show lists the rule that applies, own or inherited, with its entries, related entries and the chain up to an independent class', async t => {
+test('cmdb identifiers show lists the rule that applies, own or inherited, with its entries, related entries and every parent up to an independent class, and never reads a table it cannot see as no rule', async t => {
   const mock = await createYamlWorkflowMock(t, { tables: rules({
     classes: [['cmdb_ci_linux_server', 'cmdb_ci_server', 'cmdb_ci_computer', ...HARDWARE], HARDWARE, TOMCAT, ['cmdb_ci_app_server_tomcat_war', ...CI], ['cmdb_ci_lonely', ...CI], ['cmdb_ci_bare', ...CI], ['cmdb_ci_kiosk', ...HARDWARE]],
     identifiers: [['cmdb_ci_hardware', true], ['cmdb_ci_server', true, { active: 'false' }], ['cmdb_ci_appl', false], ['cmdb_ci_app_server_tomcat', false], ['cmdb_ci_app_server_tomcat_war', false], ['cmdb_ci_lonely', false], ['cmdb_ci_kiosk', false]],
@@ -94,9 +94,8 @@ test('cmdb identifiers show lists the rule that applies, own or inherited, with 
   const unsafe = await mock.run(['cmdb', 'identifiers', 'show', 'cmdb_ci^ORname=x']);
   assert.deepEqual([unsafe.envelope.code, mock.requests.length], ['usage_error', 0]);
   assert.deepEqual(mock.writes(), []);
-});
 
-test('cmdb identifiers show lists every possible parent once, stops at a cycle, and never reads a rule table it cannot see as no rule', async t => {
+  // Alternative parents are each listed once, and a cycle ends the walk.
   let denied, omitted;
   const tables = rules({
     classes: [['cmdb_ci_volume', 'cmdb_ci_storage', ...CI], ['cmdb_ci_pool', ...CI], HARDWARE, ['cmdb_ci_datacenter', ...CI]],
@@ -105,12 +104,12 @@ test('cmdb identifiers show lists every possible parent once, stops at a cycle, 
     containment: [['cmdb_ci_volume', '', 'Contains::Contained by']],
     hosting: [['cmdb_ci_volume', 'cmdb_ci_hardware', 'Contains::Contained by', true], ['cmdb_ci_volume', 'cmdb_ci_pool', 'Hosted on::Hosts'], ['cmdb_ci_pool', 'cmdb_ci_volume', 'Hosted on::Hosts'], ['cmdb_ci_pool', 'cmdb_ci_datacenter', 'Hosted on::Hosts'], ['cmdb_ci_storage', 'cmdb_ci_pool', 'Hosted on::Hosts']],
   });
-  const mock = await createYamlWorkflowMock(t, { tables, route: req => {
+  const looped = await createYamlWorkflowMock(t, { tables, route: req => {
     if (denied && req.pathname.endsWith(`/${denied}`)) return failure(403, 'Denied by ACL');
     if (omitted && req.pathname.endsWith(`/${omitted[0]}`)) return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ result: tables[omitted[0]].map(({ [omitted[1]]: _gone, ...row }) => row) }) };
     return undefined;
   } });
-  const volume = await mock.run(['cmdb', 'identifiers', 'show', 'cmdb_ci_volume']);
+  const volume = await looped.run(['cmdb', 'identifiers', 'show', 'cmdb_ci_volume']);
   assert.equal(volume.exit, 0, volume.stdout + volume.stderr);
   assert.deepEqual(steps(volume.data).map(([level, name, , parent, independent]) => [level, name, parent, independent]), [
     [1, 'cmdb_ci_volume', 'cmdb_ci_hardware', true], [1, 'cmdb_ci_volume', 'cmdb_ci_pool', false],
@@ -123,14 +122,14 @@ test('cmdb identifiers show lists every possible parent once, stops at a cycle, 
 
   for (const table of ['cmdb_identifier', 'cmdb_identifier_entry', 'cmdb_related_entry', 'cmdb_metadata_containment', 'cmdb_metadata_hosting']) {
     denied = table;
-    const result = await mock.run(['cmdb', 'identifiers', 'show', 'cmdb_ci_volume']);
+    const result = await looped.run(['cmdb', 'identifiers', 'show', 'cmdb_ci_volume']);
     assert.notEqual(result.exit, 0, table);
     assert.equal(result.ok, false, table);
   }
   denied = null;
   for (const column of [['cmdb_identifier', 'independent'], ['cmdb_identifier_entry', 'allow_fallback'], ['cmdb_metadata_hosting', 'child_type']]) {
     omitted = column;
-    const result = await mock.run(['cmdb', 'identifiers', 'show', 'cmdb_ci_volume']);
+    const result = await looped.run(['cmdb', 'identifiers', 'show', 'cmdb_ci_volume']);
     assert.notEqual(result.exit, 0, column.join('.'));
     assert.match(result.stdout + result.stderr, new RegExp(`${column[0]} omitted ${column[1]}`));
   }
