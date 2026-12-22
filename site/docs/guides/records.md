@@ -60,7 +60,7 @@ A conditions field, such as an SLA's `start_condition`, takes the encoded query 
 # Create a record
 jsn records create --table incident -f short_description="VPN down" -f urgency=2
 
-# Update a record, named by sys_id, or by number or name matched exactly
+# Update a record, named by sys_id, or by number or name matched exactly (the table can also come first: jsn records update incident INC0010001)
 jsn records update --table incident --sys-id 0123456789abcdef0123456789abcdef -f state=2
 jsn records update INC0010001 --table incident -f state=2
 

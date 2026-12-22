@@ -10,7 +10,7 @@ export const overrideCommand = wrap => ({
     .option('default', { type: 'string', describe: 'Default value on this table; "" for none' })
     .option('mandatory', { type: 'boolean', describe: 'Mandatory on this table; --no-mandatory for optional' })
     .option('reference-qual', { type: 'string', describe: 'Reference qualifier on this table' })
-    .option('attributes', { type: 'string', describe: 'Attributes on this table; they replace all the inherited ones' })
+    .option('attributes', { type: 'string', describe: 'Attributes on this table; they replace all the inherited ones, which "" leaves in force' })
     .option('yes', { type: 'boolean', default: false, describe: 'Write the override; without it, show what would change' })
     .epilogue([
       'Works out the base table, turns on the override flag for each value given, and adds to the table\'s existing override instead of making a second. Values not given are left alone.',
