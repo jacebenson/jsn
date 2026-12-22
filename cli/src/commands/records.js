@@ -640,7 +640,7 @@ export function recordsCmd(wrap) {
           builder: (y) => y
             .middleware(tableBeforeGuard)
             .positional('record', { type: 'string', describe: 'Record sys_id, number, or identifier value' })
-            .option('table', { type: 'string', describe: 'Table name (required, or give it before the record)' })
+            .option('table', { type: 'string', demandOption: true, describe: 'Table name, here or before the record' })
             .option('sys-id', { type: 'string', describe: 'Full record sys_id (including legacy IDs)' })
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id for flags); disambiguates names and legacy sys_ids' })

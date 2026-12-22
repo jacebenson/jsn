@@ -223,6 +223,8 @@ it('a write naming another in-progress scope and update set selects them, writes
     assert.match(refused.error, error); assert.deepEqual([refused.code, exits], ['usage_error', [2]]);
     if (/Missing/.test(refused.error)) assert.equal(refused.hint, 'Example: jsn records update incident INC0010001 -f state=2');
   }
+  // The flag stays declared as required, so what `jsn find` suggests still names the table.
+  assert.deepEqual((await asking.run(['find', 'records', 'update'])).data.results[0].args, ['records', 'update', '--table', '<table>']);
   assert.equal(asking.requests.length, before);
   const unconfirmed = await asking.run([...remove(rows[0]), ...named('Fixture Set')]);
   assert.equal(unconfirmed.envelope.code, 'confirmation_required');

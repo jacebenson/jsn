@@ -646,7 +646,8 @@ export class LocalCLI {
     if (extraPositionals.length) {
       Object.defineProperty(argv, '_extraPositionals', { value: extraPositionals, enumerable: false, configurable: true });
     }
-    for (const spec of specs) if (spec.demandOption && argv[spec.name] === undefined) return this._fail(`Missing required argument: --${spec.name}`);
+    // A command that takes extra words checks its own flags, since a word can stand for a required one.
+    if (!node.definition.extraPositionals) for (const spec of specs) if (spec.demandOption && argv[spec.name] === undefined) return this._fail(`Missing required argument: --${spec.name}`);
     for (const pos of positions) if (pos.required && argv[pos.name] === undefined) return this._fail(`Missing required argument: ${pos.name}`);
     // An unquoted name with spaces arrives as extra words; dropping them acted on another record.
     if (extraPositionals.length && (path.some(commandNode => commandNode.strict) || this.strictCmd && !node.definition.extraPositionals)) {
