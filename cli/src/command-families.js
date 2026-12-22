@@ -1139,12 +1139,12 @@ const deferredFamilies = {
     definition: {
       command: "pa [subcommand]",
       aliases: ["performance-analytics"],
-      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, configuration (groups, units, scripts, buckets, colour schemes, retention), audit, collection health, job runs, diagnostics, indicator usage and the score cache",
-      summary: "Performance Analytics indicators, jobs, scores, configuration, health, diagnostics, usage and cache",
+      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, configuration (groups, units, scripts, buckets, colour schemes, retention), audit, collection health, job runs, diagnostics, indicator usage, the score cache and KPI Signals",
+      summary: "Performance Analytics indicators, jobs, scores, configuration, health, diagnostics, usage, cache and KPI Signals",
     },
     // A configuration noun is one table; a write on an application-file table (extends sys_metadata) needs the scope and update set guard.
     capabilities: {
-      queryTable: argv => PA_TABLES[argv._?.[1]] || ({ health: "sysauto_pa", runs: "pa_job_run_stats", diagnostics: "pa_diagnostic", usage: "pa_indicator_aggregated_metrics", cache: "pa_cached_scores" })[argv._?.[1]] || "pa_indicators",
+      queryTable: argv => PA_TABLES[argv._?.[1]] || ({ health: "sysauto_pa", runs: "pa_job_run_stats", diagnostics: "pa_diagnostic", usage: "pa_indicator_aggregated_metrics", cache: "pa_cached_scores", signals: "pa_xmr_signals" })[argv._?.[1]] || "pa_indicators",
       table: argv => PA_TABLES[argv._?.[1]],
       mutationContext: "table",
       mutationSubcommands: ["indicators create", "indicators update", "indicators add-breakdown", "sources create", "sources update", "breakdown-sources create", "breakdown-sources update",
@@ -1153,9 +1153,12 @@ const deferredFamilies = {
         "bucketgroups create", "bucketgroups update", "buckets create", "buckets update", "chartschemes create", "chartschemes update", "targetschemes create", "targetschemes update",
         "retention create", "retention update", "diagnostics run", "diagnostics mark",
         "indicatorbreakdowns add", "indicatorbreakdowns update", "matrixexclusions add", "timeseriesexclusions add", "jobexclusions add",
-        "manualelements create", "manualelements update", "elementfilters create", "elementfilters update"],
-      operations: { "indicators add-breakdown": "create", "breakdowns map": "create", "jobs add-indicator": "create" },
-      mutationContextExemptSubcommands: ["jobs run", "diagnostics run", "diagnostics mark"],
+        "manualelements create", "manualelements update", "elementfilters create", "elementfilters update",
+        "signals enable", "signals disable", "signals detect", "signals dismiss", "signals reset-baseline"],
+      operations: { "indicators add-breakdown": "create", "breakdowns map": "create", "jobs add-indicator": "create",
+        "signals enable": "update", "signals disable": "update", "signals detect": "create", "signals dismiss": "update", "signals reset-baseline": "update" },
+      // KPI Signals writes are run data (pa_xmr_*), not application files, so they skip the capture context.
+      mutationContextExemptSubcommands: ["jobs run", "diagnostics run", "diagnostics mark", "signals enable", "signals disable", "signals detect", "signals dismiss", "signals reset-baseline"],
       executionSubcommands: ["jobs run", "diagnostics run"],
     },
     module: "./commands/pa.js", exportName: "paCmd",

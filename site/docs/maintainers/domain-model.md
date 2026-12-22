@@ -1447,6 +1447,25 @@ element (and a second level when present); `from` and `to` are integer dates.
 An entry is older than its indicator's scores when its `scores_modified_at`
 is before `pa_indicators.scores_modified_at`.
 
+## KPI Signals
+
+`src/pa-signals.js` reads KPI Signals through the Table API and changes it only
+through the platform's KPI Signals REST API, `/api/now/pa/predictive/<kpi>`,
+which KPI Details calls: `GET` and `PATCH .../process` read and save a
+configuration, `GET .../signals` runs detection and saves what it finds, and
+`POST .../signals/<signal>/actions` dismisses a signal (`dismiss`) or resets the
+baseline at it (`ACCEPT`). The KPI is the indicator sys_id, or
+`indicator:breakdown:element` for one first-level element; jsn checks the
+element exists in its breakdown source's table before any write. A configuration
+is a `pa_xmr_processes` row whose `indicator` and `breakdown` hold the
+records' integer `id`, so every read and join goes through `indicator.sys_id`
+and `breakdown.sys_id`. Signals (`pa_xmr_signals`), baselines
+(`pa_xmr_baselines`) and actions (`pa_xmr_signal_actions`) hang off the
+configuration's sys_id. Configurations with a second-level breakdown or a time
+series are listed but not changed. A `GET .../process` for a KPI with no row
+returns the defaults and saves nothing. Every write reads back and exits 1 on a
+mismatch; the writes are data, outside the capture context.
+
 ## AI agents and MCP servers
 
 `src/aiagents.js` and `src/mcp-servers.js` read AI Agent Studio and MCP
