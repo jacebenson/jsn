@@ -2,7 +2,7 @@ import { pullPattern } from '../../discovery-pull.js';
 import { buildRerunCommand } from '../../helpers.js';
 import { notes, respond } from './shared.js';
 
-const formatPull = d => [`Pattern ${d.pattern.name} [${d.pattern.sys_id}]`, ...d.files.map(f => `${f.path}  ${f.bytes} bytes  ${f.table}.${f.field}${f.pattern_count > 1 ? `, shared by ${f.pattern_count} patterns` : ''}`), 'Write back:', ...d.files.map(f => f.write_back), ...notes(d)].join('\n');
+const formatPull = d => [`Pattern ${d.pattern.name} [${d.pattern.sys_id}]`, ...d.files.map(f => `${f.path}  ${f.bytes} bytes  ${f.table}.${f.field}${f.pattern_count > 1 ? `, shared by ${f.pattern_count} patterns` : ''}`), 'Write back:', ...d.files.map(f => f.write_back), d.write_back_note, ...notes(d)].join('\n');
 
 export const patternsPullNouns = () => [{ noun: 'patterns', subcommands: [
   { command: 'pull <pattern>', describe: 'Write a pattern\'s NDL and each linked pre/post script to files, with the command that writes each file back',
@@ -16,6 +16,7 @@ export const patternsPullNouns = () => [{ noun: 'patterns', subcommands: [
         file.write_back = buildRerunCommand(argv, { rerun: ['records', 'update', '--table', file.table, '--sys-id', file.sys_id, '-f', `${file.field}=@${file.path}`, '--strict'] });
         delete file.sys_id;
       }
+      data.write_back_note = 'Add --expect-scope and --expect-update-set to each write-back command, unless your project config names them.';
       if (app.session?.readOnly) data.warnings = [`Profile "${app.session.profileName}" is read-only and refuses the write-back commands. Run them with a --profile that can write to the same instance.`];
       respond(app, data, formatPull, `Wrote ${data.files.length} file(s) of pattern ${data.pattern.name}`);
     } },

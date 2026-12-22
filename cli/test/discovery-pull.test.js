@@ -7,14 +7,17 @@ import { createYamlWorkflowMock } from './helpers/yaml-workflow-mock.js';
 const id = character => character.repeat(32), PATTERN = id('a'), OTHER = id('b'), SET = id('c'), LOG = id('d'), ALONE = id('e'), HIDDEN = id('f');
 const NDL = `pattern {\n  name = "Linux a/b:c"\n${'  step { name = "Read hostname" cmd = "echo \\"{ é }\\"" }\r\n'.repeat(700)}}\n`;
 const profile = { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture.user', skip_confirmations: true };
+const NOTE = 'Add --expect-scope and --expect-update-set to each write-back command, unless your project config names them.';
 const script = 'var rtrn = {};\nrtrn = { status: "success" };\n';
 
 test('discovery patterns pull writes the NDL and every linked script to files whose write-back commands work, and never replaces one unasked', async t => {
-  const patterns = [{ sys_id: PATTERN, name: 'Linux a/b:c', ndl: NDL }, { sys_id: ALONE, name: 'Fixture alone', ndl: '' }, { sys_id: HIDDEN, name: 'Fixture hidden' }];
+  const patterns = [{ sys_id: PATTERN, name: 'Linux a/b:c', ndl: NDL, sys_scope: 'global' }, { sys_id: ALONE, name: 'Fixture alone', ndl: '' }, { sys_id: HIDDEN, name: 'Fixture hidden' }];
   // The link is a list, so a script shared with another pattern is found only by looking inside it.
   const scripts = [{ sys_id: SET, name: 'set/host', pattern: `${OTHER},${PATTERN}`, script }, { sys_id: LOG, name: 'SET:HOST', pattern: PATTERN, script: `${script}// second` }, { sys_id: OTHER, name: 'Unrelated', pattern: OTHER, script: 'no' }];
   let linkedRows;
-  const mock = await createYamlWorkflowMock(t, { profiles: { writer: { ...profile, read_only: false }, reader: { ...profile, read_only: true } }, tables: { sa_pattern: patterns, sa_pattern_prepost_script: scripts },
+  const mock = await createYamlWorkflowMock(t, { profiles: { writer: { ...profile, read_only: false }, reader: { ...profile, read_only: true } }, tables: { sa_pattern: patterns, sa_pattern_prepost_script: scripts,
+    // Both tables extend Application File, so the write guard asks which scope and update set the write is meant for.
+    sys_db_object: [{ sys_id: id('1'), name: 'sys_metadata', super_class: '' }, ...['sa_pattern', 'sa_pattern_prepost_script'].map((name, index) => ({ sys_id: id(String(index + 2)), name, super_class: id('1') }))] },
     route: ({ pathname, query }) => {
       const linked = pathname.endsWith('/sa_pattern_prepost_script') && query.match(/^patternLIKE([a-f0-9]{32})/);
       return linked ? { body: JSON.stringify({ result: linkedRows ?? scripts.filter(row => row.pattern.includes(linked[1])) }) } : undefined;
@@ -26,6 +29,7 @@ test('discovery patterns pull writes the NDL and every linked script to files wh
     ['Linux a_b_c.SET_HOST.prepost (2).js', `${script}// second`, 'sa_pattern_prepost_script', 'script', LOG, { pattern_count: 1 }]];
   assert.deepEqual(reply.data, { pattern: { sys_id: PATTERN, name: 'Linux a/b:c' }, files: expected.map(([name, text, table, field, sysId, shared]) => ({ path: path.join(dir, name), bytes: Buffer.byteLength(text), table, field, ...shared,
     write_back: `jsn records update --table ${table} --sys-id ${sysId} -f '${field}=@${path.join(dir, name)}' --strict --profile reader` })),
+    write_back_note: NOTE,
     warnings: ['Profile "reader" is read-only and refuses the write-back commands. Run them with a --profile that can write to the same instance.'] });
   assert.deepEqual(fs.readdirSync(dir).sort(), expected.map(([name]) => name).sort());
   for (const [name, text] of expected) assert.equal(fs.readFileSync(path.join(dir, name), 'utf8'), text);
@@ -37,7 +41,10 @@ test('discovery patterns pull writes the NDL and every linked script to files wh
   fs.writeFileSync(edited, `${NDL}// edited\n`);
   const words = writable.files[0].write_back.match(/'[^']*'|"[^"]*"|\S+/g).map(word => word.replace(/^(['"])(.*)\1$/, '$2'));
   assert.deepEqual([words[0], ...words.slice(-2)], ['jsn', '--profile', 'writer']);
-  const written = await mock.run(words.slice(1, -2), { profile: 'writer' });
+  const bare = await mock.run(words.slice(1, -2), { profile: 'writer' });
+  assert.deepEqual([bare.exit, bare.envelope.code, mock.writes().length], [2, 'usage_error', 0], bare.stdout);
+  assert.equal(writable.write_back_note, NOTE);
+  const written = await mock.run([...words.slice(1, -2), '--expect-scope', 'global', '--expect-update-set', 'Fixture Set'], { profile: 'writer' });
   assert.equal(written.exit, 0, written.stdout);
   assert.deepEqual(mock.writes().map(({ json }) => json().ndl === `${NDL}// edited\n`), [true]);
 
