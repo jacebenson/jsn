@@ -140,6 +140,12 @@ it('cancels login or account verification without returning credentials or retai
     browser, spawnBrowser: spawnFixture, signal: verifying.signal,
     verify: async creds => { verifying.abort(); return creds; },
   }), /cancelled/);
+  // The same when the cancel also breaks the check's request.
+  const interrupted = new AbortController();
+  await assert.rejects(launchBrowserSession(instance, {
+    browser, spawnBrowser: spawnFixture, signal: interrupted.signal,
+    verify: async () => { interrupted.abort(); throw Object.assign(new Error('Network error'), { code: 'network_error' }); },
+  }), /cancelled/);
   assert.equal(killed || closedGracefully, true);
   assert.equal(fs.existsSync(directory), false);
 });

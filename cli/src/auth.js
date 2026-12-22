@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { password as passwordPrompt } from './prompts.js';
 import { normalizeInstanceURL, isTrustedCredentialDestination } from './config.js';
 import { assertCredentialTransport } from './auth/transport.js';
-import { errAuth, errNotJSON, errUsage } from './errors.js';
+import { AppError, CodeNetwork, errAuth, errNotJSON, errUsage, proxyHint, transportReason } from './errors.js';
 import { pendingBrowserLogin } from './browser-auth.js';
 import { defaultCredentialStore } from './auth/credential-store.js';
 import { bitwardenCredentialStore } from './auth/bitwarden-store.js';
@@ -646,6 +646,12 @@ export class AuthManager {
       sysparm_fields: 'user_name',
       sysparm_query: 'user_name=javascript:gs.getUserName()',
     });
+    const assertAnswered = error => {
+      const reason = transportReason(error, timeout);
+      // A login that launched the browser passes its own signal and limit, which --timeout does not change.
+      const budget = error.name === 'TimeoutError' && !signal ? ' Raise the request budget with --timeout <seconds> or JSN_HTTP_TIMEOUT.' : '';
+      if (reason) throw new AppError(CodeNetwork, `Could not test the browser session against ${instanceURL}: ${reason}. Nothing was saved.`, `Check your internet connection and instance URL.${budget}${proxyHint(process.env, { advise: true })}`, 0, error);
+    };
     let response;
     try {
       response = await fetch(`${instanceURL}/api/now/table/sys_user?${query}`, {
@@ -658,7 +664,8 @@ export class AuthManager {
           Cookie: creds.cookies,
         },
       });
-    } catch {
+    } catch (error) {
+      assertAnswered(error);
       throw errAuth(`Could not test the browser session against ${instanceURL}. Nothing was saved. Retry browser-session login.`);
     }
     if (!response.ok) {
@@ -668,7 +675,10 @@ export class AuthManager {
       throw errAuth(`Browser session rejected by ${instanceURL} (HTTP ${response.status}). Nothing was saved. Retry with: jsn auth login ${instanceURL} --gck`);
     }
     let body;
-    try { body = await response.json(); } catch { throw errAuth('Browser session verification did not return JSON. Nothing was saved.'); }
+    try { body = await response.json(); } catch (error) {
+      assertAnswered(error);
+      throw errAuth('Browser session verification did not return JSON. Nothing was saved.');
+    }
     const user = body?.result?.[0];
     const verifiedUsername = typeof user?.user_name === 'string' ? user.user_name : username;
     if (requireIdentity && verifiedUsername === 'guest') throw pendingBrowserLogin('Waiting for browser login.');

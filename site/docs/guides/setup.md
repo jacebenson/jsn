@@ -60,9 +60,10 @@ NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://proxy.corp.example:8080 jsn records list
 ```
 
 - **Node 24 or newer** is required (that is already jsn's engine floor). `NODE_USE_ENV_PROXY=1` is the opt-in; `--use-env-proxy` is the same thing if you launch Node yourself.
-- `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` are read once at startup. Exporting the opt-in from a shell that already ran `jsn`, or setting it in a script after the process starts, has no effect. Put it in the shell profile or the CI job environment.
+- `HTTP_PROXY` and `HTTPS_PROXY` are read once at startup. Exporting the opt-in from a shell that already ran `jsn`, or setting it in a script after the process starts, has no effect. Put it in the shell profile or the CI job environment.
 - `NO_PROXY` is a comma-separated list of hosts (or domain suffixes and `host:port` entries) that go direct. Use it for an internal instance a proxy cannot reach.
 - If `HTTP_PROXY`/`HTTPS_PROXY` is set but the opt-in is missing, a failed request says so in its hint instead of leaving you with an opaque `fetch failed`. Nothing is retried and no request behavior changes.
+- `auth login --browser` gives the proxy advice even with no proxy variable set, because the browser may have found a proxy by itself and loaded the page while jsn cannot reach the same instance. Its own connection to the local browser never goes through the proxy.
 - Child processes have their own semantics: `curl` in the MID Server install path and the browser launch read their own proxy settings, and jsn does not control them. `jsn` also does not support PAC files, per-command proxy auth prompts, or a custom proxy agent.
 
 ## Authentication lifecycle review
