@@ -47,7 +47,8 @@ Production releases use the manual Prepare release workflow (`release-prod.yml`)
 with `patch`, `minor`, or `major`. It opens a generated release pull request
 changing only `cli/package.json` and `cli/package-lock.json`; it never merges,
 tags or publishes. The same workflow runs the full Ubuntu, macOS and Windows CLI
-suite plus the protected `vendor-2` live YAML acceptance gate for that exact
+suite plus the `vendor-2` live YAML acceptance gate after approval by the
+dedicated `release-acceptance-approval` environment for that exact
 commit, then records both `Release validation` and the required `Tests` check on
 the exact candidate SHA automatically, so no manual rerun is needed. Ordinary
 release-branch `Tests` in `ci.yml` still refuses to pass without that exact

@@ -383,6 +383,8 @@ function workflowGuard(w) {
   assert.match(protection.run, /APPROVED.*true/);
   assert.match(protection.run, /TARGET.*pdi/);
   assert.match(protection.run, /protected.*true/);
+  assert.equal(JSON.stringify(w).includes('release-acceptance-approval'), false, 'routine acceptance stays unattended');
+  assert.equal(protection.run.includes('environments/vendor-2'), false, 'routine vendor-2 reads must not require reviewers');
   assert.equal(w.jobs.acceptance.steps.find(s => s.run === 'node .github/scripts/acceptance/ci.mjs').env.ACCEPTANCE_REVIEWERS_VERIFIED, '${{ steps.protection.outputs.verified }}');
   assert.equal(w.jobs.acceptance.environment, '${{ inputs.target }}');
   assert.deepEqual(w.on.workflow_dispatch.inputs.target.options, ['both', 'pdi', 'vendor-1', 'vendor-2']);

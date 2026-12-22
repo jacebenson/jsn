@@ -95,8 +95,9 @@ full-suite fallback; it prints the selected file count. Manual
 `release-prod.yml` (dispatched from trusted `main`) and `publish-prod.yml` call
 that workflow with `full_suite: true` for the exact release pull request commit
 and immutable tag commit, and gate release evidence/publish on it; the live YAML
-gate also runs for the release candidate under the protected `vendor-2`
-environment. `release-prod.yml` records both `Release validation` and the
+gate also runs for the release candidate after approval by the dedicated
+`release-acceptance-approval` environment, then executes in `vendor-2`.
+`release-prod.yml` records both `Release validation` and the
 required `Tests` check automatically for the exact candidate after all jobs
 pass. Ordinary `Tests` on a generated release PR still refuses to pass until
 the exact head has the successful `Release validation` check. Locally,
@@ -192,11 +193,17 @@ reports or logs.
 
 ### Protection and gate
 
-`.github/workflows/yaml-live-acceptance.yml` is the reusable protected vendor-2
-YAML gate. It accepts an exact full `sha`, runs only from canonical
-`jacebenson/jsn` `refs/heads/main`, guards that the candidate commit is reachable
-from a canonical origin branch, uses the protected `vendor-2` environment with
-required reviewers, and has no automatic PR or main-push trigger. Same-repository
+`.github/workflows/yaml-live-acceptance.yml` is the reusable live YAML gate. It
+accepts an exact full `sha`, runs only from canonical `jacebenson/jsn`
+`refs/heads/main`, and guards that the candidate commit is reachable from a
+canonical origin branch. After candidate validation, a dedicated `approval` job
+uses the protected `release-acceptance-approval` environment with required
+reviewers, has no candidate checkout or secrets, and reverifies through the
+GitHub API that the environment still has required reviewers. The `live-yaml`
+job depends on both `validate` and `approval`, uses `vendor-2` only for the
+existing configuration and secrets, and has no automatic PR or main-push
+trigger. Routine `acceptance.yml` reads on `vendor-2` remain unattended; the
+separate `pdi` mutation reviewer rule is unchanged. Same-repository
 PRs and release PR candidates are tested from a trusted `main` dispatch with the
 exact candidate SHA; branch-dispatched YAML and fork PR heads are refused and
 cannot access environment secrets.
