@@ -1,16 +1,16 @@
 [
   {
     "id": "auth",
-    "title": "Auth & setup",
-    "tagline": "The interactive setup wizard: instance, OAuth or basic, read-only mode and per-profile toggles.",
+    "title": "Authentication and setup",
+    "tagline": "Run the interactive setup wizard. Add instances, choose OAuth or basic authentication, set read-only mode, and change per-profile options.",
     "commands": [
       {
         "cmd": "jsn setup",
-        "what": "Interactive wizard: add/switch/remove/modify instances"
+        "what": "Add, switch, remove, or modify instances"
       },
       {
         "cmd": "jsn auth modify <name>",
-        "what": "Toggle read-only, skip confirmations, include counts, domain"
+        "what": "Change read-only mode, confirmation prompts, counts, and domain context"
       }
     ],
     "docs": "guides/setup.md",
@@ -50,19 +50,19 @@
     ],
     "group": "Connect",
     "canonicalSlug": "servicenow-cli-auth-setup",
-    "seoTitle": "ServiceNow CLI authentication and setup",
-    "seoDescription": "Configure JSN for a ServiceNow instance with OAuth or basic authentication, profiles, read-only mode, and safe mutation settings.",
-    "seoQuery": "How do I connect a ServiceNow instance from the command line?",
+    "seoTitle": "Set up ServiceNow CLI authentication",
+    "seoDescription": "Configure JSN for a ServiceNow instance. Choose OAuth or basic authentication, set profiles and read-only mode, and control mutation settings.",
+    "seoQuery": "How do I connect JSN to a ServiceNow instance?",
     "demoText": ""
   },
   {
     "id": "skill",
     "title": "Agent skill installer",
-    "tagline": "One command drops the full playbook into any AI agent — no MCP server to stand up.",
+    "tagline": "Install the JSN agent skill for an AI agent with one command. No MCP server is needed.",
     "commands": [
       {
         "cmd": "jsn skill install",
-        "what": "Install for Hermes, Claude, Codex, Cursor, OpenCode, Copilot and more"
+        "what": "Install for Hermes, Claude, Codex, Cursor, OpenCode, Copilot, and other agents"
       }
     ],
     "docs": "guides/agents.md",
@@ -70,18 +70,18 @@
     "group": "Automate",
     "canonicalSlug": "servicenow-agent-skill-installer",
     "seoTitle": "Agent skill installer",
-    "seoDescription": "One command drops the full playbook into any AI agent — no MCP server to stand up.",
+    "seoDescription": "Install the JSN agent skill for an AI agent with one command. No MCP server is needed.",
     "seoQuery": "What can JSN do for this ServiceNow workflow?",
     "demoText": "? Where should the jsn skill be installed?\n❯◉ Hermes Agent\n ◯ GitHub Copilot\n ◯ VS Code (Copilot Instructions)\n ◯ Claude Code\n ◉ Cursor\n ◯ Agents (open standard)\n ◯ OpenCode\n\n~/.hermes/profiles/example/skills/servicenow/SKILL.md\n(space to toggle, enter to confirm)\n"
   },
   {
     "id": "docs-cli",
-    "title": "The docs, from the terminal",
-    "tagline": "Search and read the hosted ServiceNow library from your terminal. No account or local index needed.",
+    "title": "Documentation in the terminal",
+    "tagline": "Search and read hosted ServiceNow documentation from the terminal. You do not need an account or a local index.",
     "commands": [
       {
         "cmd": "jsn docs search \"GlideRecord\" --limit 5",
-        "what": "Search the hosted documentation library"
+        "what": "Search hosted ServiceNow documentation"
       },
       {
         "cmd": "jsn docs show \"api-reference/c_GlideRecordClientSideAPI.md\"",
@@ -89,242 +89,242 @@
       },
       {
         "cmd": "jsn docs status",
-        "what": "Check the shared index and sync status"
+        "what": "Check the shared index and synchronization status"
       }
     ],
     "group": "Explore",
     "canonicalSlug": "servicenow-documentation-search-cli",
-    "seoTitle": "Search ServiceNow documentation from the CLI",
-    "seoDescription": "Search and read hosted ServiceNow documentation from the terminal with JSN, without downloading a local index.",
-    "seoQuery": "How can I search ServiceNow documentation from the command line?",
+    "seoTitle": "Search ServiceNow documentation from the command line",
+    "seoDescription": "Search and read hosted ServiceNow documentation from the terminal. JSN does not download a local index.",
+    "seoQuery": "How do I search ServiceNow documentation from the command line?",
     "demoText": ""
   },
   {
     "id": "docs-web",
-    "title": "The docs, in the browser",
-    "tagline": "Search and read the same hosted documentation in your browser, with formatted reference pages.",
+    "title": "Documentation in the browser",
+    "tagline": "Search and read the same hosted documentation in a browser. Reference pages are formatted.",
     "commands": [
       {
         "cmd": "jsn docs search \"Flow Designer\"",
-        "what": "Find documents in the same library used by the website"
+        "what": "Search the same library that the website uses"
       }
     ],
     "group": "Explore",
     "canonicalSlug": "servicenow-documentation-browser",
-    "seoTitle": "The docs, in the browser",
-    "seoDescription": "Search and read the same hosted documentation in your browser, with formatted reference pages.",
+    "seoTitle": "Documentation in the browser",
+    "seoDescription": "Search and read the same hosted documentation in a browser. Reference pages are formatted.",
     "seoQuery": "What can JSN do for this ServiceNow workflow?",
     "demoText": ""
   },
   {
     "id": "read",
     "docs": "guides/records.md",
-    "title": "Read & query records",
-    "tagline": "Any table, encoded queries, counts on every list.",
+    "title": "Read and query records",
+    "tagline": "Query ServiceNow tables with encoded queries. Include counts or return JSON for scripts.",
     "commands": [
       {
         "cmd": "jsn records list --table incident --limit 4",
-        "what": "Query any table with styled output"
+        "what": "Query any table with formatted output"
       },
       {
         "cmd": "jsn records list --table incident --query \"priority=1\" --json",
-        "what": "Encoded queries, JSON for pipes"
+        "what": "Use encoded queries and JSON output for scripts and pipes"
       }
     ],
     "demo": "read",
     "group": "Explore",
     "canonicalSlug": "servicenow-cli-query-records",
     "seoTitle": "Query ServiceNow records from the command line",
-    "seoDescription": "Query any ServiceNow table with encoded queries, limits, counts, and JSON output using the JSN CLI.",
+    "seoDescription": "Query any ServiceNow table. Use encoded queries, limits, counts, and JSON output.",
     "seoQuery": "How do I query ServiceNow records from a terminal?",
     "demoText": "4 incident(s)\n\n\nnumber          short_description                                 priority        state       assigned_to      \n--------------  ------------------------------------------------  --------------  ----------  ---------------  \nINC0000014      Missing my home directory test-1                  1 - Critical    Closed      Bud Richman      \nINC0000601      The USB port on my PC stopped working             5 - Planning    Closed                       \nINC0009004      Defect tracking tool is down.                     3 - Moderate    Closed                       \nINC0000005      CPU load high for over 10 minutes                 1 - Critical    Closed      Bud Richman      \n\n  → create: jsn inc create --description \"...\" — Create a new incidents\n  → filter: jsn inc list --query \"priority=1\" — Filter: critical only\n  → next: jsn inc list --limit 4 --offset 4 — Next page (offset 4)\n"
   },
   {
     "id": "create",
-    "title": "Create & update records",
-    "tagline": "Create records with the right fields for the table. The strict write-back check confirms every field persisted.",
+    "title": "Create and update records",
+    "tagline": "Create and update records. JSN reads changes back and warns when a field was not saved. Add --strict to exit with an error on a mismatch.",
     "commands": [
       {
         "cmd": "jsn incidents create --description \"Demo: read me in the hero\" --data '{\"urgency\":\"3\",\"impact\":\"3\"}'",
-        "what": "Create an incident with fields"
+        "what": "Create an incident with field values"
       },
       {
         "cmd": "jsn records create --table incident --data '{\"short_description\":\"...\"}'",
-        "what": "Any table"
+        "what": "Create a record in any table"
       }
     ],
     "demo": "create",
     "group": "Change",
     "canonicalSlug": "servicenow-cli-create-update-records",
-    "seoTitle": "Create and update ServiceNow records from the CLI",
-    "seoDescription": "Create and update ServiceNow records from the terminal with explicit fields and write-back verification.",
+    "seoTitle": "Create and update ServiceNow records from the command line",
+    "seoDescription": "Create and update ServiceNow records from the terminal. Set explicit fields and use write-back verification.",
     "seoQuery": "How do I create or update a ServiceNow record from the command line?",
     "demoText": "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n  ⚠  Default update set in scope [x_8821_test]\n  Changes are contained to this scope, but a named\n  update set is still recommended for tracking.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\nCreated incidents INC0010019\n\n\nINC0010019 (incident)\n\n─ Core ─\n  number:  INC0010019\n  sys_id:  3b753e3c83be8f10f7bfc670ceaad3e7\n  sys_class_name:  incident\n  state:  1\n  active:  true\n  short_description:  Demo: read me in the hero\n  description:  \n  priority:  5\n  urgency:  3\n  impact:  3\n\n─ People ─\n  opened_by:  6816f79cc0a8016401c5a33be04be441\n\n─ Status ─\n  approval:  not requested\n  escalation:  0\n  made_sla:  true\n\n─ Dates & Times ─\n  opened_at:  2026-08-17 03:13:22\n  sys_created_on:  2026-08-17 03:13:22\n\n  → view: jsn inc show INC0010019 — View the new incidents\n"
   },
   {
     "id": "catalog-create",
-    "title": "Catalog item one-liner",
-    "tagline": "Create a catalog item with its variables in a single command.",
+    "title": "Create a catalog item",
+    "tagline": "Create a catalog item and its variables in one command.",
     "commands": [
       {
         "cmd": "jsn catalogitems create --name \"Demo Hero Laptop\" --variable \"model:string:Model\"",
-        "what": "Item + variables, one shot"
+        "what": "Create the item and its variables in one command"
       },
       {
         "cmd": "jsn catalogitems show <id>",
-        "what": "See the item with variables resolved"
+        "what": "Show the item with its variables resolved"
       }
     ],
     "demo": "catalog-create",
     "group": "Change",
     "canonicalSlug": "servicenow-catalog-create",
-    "seoTitle": "Catalog item one-liner",
-    "seoDescription": "Create a catalog item with its variables in a single command.",
+    "seoTitle": "Create a catalog item",
+    "seoDescription": "Create a catalog item and its variables in one command.",
     "seoQuery": "What can JSN do for this ServiceNow workflow?",
     "demoText": "Created: Demo Hero Laptop (1 variable(s))\n"
   },
   {
     "id": "delete",
-    "title": "Delete records, safely",
-    "tagline": "Read-only by default. Deletes need --force; read-only profiles block writes entirely.",
+    "title": "Delete records safely",
+    "tagline": "Delete a record after approval. Read-only profiles block writes. Check the command's help for confirmation options.",
     "commands": [
       {
         "cmd": "jsn records delete --table incident --sys-id <id>",
-        "what": "Deletes are blocked without --force"
+        "what": "Delete one record. With confirmations enabled, the command asks for approval in a terminal."
       },
       {
         "cmd": "jsn records delete --table incident --sys-id <id> --force",
-        "what": "Force flag skips the confirmation"
+        "what": "Delete without a confirmation prompt. Use --force only after approval."
       }
     ],
     "demo": "delete",
     "group": "Change",
     "canonicalSlug": "safe-servicenow-record-deletion-cli",
-    "seoTitle": "Safely delete ServiceNow records from the CLI",
-    "seoDescription": "Delete ServiceNow records with confirmation gates, force flags, and read-only profiles that block destructive commands.",
-    "seoQuery": "How can I safely delete ServiceNow records from a terminal?",
+    "seoTitle": "Delete ServiceNow records safely",
+    "seoDescription": "Delete ServiceNow records with confirmation prompts and force flags. Read-only profiles block destructive commands.",
+    "seoQuery": "How do I delete ServiceNow records safely from the command line?",
     "demoText": "Error: Delete record from incident (57e8723483fe8f10f7bfc670ceaad3aa) — confirmation required. Pass --force to skip, or set skip_confirmations on the profile to disable prompts.\n\nThis is a destructive action. Ask your user to confirm, then re-run:\n  jsn records delete --force\nOr set skip_confirmations on the profile to disable prompts:\n  jsn auth login <instance> --skip-confirmations\n\n$ jsn records delete --table incident --sys-id 57e8723483fe8f10f7bfc670ceaad3aa --force\nDeleted record from incident\n"
   },
   {
     "id": "bulk",
     "title": "Bulk operations",
-    "tagline": "Update thousands of records by query. Dry-run by default — preview before you commit.",
+    "tagline": "Preview a bulk update by query without writing. Add --execute to apply the changes.",
     "commands": [
       {
         "cmd": "jsn records bulk --table incident --query \"active=true\" --set '{\"state\":\"2\"}'",
-        "what": "Dry-run: shows the count + sample first"
+        "what": "Preview the count and a sample without writing"
       },
       {
         "cmd": "jsn records bulk ... --execute",
-        "what": "Commit after reviewing"
+        "what": "Apply the update after you review the preview"
       }
     ],
     "demo": "bulk",
     "group": "Change",
     "canonicalSlug": "servicenow-cli-bulk-operations",
-    "seoTitle": "Bulk ServiceNow record operations",
-    "seoDescription": "Run controlled bulk updates and deletes against ServiceNow tables with explicit queries and safety checks.",
+    "seoTitle": "Run bulk ServiceNow record operations",
+    "seoDescription": "Run bulk updates and deletes against ServiceNow tables. Use explicit queries and safety checks.",
     "seoQuery": "How do I perform bulk ServiceNow updates from the command line?",
     "demoText": "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n  ⚠  Default update set in scope [x_8821_test]\n  Changes are contained to this scope, but a named\n  update set is still recommended for tracking.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\nDry run: 40 record(s) in incident would be updated\n"
   },
   {
     "id": "cmdb",
-    "title": "CMDB relationship traversal",
-    "tagline": "Walk the dependency graph: parents above, children below, cycles collapsed.",
+    "title": "CMDB relationships",
+    "tagline": "Traverse the dependency graph. Parents appear above children. The command collapses cycles.",
     "commands": [
       {
         "cmd": "jsn cmdb relationships --ci <sys_id>",
-        "what": "BFS traversal, zero deps"
+        "what": "Follow relationships from one configuration item"
       },
       {
         "cmd": "jsn cmdb relationships --ci <sys_id> --depth 5 --type \"Depends on\"",
-        "what": "Depth, type, class filters"
+        "what": "Filter by depth, relationship type, and class"
       }
     ],
     "demo": "cmdb",
     "group": "Explore",
     "canonicalSlug": "servicenow-cmdb-relationship-traversal",
-    "seoTitle": "Traverse ServiceNow CMDB relationships from the CLI",
-    "seoDescription": "Follow ServiceNow CMDB relationships from the terminal to inspect connected configuration items and dependencies.",
-    "seoQuery": "How do I inspect ServiceNow CMDB relationships without clicking through forms?",
+    "seoTitle": "Inspect ServiceNow CMDB relationships from the command line",
+    "seoDescription": "Follow CMDB relationships from the terminal to inspect connected configuration items and dependencies.",
+    "seoQuery": "How do I inspect ServiceNow CMDB relationships from the command line?",
     "demoText": "CMDB: ThinkStation S20 (Computer)\nSys ID: 01a9ec0d3790200044e0bfc8bcbe5dc3\n────────────────────────────────────────────────────────\n▶ RELATIONSHIPS (23)\n────────────────────────────────────────────────────────\n▶ PARENTS\n  (none)\n\n**YOU ARE HERE** ThinkStation S20 (Computer)\n\n▶ CHILDREN\n└─ ↓ Blackberry (Service) — Applicative Flow To::Applicative Flow From\n   ├─ ↓ Email (Service) — Depends on::Used by\n   │  ├─ ↓ IronMail-SD-01 (Email Server) — Depends on::Used by\n   │  ├─ ↓ IronMail-SD-02 (Email Server) — Depends on::Used by\n   │  └─ ↓ EXCHANGE-NY-02 (Email Server) — Depends on::Used by\n   └─ ↓ INSIGHT-NY-03 (Server) — Depends on::Used by\n\n\n  → show: jsn cmdb show 01a9ec0d3790200044e0bfc8bcbe5dc3 — Full record for the root CI\n  → impact: jsn cmdb relationships --ci 01a9ec0d3790200044e0bfc8bcbe5dc3 --impact — Impact analysis: upstream only\n  → deeper: jsn cmdb relationships --ci 01a9ec0d3790200044e0bfc8bcbe5dc3 --depth 5 — Traverse deeper (max depth 5)\n  → filter: jsn cmdb relationships --ci 01a9ec0d3790200044e0bfc8bcbe5dc3 --type \"<rel type>\" --class \"<ci class>\" — Filter by relationship type or CI class\n"
   },
   {
     "id": "flows",
-    "title": "Flow subflow context",
-    "tagline": "See the whole flow structure — triggers, actions, nested subflows.",
+    "title": "Flow and subflow context",
+    "tagline": "Show the full flow structure, including triggers, actions, and nested subflows.",
     "commands": [
       {
         "cmd": "jsn flows show \"Service Catalog item request\"",
-        "what": "Flow structure with subflow expansion"
+        "what": "Show flow structure and expand subflows"
       }
     ],
     "docs": "guides/flows.md",
     "demo": "flows",
     "group": "Automate",
     "canonicalSlug": "servicenow-flow-subflow-context",
-    "seoTitle": "Flow subflow context",
-    "seoDescription": "See the whole flow structure — triggers, actions, nested subflows.",
+    "seoTitle": "Flow and subflow context",
+    "seoDescription": "Show the full flow structure, including triggers, actions, and nested subflows.",
     "seoQuery": "What can JSN do for this ServiceNow workflow?",
     "demoText": "Flow: Service Catalog item request\n\n  Status: Active | Version: 2\n  Sys ID: 30f3d26187e92300e0ef0cf888cb0b91\n  Link: https://example.service-now.com/sys_hub_flow.do?sys_id=30f3d26187e92300e0ef0cf888cb0b91\n\n▶ TRIGGER\n──────────────────────────────────────────────────\n  Name: Service Catalog\n  Type: Service Catalog\n\n⚡ FLOW STRUCTURE\n──────────────────────────────────────────────────\n1. ↪ Requested Item Manager Approval\n   1. Ask For Approval\n     Record: {{subflow.requested_item}}\n     Table: Requested Item\n     Approval Field: approval\n     Journal Field: approval_history\n     Rules: ApprovesAnyU[{{subflow.requested_item.requested_for.manager}}]OrRejectsAnyU[{{subflow.requested_item.requested_for.manager}}]\n     Due Date: {\"action\":\"none\",\"date_type\":\"actual\",\"date\":\"{{}}\",\"duration\":1,\"duration_type\":\"days\",\"schedule\":\"\",\"schedule_label\":\"\"}\n"
   },
   {
     "id": "catalog",
     "title": "Catalog variables",
-    "tagline": "A request item with its variables resolved — plain REST doesn't do this.",
+    "tagline": "Show a request item with its catalog variables resolved. A plain REST call does not resolve these variables.",
     "commands": [
       {
         "cmd": "jsn requests show RITM0010001",
-        "what": "Request with catalog variables"
+        "what": "Show a request with its catalog variables"
       }
     ],
     "demo": "catalog",
     "group": "Explore",
     "canonicalSlug": "servicenow-catalog-variables",
     "seoTitle": "Catalog variables",
-    "seoDescription": "A request item with its variables resolved — plain REST doesn't do this.",
+    "seoDescription": "Show a request item with its catalog variables resolved. A plain REST call does not resolve these variables.",
     "seoQuery": "What can JSN do for this ServiceNow workflow?",
     "demoText": "Request RITM0010001\n\n\nRITM0010001 (Requested Item)\n\n─ Core ─\n  number:  RITM0010001\n  sys_id:  02dedb44839e8b10f7bfc670ceaad36c\n  sys_class_name:  Requested Item\n  state:  Open\n  active:  true\n  short_description:  Submit a nulledge knowledge speaking session\n  description:  \n  priority:  4 - Low\n  urgency:  3 - Low\n  impact:  3 - Low\n\n─ People ─\n  opened_by:  System Administrator\n\n─ Status ─\n  approval:  Approved\n  approval_set:  2026-07-20 18:47:16\n  escalation:  Normal\n  made_sla:  true\n\n─ Dates & Times ─\n  opened_at:  2026-07-20 18:47:11\n  sys_created_on:  2026-07-20 18:47:11\n  sys_updated_on:  2026-07-20 18:47:16\n  due_date:  2026-07-22 18:47:11\n  sla_due:  UNKNOWN\n  activity_due:  UNKNOWN\n\n─ System ─\n  sys_domain:  global\n  sys_domain_path:  /\n  sys_created_by:  admin\n  sys_updated_by:  system\n  sys_mod_count:  2\n\n─ Other ─\n  backordered:  false\n  billable:  false\n  business_duration:  \n  business_service:  \n  calendar_duration:  \n  cat_item:  Knowledge Speaking Session\n  close_notes:  \n  cmdb_ci:  \n  comments:  \n  comments_and_work_notes:  \n  company:  \n  configuration_item:  \n  contact_type:  \n  context:  \n  contract:  \n  correlation_display:  \n  correlation_id:  \n  delivery_plan:  DEFAULT\n  delivery_task:  \n  estimated_delivery:  \n  flow_context:  \n  follow_up:  \n  group_list:  \n  knowledge:  false\n  location:  \n  order:  \n  order_guide:  \n  parent:  \n  price:  $0.00\n  quantity:  1\n  reassignment_count:  0\n  recurring_frequency:  \n  recurring_price:  $0.00\n  request:  REQ0010001\n  requested_for:  System Administrator\n  route_reason:  \n  sc_catalog:  \n  service_offering:  \n  skills:  \n  stage:  Assess or Scope Task\n  task_effective_number:  RITM0010001\n  task_for:  \n  time_worked:  \n  universal_request:  \n  upon_approval:  Proceed to Next Task\n  upon_reject:  Cancel all future Tasks\n  user_input:  \n  work_notes:  \n  work_notes_list:  \n\n─ Catalog Variables ─\n  Topic:  Moveworks!  What is Slate?  He can tell you!\n  Speaker:  Teo\n\nLink:  https://example.service-now.com/requested_item.do?sys_id=02dedb44839e8b10f7bfc670ceaad36c\n\n\n  → update: jsn req update RITM0010001 --data '{...}' — Update this request\n  → list: jsn req list — Back to all requests\n"
   },
   {
     "id": "updatesets",
-    "title": "Update set handling",
-    "tagline": "List, set, complete, ignore — and export any set to XML.",
+    "title": "Manage update sets",
+    "tagline": "List, select, complete, and ignore update sets. Export any set to XML.",
     "commands": [
       {
         "cmd": "jsn updatesets list",
-        "what": "See every set and its state"
+        "what": "List update sets and show each state"
       },
       {
         "cmd": "jsn updatesets complete \"My Set\" --notes \"Fixed validation\"",
-        "what": "Complete a set with notes in its Description"
+        "what": "Complete an update set and add notes to its Description field"
       },
       {
         "cmd": "jsn updatesets export \"My Set\" --out set.xml",
-        "what": "Export to XML via the fluent endpoint"
+        "what": "Save an update set as an XML file"
       }
     ],
     "docs": "guides/updatesets.md",
     "demo": "updatesets",
     "group": "Change",
     "canonicalSlug": "servicenow-update-set-cli",
-    "seoTitle": "Manage ServiceNow update sets from the CLI",
-    "seoDescription": "Inspect, select, complete, and export ServiceNow update sets while making changes from the terminal.",
+    "seoTitle": "Manage ServiceNow update sets from the command line",
+    "seoDescription": "List, select, complete, and export ServiceNow update sets from the terminal.",
     "seoQuery": "How do I manage a ServiceNow update set from the command line?",
     "demoText": "3 update set(s)\n\n\nname                            state       application           application.scope\n------------------------------  ----------  --------------------  --------------------\nExample Export Test C             In prog...  test                  x_8821_test\nExample Export Test B             In prog...  test                  x_8821_test\nExample Export Test A             Complete    test                  x_8821_test\n"
   },
   {
     "id": "updatesets-complete",
     "title": "Update set completion notes",
-    "tagline": "Completing a set records what changed, in the set's own Description.",
+    "tagline": "When you complete an update set, record what changed in the set's Description field.",
     "commands": [
       {
         "cmd": "jsn updatesets complete \"My Set\" --notes \"Fixed validation\"",
-        "what": "Complete a named set with notes"
+        "what": "Complete a named update set with notes"
       },
       {
         "cmd": "jsn updatesets complete --notes \"Fixed validation\" --json",
-        "what": "Complete the current set, machine-readable"
+        "what": "Complete the current update set and return JSON"
       }
     ],
     "screens": [
@@ -344,54 +344,54 @@
     "group": "Explore",
     "canonicalSlug": "servicenow-update-set-completion-notes",
     "seoTitle": "Complete a ServiceNow update set with notes",
-    "seoDescription": "Record what changed when you complete a ServiceNow update set, keeping the notes in the set's Description field.",
+    "seoDescription": "Record what changed when you complete a ServiceNow update set. JSN stores the notes in the set's Description field.",
     "seoQuery": "How do I complete a ServiceNow update set from the command line?",
     "demoText": ""
   },
   {
     "id": "atf",
-    "title": "ATF test execution",
-    "tagline": "Discover tests and suites, run them, and poll results.",
+    "title": "Run ATF tests",
+    "tagline": "Find and run ATF tests and test suites. Wait for results and inspect failures.",
     "commands": [
       {
         "cmd": "jsn atf list",
-        "what": "Find tests"
+        "what": "Find ATF tests"
       },
       {
         "cmd": "jsn atf run <test_sys_id>",
-        "what": "Run + poll (confirm-gated)"
+        "what": "Run a test and wait for its result"
       }
     ],
     "demo": "atf",
     "group": "Verify",
     "canonicalSlug": "servicenow-atf-test-execution-cli",
-    "seoTitle": "Run ServiceNow ATF tests from the CLI",
-    "seoDescription": "Discover and execute ServiceNow Automated Test Framework tests from the terminal and inspect their results.",
-    "seoQuery": "How do I run ServiceNow ATF tests from a terminal?",
+    "seoTitle": "Run ServiceNow ATF tests from the command line",
+    "seoDescription": "Find and run Automated Test Framework tests from the terminal. Inspect the results.",
+    "seoQuery": "How do I run ServiceNow ATF tests from the command line?",
     "demoText": "3 record(s)\n\n\nname                            sys_class_name        active                sys_updated_on          \n------------------------------  --------------------  --------------------  ----------------------  \nSKILLS MGMT: Skill level in...  Test                  false                 2019-11-23 23:13:07     \nCHG:High Risk With Ui Actio...  Test                  false                 2019-09-12 06:32:32     \nRecordAction With Mappings      Test                  true                  2016-07-18 15:17:04\n"
   },
   {
     "id": "scripts",
-    "title": "Background script execution",
-    "tagline": "Run GlideScript on the instance from your terminal.",
+    "title": "Run background scripts",
+    "tagline": "Run GlideScript on the ServiceNow instance from your terminal.",
     "commands": [
       {
         "cmd": "jsn eval --script 'gs.info(\"hello\");'",
-        "what": "Execute on the instance, session + CSRF handled"
+        "what": "Run the script on the instance. JSN handles the session and CSRF token."
       }
     ],
     "demo": "scripts",
     "group": "Automate",
     "canonicalSlug": "servicenow-background-scripts",
-    "seoTitle": "Background script execution",
-    "seoDescription": "Run GlideScript on the instance from your terminal.",
+    "seoTitle": "Run background scripts",
+    "seoDescription": "Run GlideScript on the ServiceNow instance from your terminal.",
     "seoQuery": "What can JSN do for this ServiceNow workflow?",
     "demoText": "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n  ⚠  Default update set in scope [x_8821_test]\n  Changes are contained to this scope, but a named\n  update set is still recommended for tracking.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\nScript executed ⚠️ Records without explicit sys_scope will land in global. Use $scopeSysId variable.\n\n\n  → eval: jsn eval --script '...' — Execute a background script on the ServiceNow instance\n"
   },
   {
     "id": "performance",
-    "title": "Performance capture and comparison",
-    "tagline": "Save read-only performance snapshots locally, then compare two runs.",
+    "title": "Capture and compare performance",
+    "tagline": "Save read-only performance snapshots locally. Compare two saved captures.",
     "commands": [
       {
         "cmd": "jsn perf capture --label baseline",
@@ -399,7 +399,7 @@
       },
       {
         "cmd": "jsn perf show RUN_ID",
-        "what": "Display the saved capture and its collectors"
+        "what": "Show a saved capture and its collectors"
       },
       {
         "cmd": "jsn perf compare RUN_A RUN_B",
@@ -423,8 +423,8 @@
     "group": "Diagnose",
     "canonicalSlug": "servicenow-performance-capture-cli",
     "seoTitle": "Capture and compare ServiceNow performance",
-    "seoDescription": "Capture repeatable ServiceNow performance snapshots and compare runs from the JSN command line.",
-    "seoQuery": "How do I capture and compare ServiceNow performance from the CLI?",
+    "seoDescription": "Capture ServiceNow performance snapshots and compare two runs from the command line.",
+    "seoQuery": "How do I capture and compare ServiceNow performance from the command line?",
     "demoText": ""
   },
   {
@@ -434,7 +434,7 @@
     "commands": [
       {
         "cmd": "jsn platform health --all-nodes",
-        "what": "Read node and platform health"
+        "what": "Show node and platform health"
       }
     ],
     "screens": [
@@ -445,19 +445,19 @@
     ],
     "group": "Diagnose",
     "canonicalSlug": "servicenow-platform-health-cli",
-    "seoTitle": "Check ServiceNow platform health from the CLI",
-    "seoDescription": "Inspect ServiceNow nodes, queues, sessions, semaphores, memory pressure, and transaction health from one terminal command.",
+    "seoTitle": "Check ServiceNow platform health from the command line",
+    "seoDescription": "Inspect nodes, queues, sessions, semaphores, memory pressure, and transaction health from one command.",
     "seoQuery": "How do I check ServiceNow instance health from the command line?",
     "demoText": ""
   },
   {
     "id": "transactions",
     "title": "Transaction summaries",
-    "tagline": "Group transaction counts and response times by transaction type.",
+    "tagline": "Group transaction counts and response times by type.",
     "commands": [
       {
         "cmd": "jsn transactions --query 'sys_created_on>=javascript:gs.daysAgoStart(1)'",
-        "what": "Summarize count, average, minimum, and maximum response time"
+        "what": "Summarize transaction count and minimum, average, and maximum response time"
       }
     ],
     "screens": [
@@ -469,22 +469,22 @@
     "group": "Diagnose",
     "canonicalSlug": "servicenow-transaction-summaries",
     "seoTitle": "Transaction summaries",
-    "seoDescription": "Group transaction counts and response times by transaction type.",
+    "seoDescription": "Group transaction counts and response times by type.",
     "seoQuery": "What can JSN do for this ServiceNow workflow?",
     "demoText": ""
   },
   {
     "id": "logs",
-    "title": "System log monitoring",
-    "tagline": "Query system logs or follow new entries from the terminal.",
+    "title": "Monitor system logs",
+    "tagline": "Query system logs and follow new entries from the terminal.",
     "commands": [
       {
         "cmd": "jsn logs list --limit 3",
-        "what": "Find matching log entries"
+        "what": "Find log entries that match a query"
       },
       {
         "cmd": "jsn logs follow --level error --tail 3 --interval 500",
-        "what": "Tail new errors until stopped"
+        "what": "Follow new error entries until you stop the command"
       }
     ],
     "screens": [
@@ -499,23 +499,23 @@
     ],
     "group": "Diagnose",
     "canonicalSlug": "servicenow-system-log-monitoring-cli",
-    "seoTitle": "Monitor ServiceNow system logs from the CLI",
-    "seoDescription": "List and inspect ServiceNow system log entries from the terminal to diagnose warnings and failures.",
-    "seoQuery": "How do I monitor ServiceNow system logs from a terminal?",
+    "seoTitle": "Monitor ServiceNow system logs from the command line",
+    "seoDescription": "List and inspect system log entries from the terminal to diagnose warnings and failures.",
+    "seoQuery": "How do I monitor ServiceNow system logs from the command line?",
     "demoText": ""
   },
   {
     "id": "codesearch",
     "title": "ServiceNow code search",
-    "tagline": "Search code across ServiceNow artifacts and application scopes.",
+    "tagline": "Search code in ServiceNow artifacts and application scopes.",
     "commands": [
       {
         "cmd": "jsn codesearch search GlideAjax --limit 5",
-        "what": "Search script and client-side artifacts"
+        "what": "Search scripts and client-side artifacts"
       },
       {
         "cmd": "jsn codesearch search approval --scope x_my_app --limit 5",
-        "what": "Restrict a search to an application scope"
+        "what": "Search within one application scope"
       }
     ],
     "docs": "features/servicenow-code-search-cli.md",
@@ -531,15 +531,15 @@
     ],
     "group": "Explore",
     "canonicalSlug": "servicenow-code-search-cli",
-    "seoTitle": "Search ServiceNow application code from the CLI",
-    "seoDescription": "Search ServiceNow scripts, script includes, business rules, and other application code from the terminal.",
+    "seoTitle": "Search ServiceNow application code from the command line",
+    "seoDescription": "Search scripts, script includes, business rules, and other application code from the terminal.",
     "seoQuery": "How do I search ServiceNow application code from the command line?",
     "demoText": ""
   },
   {
     "id": "snippets",
     "title": "Saved query snippets",
-    "tagline": "Save a table query locally and run it again against the active profile.",
+    "tagline": "Save a table query locally. Run it again against the active profile.",
     "commands": [
       {
         "cmd": "jsn snippets save docs-open-inc --table incident --query 'active=true'",
@@ -547,7 +547,7 @@
       },
       {
         "cmd": "jsn snippets run docs-open-inc",
-        "what": "Run the saved query against ServiceNow"
+        "what": "Run the saved query against the active profile"
       }
     ],
     "screens": [
@@ -563,19 +563,19 @@
     "group": "Explore",
     "canonicalSlug": "servicenow-snippets",
     "seoTitle": "Saved query snippets",
-    "seoDescription": "Save a table query locally and run it again against the active profile.",
+    "seoDescription": "Save a table query locally. Run it again against the active profile.",
     "seoQuery": "What can JSN do for this ServiceNow workflow?",
     "demoText": ""
   },
   {
     "id": "record-tools",
     "docs": "guides/records.md",
-    "title": "Record tools beyond CRUD",
-    "tagline": "Work with attachments, aggregates, and table inspection alongside normal record queries.",
+    "title": "Record attachments, aggregates, and inspection",
+    "tagline": "List and manage attachments, aggregate records, and inspect a record or table.",
     "commands": [
       {
         "cmd": "jsn records attachments --help",
-        "what": "List, inspect, and add record attachments"
+        "what": "List, inspect, download, and add record attachments"
       },
       {
         "cmd": "jsn records aggregate --table incident --count",
@@ -602,15 +602,15 @@
     ],
     "group": "Explore",
     "canonicalSlug": "servicenow-record-tools",
-    "seoTitle": "Record tools beyond CRUD",
-    "seoDescription": "Work with attachments, aggregates, and table inspection alongside normal record queries.",
+    "seoTitle": "Record attachments, aggregates, and inspection",
+    "seoDescription": "List and manage attachments, aggregate records, and inspect a record or table.",
     "seoQuery": "What can JSN do for this ServiceNow workflow?",
     "demoText": ""
   },
   {
     "id": "scopes-domains",
     "title": "Scopes and domain separation",
-    "tagline": "Control application scope and domain context alongside update sets.",
+    "tagline": "Set application scope and domain context for your work with update sets.",
     "commands": [
       {
         "cmd": "jsn scopes list --limit 3",
@@ -634,7 +634,7 @@
     "group": "Change",
     "canonicalSlug": "servicenow-scopes-domain-separation",
     "seoTitle": "Scopes and domain separation",
-    "seoDescription": "Control application scope and domain context alongside update sets.",
+    "seoDescription": "Set application scope and domain context for your work with update sets.",
     "seoQuery": "What can JSN do for this ServiceNow workflow?",
     "demoText": ""
   },
@@ -642,7 +642,7 @@
     "id": "flow-operations",
     "docs": "guides/flows.md",
     "title": "Flow operations and diagnostics",
-    "tagline": "Inspect executions, check status, diagnose flows, and manage their lifecycle.",
+    "tagline": "Inspect flow runs and check whether the instance supports flow publishing.",
     "commands": [
       {
         "cmd": "jsn flows executions --limit 3",
@@ -665,14 +665,14 @@
     ],
     "group": "Diagnose",
     "canonicalSlug": "servicenow-flow-debugging-cli",
-    "seoTitle": "Inspect and diagnose ServiceNow flows from the CLI",
-    "seoDescription": "Inspect ServiceNow flows, actions, executions, and diagnostics without navigating the Flow Designer UI.",
-    "seoQuery": "How do I inspect or debug ServiceNow flows from a terminal?",
+    "seoTitle": "Inspect and diagnose ServiceNow flows from the command line",
+    "seoDescription": "Inspect flows, actions, executions, and diagnostics from the terminal. You do not need to open Flow Designer.",
+    "seoQuery": "How do I inspect or debug ServiceNow flows from the command line?",
     "demoText": ""
   },
   {
     "id": "form-behavior",
-    "title": "Form and UI behavior inspection",
+    "title": "Inspect forms and UI behavior",
     "tagline": "Inspect form layouts, client scripts, and UI policies from the terminal.",
     "commands": [
       {
@@ -681,11 +681,11 @@
       },
       {
         "cmd": "jsn clientscripts list --query 'nameLIKEincident' --limit 3",
-        "what": "Find client scripts affecting a table"
+        "what": "Find client scripts whose names contain incident"
       },
       {
         "cmd": "jsn uipolicies list --query 'nameLIKEincident' --limit 3",
-        "what": "Find UI policies affecting a table"
+        "what": "Find UI policies whose names contain incident"
       }
     ],
     "screens": [
@@ -704,7 +704,7 @@
     ],
     "group": "Explore",
     "canonicalSlug": "servicenow-form-ui-behavior",
-    "seoTitle": "Form and UI behavior inspection",
+    "seoTitle": "Inspect forms and UI behavior",
     "seoDescription": "Inspect form layouts, client scripts, and UI policies from the terminal.",
     "seoQuery": "What can JSN do for this ServiceNow workflow?",
     "demoText": ""
@@ -751,12 +751,12 @@
   {
     "id": "metadata",
     "docs": "guides/output.md",
-    "title": "Schema and platform metadata",
+    "title": "Tables, columns, and platform metadata",
     "tagline": "Inspect tables, columns, relationships, script includes, and instance properties.",
     "commands": [
       {
         "cmd": "jsn tables list --limit 3",
-        "what": "Discover tables"
+        "what": "List tables"
       },
       {
         "cmd": "jsn columns list --query 'name=incident' --limit 5",
@@ -783,7 +783,7 @@
     ],
     "group": "Explore",
     "canonicalSlug": "servicenow-schema-platform-metadata",
-    "seoTitle": "Schema and platform metadata",
+    "seoTitle": "Tables, columns, and platform metadata",
     "seoDescription": "Inspect tables, columns, relationships, script includes, and instance properties.",
     "seoQuery": "What can JSN do for this ServiceNow workflow?",
     "demoText": ""
@@ -791,33 +791,33 @@
   {
     "id": "upgrade-preparation",
     "title": "Read-only upgrade preparation",
-    "tagline": "Collect platform and Store evidence for an AI-assisted upgrade briefing without changing the instance.",
+    "tagline": "Collect platform and Store evidence for an AI-assisted upgrade briefing. The commands do not change the instance.",
     "docs": "features/servicenow-upgrade-preparation.md",
     "commands": [
       {
         "cmd": "jsn upgrade prep --profile production --format markdown",
-        "what": "Discover local targets, existing evidence and human review gaps"
+        "what": "Find local targets, existing evidence, and gaps that need human review"
       },
       {
         "cmd": "jsn upgrade prep --profile production --related-profile test --get data.sources",
-        "what": "Read exact evidence references, including an explicitly related lower environment"
+        "what": "Read exact evidence references, including one explicitly related lower environment"
       }
     ],
     "group": "Explore",
     "canonicalSlug": "servicenow-upgrade-preparation",
     "seoTitle": "Read-only upgrade preparation",
-    "seoDescription": "Collect platform and Store evidence for an AI-assisted upgrade briefing without changing the instance.",
+    "seoDescription": "Collect platform and Store evidence for an AI-assisted upgrade briefing. The commands do not change the instance.",
     "seoQuery": "What can JSN do for this ServiceNow workflow?",
     "demoText": ""
   },
   {
     "id": "rest",
-    "title": "Raw REST escape hatch",
-    "tagline": "Call a ServiceNow REST endpoint when no specific command exists.",
+    "title": "Call raw REST endpoints",
+    "tagline": "Call a ServiceNow REST endpoint when no specific JSN command exists.",
     "commands": [
       {
         "cmd": "jsn rest --table incident --query 'sysparm_limit=3'",
-        "what": "Make a raw REST API request"
+        "what": "Send a raw REST API request"
       }
     ],
     "screens": [
@@ -828,9 +828,9 @@
     ],
     "group": "Extend",
     "canonicalSlug": "servicenow-rest-api-cli",
-    "seoTitle": "Call the ServiceNow REST API from the CLI",
-    "seoDescription": "Use JSN as a practical raw REST escape hatch when a higher-level ServiceNow command does not exist.",
-    "seoQuery": "How do I call the ServiceNow REST API from a terminal?",
+    "seoTitle": "Call the ServiceNow REST API from the command line",
+    "seoDescription": "Send a raw REST request when no specific JSN command exists.",
+    "seoQuery": "How do I call the ServiceNow REST API from the command line?",
     "demoText": ""
   }
 ]

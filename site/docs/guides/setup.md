@@ -12,7 +12,7 @@ Run the interactive setup wizard to create your first profile:
 jsn setup
 ```
 
-`jsn setup` asks for your instance URL, profile name, and authentication method (Basic, OAuth, or browser session), then verifies the connection and saves the profile.
+`jsn setup` asks for your instance URL, profile name, and authentication method (Basic, OAuth, or browser session). It then verifies the connection and saves the profile.
 
 ### Manage profiles
 
@@ -34,7 +34,7 @@ export SN_USERNAME="admin"
 export SN_PASSWORD="..."
 ```
 
-For OAuth, set `SERVICENOW_OAUTH_TOKEN` to an access token in place of the username and password; it is used when the profile has no auth method set or uses OAuth. For Bitwarden or other secret managers, inject those variables per-command rather than storing plaintext secrets in shell history.
+For OAuth, set `SERVICENOW_OAUTH_TOKEN` to an access token instead of the username and password. jsn uses it when the profile has no auth method set or uses OAuth. For Bitwarden or other secret managers, inject those variables per command rather than storing plaintext secrets in shell history.
 
 ### Slow instances and HTTP timeouts
 
@@ -46,28 +46,28 @@ JSN_HTTP_TIMEOUT=180 jsn records list --table incident   # env: the shell/CI job
 ```
 
 - Precedence is `--timeout` > `JSN_HTTP_TIMEOUT` > the built-in defaults (60s for REST, 30s for auth and browser-session verification).
-- Values are whole seconds from 1 to 86400. A bad value is a usage error before any request is sent; there is no silent fallback.
+- Values are whole seconds from 1 to 86400. A bad value is a usage error before any request is sent; jsn does not silently fall back.
 - The budget bounds the whole request, including reading the response body. Node's `fetch` has no connect-only timeout, so there is no separate connect budget: a slow TLS handshake and a slow query share the same seconds.
 - Commands that already take their own `--timeout` (`atf`, `eval`, `records watch`, background scripts) keep that meaning: it is a poll or script budget, not the HTTP budget. Set `JSN_HTTP_TIMEOUT` there when you need both.
-- A timeout is reported as `network_error` naming the effective budget; it does not mean the instance stopped working, so re-read before re-running a write.
+- jsn reports a timeout as `network_error` naming the effective budget. It does not mean the instance stopped working, so re-read before re-running a write.
 
 ### Corporate proxies
 
-`jsn` sends every request through Node's global `fetch`, so a proxy has to be enabled in the environment Node starts with — not in jsn itself:
+`jsn` sends every request through Node's global `fetch`, so you must enable a proxy in the environment Node starts with, not in jsn itself:
 
 ```bash
 NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://proxy.corp.example:8080 jsn records list --table incident
 ```
 
 - **Node 24 or newer** is required (that is already jsn's engine floor). `NODE_USE_ENV_PROXY=1` is the opt-in; `--use-env-proxy` is the same thing if you launch Node yourself.
-- `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are read once at startup. Exporting the opt-in from inside a shell that already ran `jsn`, or setting it in a script after the process starts, has no effect: put it in the shell profile or the CI job environment.
+- `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` are read once at startup. Exporting the opt-in from a shell that already ran `jsn`, or setting it in a script after the process starts, has no effect. Put it in the shell profile or the CI job environment.
 - `NO_PROXY` is a comma-separated list of hosts (or domain suffixes and `host:port` entries) that go direct. Use it for an internal instance a proxy cannot reach.
-- If `HTTP_PROXY`/`HTTPS_PROXY` is set but the opt-in is missing, a failed request says so in its hint instead of leaving you with an opaque `fetch failed`. Nothing is retried and no request behaviour changes.
+- If `HTTP_PROXY`/`HTTPS_PROXY` is set but the opt-in is missing, a failed request says so in its hint instead of leaving you with an opaque `fetch failed`. Nothing is retried and no request behavior changes.
 - Child processes have their own semantics: `curl` in the MID Server install path and the browser launch read their own proxy settings, and jsn does not control them. `jsn` also does not support PAC files, per-command proxy auth prompts, or a custom proxy agent.
 
 ## Authentication lifecycle review
 
-- **Credential storage:** Credentials and short-lived sessions are stored per profile in user-private files (`0700` directory, `0600` files on POSIX) under your global JSN config directory; symlinks and world/group-writable paths are rejected.
+- **Credential storage:** jsn stores credentials and short-lived sessions per profile in user-private files (`0700` directory, `0600` files on POSIX) under your global JSN config directory. It rejects symlinks and world/group-writable paths.
 - **Profile isolation:** Switching profiles never reuses another profile's token or cookies.
 - **No silent fallback:** If your configured auth method (OAuth, Basic, or browser session) fails, `jsn` stops and reports the error instead of silently falling back to another method.
 - **Read-only diagnostics:** `jsn auth status` never mutates instance records or credentials.

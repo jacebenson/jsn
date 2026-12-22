@@ -84,7 +84,10 @@ class AccountsTest < Minitest::Test
     Feature.all.each do |feature|
       get "/features/#{feature['canonicalSlug']}/"
       assert_equal 200, last_response.status, feature['canonicalSlug']
-      assert_includes last_response.body, 'A walkthrough is on the way.'
+      doc = Nokogiri::HTML(last_response.body)
+      assert_nil doc.at_css('.detail .video-panel'), 'features without videos must show commands without an empty video panel'
+      refute_empty doc.css('.command-example')
+      assert_includes last_response.body, 'Check --help before changing records.'
     end
     get '/features/missing-feature/'
     assert_equal 404, last_response.status

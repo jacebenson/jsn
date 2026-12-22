@@ -1,16 +1,16 @@
 [
   {
     "id": "auth",
-    "title": "Auth & setup",
-    "tagline": "The interactive setup wizard: instance, OAuth or basic, read-only mode and per-profile toggles.",
+    "title": "Authentication and setup",
+    "tagline": "Run the interactive setup wizard. Add instances, choose OAuth or basic authentication, set read-only mode, and change per-profile options.",
     "commands": [
       {
         "cmd": "jsn setup",
-        "what": "Interactive wizard: add/switch/remove/modify instances"
+        "what": "Add, switch, remove, or modify instances"
       },
       {
         "cmd": "jsn auth modify <name>",
-        "what": "Toggle read-only, skip confirmations, include counts, domain"
+        "what": "Change read-only mode, confirmation prompts, counts, and domain context"
       }
     ],
     "docs": "guides/setup.md",
@@ -52,11 +52,11 @@
   {
     "id": "skill",
     "title": "Agent skill installer",
-    "tagline": "One command drops the full playbook into any AI agent \u2014 no MCP server to stand up.",
+    "tagline": "Install the JSN agent skill for an AI agent with one command. No MCP server is needed.",
     "commands": [
       {
         "cmd": "jsn skill install",
-        "what": "Install for Hermes, Claude, Codex, Cursor, OpenCode, Copilot and more"
+        "what": "Install for Hermes, Claude, Codex, Cursor, OpenCode, Copilot, and other agents"
       }
     ],
     "docs": "guides/agents.md",
@@ -64,12 +64,12 @@
   },
   {
     "id": "docs-cli",
-    "title": "The docs, from the terminal",
-    "tagline": "Search and read the hosted ServiceNow library from your terminal. No account or local index needed.",
+    "title": "Documentation in the terminal",
+    "tagline": "Search and read hosted ServiceNow documentation from the terminal. You do not need an account or a local index.",
     "commands": [
       {
         "cmd": "jsn docs search \"GlideRecord\" --limit 5",
-        "what": "Search the hosted documentation library"
+        "what": "Search hosted ServiceNow documentation"
       },
       {
         "cmd": "jsn docs show \"api-reference/c_GlideRecordClientSideAPI.md\"",
@@ -77,82 +77,82 @@
       },
       {
         "cmd": "jsn docs status",
-        "what": "Check the shared index and sync status"
+        "what": "Check the shared index and synchronization status"
       }
     ]
   },
   {
     "id": "docs-web",
-    "title": "The docs, in the browser",
-    "tagline": "Search and read the same hosted documentation in your browser, with formatted reference pages.",
+    "title": "Documentation in the browser",
+    "tagline": "Search and read the same hosted documentation in a browser. Reference pages are formatted.",
     "commands": [
       {
         "cmd": "jsn docs search \"Flow Designer\"",
-        "what": "Find documents in the same library used by the website"
+        "what": "Search the same library that the website uses"
       }
     ]
   },
   {
     "id": "read",
     "docs": "guides/records.md",
-    "title": "Read & query records",
-    "tagline": "Any table, encoded queries, counts on every list.",
+    "title": "Read and query records",
+    "tagline": "Query ServiceNow tables with encoded queries. Include counts or return JSON for scripts.",
     "commands": [
       {
         "cmd": "jsn records list --table incident --limit 4",
-        "what": "Query any table with styled output"
+        "what": "Query any table with formatted output"
       },
       {
         "cmd": "jsn records list --table incident --query \"priority=1\" --json",
-        "what": "Encoded queries, JSON for pipes"
+        "what": "Use encoded queries and JSON output for scripts and pipes"
       }
     ],
     "demo": "read"
   },
   {
     "id": "create",
-    "title": "Create & update records",
-    "tagline": "Create records with the right fields for the table. The strict write-back check confirms every field persisted.",
+    "title": "Create and update records",
+    "tagline": "Create and update records. JSN reads changes back and warns when a field was not saved. Add --strict to exit with an error on a mismatch.",
     "commands": [
       {
         "cmd": "jsn incidents create --description \"Demo: read me in the hero\" --data '{\"urgency\":\"3\",\"impact\":\"3\"}'",
-        "what": "Create an incident with fields"
+        "what": "Create an incident with field values"
       },
       {
         "cmd": "jsn records create --table incident --data '{\"short_description\":\"...\"}'",
-        "what": "Any table"
+        "what": "Create a record in any table"
       }
     ],
     "demo": "create"
   },
   {
     "id": "catalog-create",
-    "title": "Catalog item one-liner",
-    "tagline": "Create a catalog item with its variables in a single command.",
+    "title": "Create a catalog item",
+    "tagline": "Create a catalog item and its variables in one command.",
     "commands": [
       {
         "cmd": "jsn catalogitems create --name \"Demo Hero Laptop\" --variable \"model:string:Model\"",
-        "what": "Item + variables, one shot"
+        "what": "Create the item and its variables in one command"
       },
       {
         "cmd": "jsn catalogitems show <id>",
-        "what": "See the item with variables resolved"
+        "what": "Show the item with its variables resolved"
       }
     ],
     "demo": "catalog-create"
   },
   {
     "id": "delete",
-    "title": "Delete records, safely",
-    "tagline": "Read-only by default. Deletes need --force; read-only profiles block writes entirely.",
+    "title": "Delete records safely",
+    "tagline": "Delete a record after approval. Read-only profiles block writes. Check the command's help for confirmation options.",
     "commands": [
       {
         "cmd": "jsn records delete --table incident --sys-id <id>",
-        "what": "Deletes are blocked without --force"
+        "what": "Delete one record. With confirmations enabled, the command asks for approval in a terminal."
       },
       {
         "cmd": "jsn records delete --table incident --sys-id <id> --force",
-        "what": "Force flag skips the confirmation"
+        "what": "Delete without a confirmation prompt. Use --force only after approval."
       }
     ],
     "demo": "delete"
@@ -160,43 +160,43 @@
   {
     "id": "bulk",
     "title": "Bulk operations",
-    "tagline": "Update thousands of records by query. Dry-run by default \u2014 preview before you commit.",
+    "tagline": "Preview a bulk update by query without writing. Add --execute to apply the changes.",
     "commands": [
       {
         "cmd": "jsn records bulk --table incident --query \"active=true\" --set '{\"state\":\"2\"}'",
-        "what": "Dry-run: shows the count + sample first"
+        "what": "Preview the count and a sample without writing"
       },
       {
         "cmd": "jsn records bulk ... --execute",
-        "what": "Commit after reviewing"
+        "what": "Apply the update after you review the preview"
       }
     ],
     "demo": "bulk"
   },
   {
     "id": "cmdb",
-    "title": "CMDB relationship traversal",
-    "tagline": "Walk the dependency graph: parents above, children below, cycles collapsed.",
+    "title": "CMDB relationships",
+    "tagline": "Traverse the dependency graph. Parents appear above children. The command collapses cycles.",
     "commands": [
       {
         "cmd": "jsn cmdb relationships --ci <sys_id>",
-        "what": "BFS traversal, zero deps"
+        "what": "Follow relationships from one configuration item"
       },
       {
         "cmd": "jsn cmdb relationships --ci <sys_id> --depth 5 --type \"Depends on\"",
-        "what": "Depth, type, class filters"
+        "what": "Filter by depth, relationship type, and class"
       }
     ],
     "demo": "cmdb"
   },
   {
     "id": "flows",
-    "title": "Flow subflow context",
-    "tagline": "See the whole flow structure \u2014 triggers, actions, nested subflows.",
+    "title": "Flow and subflow context",
+    "tagline": "Show the full flow structure, including triggers, actions, and nested subflows.",
     "commands": [
       {
         "cmd": "jsn flows show \"Service Catalog item request\"",
-        "what": "Flow structure with subflow expansion"
+        "what": "Show flow structure and expand subflows"
       }
     ],
     "docs": "guides/flows.md",
@@ -205,31 +205,31 @@
   {
     "id": "catalog",
     "title": "Catalog variables",
-    "tagline": "A request item with its variables resolved \u2014 plain REST doesn't do this.",
+    "tagline": "Show a request item with its catalog variables resolved. A plain REST call does not resolve these variables.",
     "commands": [
       {
         "cmd": "jsn requests show RITM0010001",
-        "what": "Request with catalog variables"
+        "what": "Show a request with its catalog variables"
       }
     ],
     "demo": "catalog"
   },
   {
     "id": "updatesets",
-    "title": "Update set handling",
-    "tagline": "List, set, complete, ignore \u2014 and export any set to XML.",
+    "title": "Manage update sets",
+    "tagline": "List, select, complete, and ignore update sets. Export any set to XML.",
     "commands": [
       {
         "cmd": "jsn updatesets list",
-        "what": "See every set and its state"
+        "what": "List update sets and show each state"
       },
       {
         "cmd": "jsn updatesets complete \"My Set\" --notes \"Fixed validation\"",
-        "what": "Complete a set with notes in its Description"
+        "what": "Complete an update set and add notes to its Description field"
       },
       {
         "cmd": "jsn updatesets export \"My Set\" --out set.xml",
-        "what": "Export to XML via the fluent endpoint"
+        "what": "Save an update set as an XML file"
       }
     ],
     "docs": "guides/updatesets.md",
@@ -238,15 +238,15 @@
   {
     "id": "updatesets-complete",
     "title": "Update set completion notes",
-    "tagline": "Completing a set records what changed, in the set's own Description.",
+    "tagline": "When you complete an update set, record what changed in the set's Description field.",
     "commands": [
       {
         "cmd": "jsn updatesets complete \"My Set\" --notes \"Fixed validation\"",
-        "what": "Complete a named set with notes"
+        "what": "Complete a named update set with notes"
       },
       {
         "cmd": "jsn updatesets complete --notes \"Fixed validation\" --json",
-        "what": "Complete the current set, machine-readable"
+        "what": "Complete the current update set and return JSON"
       }
     ],
     "screens": [
@@ -266,36 +266,36 @@
   },
   {
     "id": "atf",
-    "title": "ATF test execution",
-    "tagline": "Discover tests and suites, run them, and poll results.",
+    "title": "Run ATF tests",
+    "tagline": "Find and run ATF tests and test suites. Wait for results and inspect failures.",
     "commands": [
       {
         "cmd": "jsn atf list",
-        "what": "Find tests"
+        "what": "Find ATF tests"
       },
       {
         "cmd": "jsn atf run <test_sys_id>",
-        "what": "Run + poll (confirm-gated)"
+        "what": "Run a test and wait for its result"
       }
     ],
     "demo": "atf"
   },
   {
     "id": "scripts",
-    "title": "Background script execution",
-    "tagline": "Run GlideScript on the instance from your terminal.",
+    "title": "Run background scripts",
+    "tagline": "Run GlideScript on the ServiceNow instance from your terminal.",
     "commands": [
       {
         "cmd": "jsn eval --script 'gs.info(\"hello\");'",
-        "what": "Execute on the instance, session + CSRF handled"
+        "what": "Run the script on the instance. JSN handles the session and CSRF token."
       }
     ],
     "demo": "scripts"
   },
   {
     "id": "performance",
-    "title": "Performance capture and comparison",
-    "tagline": "Save read-only performance snapshots locally, then compare two runs.",
+    "title": "Capture and compare performance",
+    "tagline": "Save read-only performance snapshots locally. Compare two saved captures.",
     "commands": [
       {
         "cmd": "jsn perf capture --label baseline",
@@ -303,7 +303,7 @@
       },
       {
         "cmd": "jsn perf show RUN_ID",
-        "what": "Display the saved capture and its collectors"
+        "what": "Show a saved capture and its collectors"
       },
       {
         "cmd": "jsn perf compare RUN_A RUN_B",
@@ -332,7 +332,7 @@
     "commands": [
       {
         "cmd": "jsn platform health --all-nodes",
-        "what": "Read node and platform health"
+        "what": "Show node and platform health"
       }
     ],
     "screens": [
@@ -345,11 +345,11 @@
   {
     "id": "transactions",
     "title": "Transaction summaries",
-    "tagline": "Group transaction counts and response times by transaction type.",
+    "tagline": "Group transaction counts and response times by type.",
     "commands": [
       {
         "cmd": "jsn transactions --query 'sys_created_on>=javascript:gs.daysAgoStart(1)'",
-        "what": "Summarize count, average, minimum, and maximum response time"
+        "what": "Summarize transaction count and minimum, average, and maximum response time"
       }
     ],
     "screens": [
@@ -361,16 +361,16 @@
   },
   {
     "id": "logs",
-    "title": "System log monitoring",
-    "tagline": "Query system logs or follow new entries from the terminal.",
+    "title": "Monitor system logs",
+    "tagline": "Query system logs and follow new entries from the terminal.",
     "commands": [
       {
         "cmd": "jsn logs list --limit 3",
-        "what": "Find matching log entries"
+        "what": "Find log entries that match a query"
       },
       {
         "cmd": "jsn logs follow --level error --tail 3 --interval 500",
-        "what": "Tail new errors until stopped"
+        "what": "Follow new error entries until you stop the command"
       }
     ],
     "screens": [
@@ -387,15 +387,15 @@
   {
     "id": "codesearch",
     "title": "ServiceNow code search",
-    "tagline": "Search code across ServiceNow artifacts and application scopes.",
+    "tagline": "Search code in ServiceNow artifacts and application scopes.",
     "commands": [
       {
         "cmd": "jsn codesearch search GlideAjax --limit 5",
-        "what": "Search script and client-side artifacts"
+        "what": "Search scripts and client-side artifacts"
       },
       {
         "cmd": "jsn codesearch search approval --scope x_my_app --limit 5",
-        "what": "Restrict a search to an application scope"
+        "what": "Search within one application scope"
       }
     ],
     "docs": "features/servicenow-code-search-cli.md",
@@ -413,7 +413,7 @@
   {
     "id": "snippets",
     "title": "Saved query snippets",
-    "tagline": "Save a table query locally and run it again against the active profile.",
+    "tagline": "Save a table query locally. Run it again against the active profile.",
     "commands": [
       {
         "cmd": "jsn snippets save docs-open-inc --table incident --query 'active=true'",
@@ -421,7 +421,7 @@
       },
       {
         "cmd": "jsn snippets run docs-open-inc",
-        "what": "Run the saved query against ServiceNow"
+        "what": "Run the saved query against the active profile"
       }
     ],
     "screens": [
@@ -438,12 +438,12 @@
   {
     "id": "record-tools",
     "docs": "guides/records.md",
-    "title": "Record tools beyond CRUD",
-    "tagline": "Work with attachments, aggregates, and table inspection alongside normal record queries.",
+    "title": "Record attachments, aggregates, and inspection",
+    "tagline": "List and manage attachments, aggregate records, and inspect a record or table.",
     "commands": [
       {
         "cmd": "jsn records attachments --help",
-        "what": "List, inspect, and add record attachments"
+        "what": "List, inspect, download, and add record attachments"
       },
       {
         "cmd": "jsn records aggregate --table incident --count",
@@ -472,7 +472,7 @@
   {
     "id": "scopes-domains",
     "title": "Scopes and domain separation",
-    "tagline": "Control application scope and domain context alongside update sets.",
+    "tagline": "Set application scope and domain context for your work with update sets.",
     "commands": [
       {
         "cmd": "jsn scopes list --limit 3",
@@ -498,7 +498,7 @@
     "id": "flow-operations",
     "docs": "guides/flows.md",
     "title": "Flow operations and diagnostics",
-    "tagline": "Inspect executions, check status, diagnose flows, and manage their lifecycle.",
+    "tagline": "Inspect flow runs and check whether the instance supports flow publishing.",
     "commands": [
       {
         "cmd": "jsn flows executions --limit 3",
@@ -522,7 +522,7 @@
   },
   {
     "id": "form-behavior",
-    "title": "Form and UI behavior inspection",
+    "title": "Inspect forms and UI behavior",
     "tagline": "Inspect form layouts, client scripts, and UI policies from the terminal.",
     "commands": [
       {
@@ -531,11 +531,11 @@
       },
       {
         "cmd": "jsn clientscripts list --query 'nameLIKEincident' --limit 3",
-        "what": "Find client scripts affecting a table"
+        "what": "Find client scripts whose names contain incident"
       },
       {
         "cmd": "jsn uipolicies list --query 'nameLIKEincident' --limit 3",
-        "what": "Find UI policies affecting a table"
+        "what": "Find UI policies whose names contain incident"
       }
     ],
     "screens": [
@@ -589,12 +589,12 @@
   {
     "id": "metadata",
     "docs": "guides/output.md",
-    "title": "Schema and platform metadata",
+    "title": "Tables, columns, and platform metadata",
     "tagline": "Inspect tables, columns, relationships, script includes, and instance properties.",
     "commands": [
       {
         "cmd": "jsn tables list --limit 3",
-        "what": "Discover tables"
+        "what": "List tables"
       },
       {
         "cmd": "jsn columns list --query 'name=incident' --limit 5",
@@ -623,21 +623,27 @@
   {
     "id": "upgrade-preparation",
     "title": "Read-only upgrade preparation",
-    "tagline": "Collect platform and Store evidence for an AI-assisted upgrade briefing without changing the instance.",
+    "tagline": "Collect platform and Store evidence for an AI-assisted upgrade briefing. The commands do not change the instance.",
     "docs": "features/servicenow-upgrade-preparation.md",
     "commands": [
-      { "cmd": "jsn upgrade prep --profile production --format markdown", "what": "Discover local targets, existing evidence and human review gaps" },
-      { "cmd": "jsn upgrade prep --profile production --related-profile test --get data.sources", "what": "Read exact evidence references, including an explicitly related lower environment" }
+      {
+        "cmd": "jsn upgrade prep --profile production --format markdown",
+        "what": "Find local targets, existing evidence, and gaps that need human review"
+      },
+      {
+        "cmd": "jsn upgrade prep --profile production --related-profile test --get data.sources",
+        "what": "Read exact evidence references, including one explicitly related lower environment"
+      }
     ]
   },
   {
     "id": "rest",
-    "title": "Raw REST escape hatch",
-    "tagline": "Call a ServiceNow REST endpoint when no specific command exists.",
+    "title": "Call raw REST endpoints",
+    "tagline": "Call a ServiceNow REST endpoint when no specific JSN command exists.",
     "commands": [
       {
         "cmd": "jsn rest --table incident --query 'sysparm_limit=3'",
-        "what": "Make a raw REST API request"
+        "what": "Send a raw REST API request"
       }
     ],
     "screens": [
