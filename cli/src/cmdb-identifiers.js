@@ -8,6 +8,8 @@ import { errAPI, errNotFoundHint, errUsage, unknownTableHint } from './errors.js
 const MAX_ROWS = 2000;
 const MAX_LEVELS = 8;
 const MAX_EXPLAINED = 5;
+// A condition on a regular entry counts only while this property is true. ServiceNow ships it off, usually with no row.
+const CONDITIONS = 'glide.identification_engine.enable_identifier_optional_condition';
 const TABLES = {
   cmdb_identifier: { by: 'applies_to', fields: ['sys_id', 'name', 'applies_to', 'independent', 'active'] },
   cmdb_identifier_entry: { by: 'identifier.applies_to', fields: ['sys_id', 'identifier', 'attributes', 'order', 'table', 'condition', 'active', 'exact_count_match', 'allow_fallback', 'allow_null_attribute', 'hybrid_entry_ci_criterion_attributes'] },
@@ -90,19 +92,25 @@ function describeStep(step, nodes, path = []) {
   return next.length === 1 && !path.includes(step.parent) ? `${text}, which is ${describeStep(next[0], nodes, [...path, step.parent])}` : `${text}${next.length > 1 ? ', which has its own choice of parents' : ''}`;
 }
 
+/** Whether regular entries' conditions count: true, false, or null when the property has no row this user can read. */
+async function conditionsApply(sdk) {
+  const [row] = await read(sdk, 'sys_properties', `name=${CONDITIONS}`, ['name', 'value'], 1).catch(() => []);
+  return row ? isTrue(row.value) : null;
+}
+
 export async function showIdentifiers(sdk, name, options) {
   if (typeof name !== 'string' || !NAME.test(name)) throw errUsage('Name one CI class by its table name, for example cmdb_ci_linux_server.');
-  return readOrFail(() => walk(sdk, name, options));
+  return readOrFail(() => walk(sdk, name.toLowerCase(), options));
 }
 
 async function walk(sdk, name, { all = false } = {}) {
   const store = { read: new Set(), rules: [], dependencies: [] }, nodes = new Map(), chains = new Map(), warnings = [];
-  let level = [name];
+  let level = [name], cut = false;
   for (let depth = 1; level.length; depth++) {
-    if (depth > MAX_LEVELS) { warnings.push(`The parent chain goes deeper than ${MAX_LEVELS} levels, so ${level.join(', ')} and anything above were not read.`); break; }
+    if (depth > MAX_LEVELS) { cut = true; warnings.push(`The parent chain goes deeper than ${MAX_LEVELS} levels, so ${level.join(', ')} and anything above were not read.`); break; }
     for (const [key, chain] of await readChains(sdk, level)) chains.set(key, chain);
     if (depth === 1 && !chains.has(name)) {
-      if (!(await read(sdk, 'sys_db_object', `nameIN${name}`, ['name'], 1)).length) throw errNotFoundHint('CI class', name, unknownTableHint(name));
+      if (!(await read(sdk, 'sys_db_object', `nameIN${name}`, ['name'], 1)).length) throw errNotFoundHint('CI class', name, `${unknownTableHint(name)} A user who cannot read sys_db_object gets this answer for every class.`);
       throw errAPI(200, `The parent classes of ${name} could not be read from sys_db_object, so an inherited rule cannot be ruled out.`);
     }
     const readable = level.filter(key => chains.has(key));
@@ -124,30 +132,41 @@ async function walk(sdk, name, { all = false } = {}) {
   const steps = [...nodes.values()].flatMap(node => node.steps);
   for (const step of steps) step.parent_independent = nodes.get(step.parent)?.rule?.independent ?? null;
   const { rule, fallback } = nodes.get(name);
-  const reaches = Boolean(rule?.independent || steps.some(step => step.parent_independent));
+  // Null when nothing independent was found but part of the chain was not read.
+  const reaches = Boolean(rule?.independent || steps.some(step => step.parent_independent)) || (cut || [...nodes.values()].some(node => node.unreadable) ? null : false);
 
   for (const [key, node] of nodes) {
-    for (const passed of node.passedOver) warnings.push(`The ${passed.class} rule is inactive${passed.active ? ' (none of its entries is active)' : ''}, so it was passed over for ${key}.`);
+    for (const passed of node.passedOver) warnings.push(`The ${passed.class} rule ${!passed.active ? 'is inactive' : passed.entries.length ? 'has no active entry' : 'has no entries that you can read'}, so it was passed over for ${key}.`);
     if (node.unreadable) warnings.push(`${key} is named as a parent, but the class could not be read, so its rule is unknown.`);
-    else if (!node.rule) warnings.push(`No identification rule covers ${key}: neither the class nor any class it extends has an active one.`);
-    else if (!node.rule.independent && !node.steps.length) warnings.push(`${key} is dependent, but no containment or hosting rule covers it, so IRE cannot identify one from a payload.`);
+    else if (!node.rule) warnings.push(`No identification rule that you can read covers ${key}: neither the class nor any class it extends has an active one.`);
+    else if (!node.rule.independent && !node.steps.length) warnings.push(`${key} is dependent, but no containment or hosting rule that you can read covers it. Without one, IRE cannot identify it from a payload.`);
     for (const step of node.steps) if (!step.type) warnings.push(`The relationship type of the ${step.kind} rule between ${key} and ${step.parent} could not be read.`);
   }
   for (const cycle of findCycles(name, nodes)) warnings.push(`The parent rules form a cycle: ${cycle.join(', ')}.`);
-  if (rule && !reaches && steps.length) warnings.push(`No parent of ${name} leads to an independent class.`);
+  if (rule && reaches === false && steps.length) warnings.push(`No parent of ${name} leads to an independent class.`);
 
-  const parentRules = unique(steps.map(step => step.parent)).flatMap(key => [nodes.get(key)?.rule, ...(nodes.get(key)?.fallback || [])]).filter(Boolean);
-  const listed = [...new Map([rule, ...fallback, ...parentRules].filter(Boolean).map(item => [item.sys_id, item])).values()];
+  const ofParents = pick => unique(steps.map(step => step.parent)).flatMap(key => pick(nodes.get(key) || { fallback: [] })).filter(Boolean);
+  const parentRules = ofParents(node => [node.rule]), parentFallbacks = ofParents(node => node.fallback);
+  const listed = [...new Map([rule, ...fallback, ...parentRules, ...parentFallbacks].filter(Boolean).map(item => [item.sys_id, item])).values()];
   for (const item of listed) {
     if (item.duplicates) warnings.push(`${item.class} has ${item.duplicates + 1} active rules, and ServiceNow expects one; the first by sys_id is shown.`);
     const orders = item.entries.filter(entry => entry.active).map(entry => entry.order);
     for (const order of unique(orders.filter((value, i) => orders.indexOf(value) !== i))) warnings.push(`More than one ${item.class} entry has priority ${order}; ServiceNow tries those in random order.`);
   }
+  const conditional = listed.flatMap(item => item.entries).filter(entry => entry.condition);
+  const regular = conditional.filter(entry => entry.type === 'regular' && (all || entry.active));
+  const applies = regular.length ? await conditionsApply(sdk) : null;
+  for (const entry of conditional) entry.condition_applies = entry.type === 'regular' ? applies : true;
+  if (regular.length && !applies) warnings.push(`${applies === false ? `${CONDITIONS} is false, so IRE ignores` : `${CONDITIONS} is not set, or you cannot read it. ServiceNow's default is false, which makes IRE ignore`} the condition on a regular entry.`);
   const visible = rows => (all ? rows : rows.filter(row => row.active));
   const shape = ({ duplicates: _duplicates, active: _active, ...item }) => ({ ...item, entries: visible(item.entries), related: visible(item.related) });
   const hiddenRows = key => (all ? 0 : listed.reduce((count, item) => count + item[key].filter(row => !row.active).length, 0));
   const passedOver = [...new Map([...nodes.values()].flatMap(node => node.passedOver).map(item => [item.sys_id, item])).values()];
 
+  const ref = item => ({ class: item.class, sys_id: item.sys_id });
+  const above = [rule, ...fallback].filter(Boolean).map(item => item.sys_id);
+  const others = rows => [...new Map(rows.filter(item => !above.includes(item.sys_id)).map(item => [item.sys_id, item])).values()];
+  const main = others(parentRules);
   const own = rule?.class === name;
   const direct = nodes.get(name).steps;
   const explanation = [];
@@ -163,8 +182,10 @@ async function walk(sdk, name, { all = false } = {}) {
     rule: rule ? { ...shape(rule), inherited: !own } : null,
     fallback_rules: fallback.map(shape),
     parents: steps.map(({ level: at, class: key, kind, parent, parent_independent, defined_on, type, parentFirst, sys_id }) => ({ level: at, class: key, kind, parent, parent_independent, defined_on,
-      relationship: { type, parent: parentFirst ? parent : key, child: parentFirst ? key : parent }, sys_id })),
-    parent_rules: [...new Map(parentRules.map(item => [item.sys_id, item])).values()].map(shape),
+      relationship: { type, parent: parentFirst ? parent : key, child: parentFirst ? key : parent },
+      parent_rule: nodes.get(parent)?.rule ? ref(nodes.get(parent).rule) : null, parent_fallback_rules: (nodes.get(parent)?.fallback || []).map(ref), sys_id })),
+    parent_rules: main.map(shape),
+    parent_fallback_rules: others(parentFallbacks).filter(item => !main.includes(item)).map(shape),
     reaches_independent: reaches,
     hidden: { rules: all ? 0 : passedOver.length, entries: hiddenRows('entries'), related: hiddenRows('related') },
     ...(all && passedOver.length ? { inactive_rules: passedOver } : {}),
@@ -174,7 +195,7 @@ async function walk(sdk, name, { all = false } = {}) {
 }
 
 const entryLine = entry => `  ${String(entry.order).padStart(5)}  ${entry.attributes.join(', ')}${entry.ci_attributes ? ` + ${entry.ci_attributes.join(', ')} on the CI` : ''}${entry.type === 'regular' ? '' : `  in ${entry.table}`}${[
-  entry.condition && `when ${entry.condition}`, entry.allow_null && 'nulls allowed', entry.allow_fallback && 'may fall back', entry.exact_count && 'exact count', !entry.active && 'inactive'].filter(Boolean).map(note => `  [${note}]`).join('')}`;
+  entry.condition && `${entry.condition_applies ? 'when' : entry.condition_applies === false ? 'condition ignored:' : 'condition off by default:'} ${entry.condition}`, entry.allow_null && 'nulls allowed', entry.allow_fallback && 'may fall back', entry.exact_count && 'exact count', !entry.active && 'inactive'].filter(Boolean).map(note => `  [${note}]`).join('')}`;
 const relatedLine = entry => `  ${String(entry.order).padStart(5)}  ${entry.table}.${entry.referenced_field}: ${entry.attributes.join(', ')}${[entry.condition && `when ${entry.condition}`, entry.allow_null && 'nulls allowed', !entry.active && 'inactive'].filter(Boolean).map(note => `  [${note}]`).join('')}`;
 
 function ruleLines(title, rule) {
@@ -188,6 +209,7 @@ export function formatIdentifiers(data) {
   for (const rule of data.fallback_rules) lines.push('', ...ruleLines('Fallback rule', rule));
   if (data.parents.length) lines.push('', 'Parents, by level', ...data.parents.map(step => `  ${step.level}  ${step.class} ${VERB[step.kind]} ${step.parent}${step.parent_independent ? ' (independent)' : ''}  relationship: ${step.relationship.parent} "${step.relationship.type || 'unknown type'}" ${step.relationship.child}${step.defined_on === step.class ? '' : `  [rule on ${step.defined_on}]`}`));
   for (const rule of data.parent_rules) lines.push('', ...ruleLines('Parent rule', rule));
+  for (const rule of data.parent_fallback_rules) lines.push('', ...ruleLines('Fallback rule of a parent', rule));
   for (const rule of data.inactive_rules || []) lines.push('', ...ruleLines('Inactive rule', rule));
   const hidden = Object.entries(data.hidden).filter(([, count]) => count).map(([kind, count]) => `${count} ${kind === 'rules' ? 'rule(s)' : kind === 'entries' ? 'entry(ies)' : 'related entry(ies)'}`);
   if (hidden.length) lines.push('', `Inactive and not shown: ${hidden.join(', ')}. Add --all to see them.`);

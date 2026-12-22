@@ -53,6 +53,13 @@ test('cmdb identifiers show lists the rule that applies, own or inherited, with 
   assert.deepEqual(rule.related.map(entry => [entry.order, entry.table, entry.referenced_field, entry.attributes, entry.allow_null]), [[100, 'cmdb_key_value', 'configuration_item', ['key', 'value'], true]]);
   assert.deepEqual([linux.data.hidden, linux.data.parents, linux.data.reaches_independent], [{ rules: 1, entries: 1, related: 1 }, [], true]);
   assert.match(linux.data.warnings.join('\n'), /cmdb_ci_server rule is inactive/);
+  // A regular entry's condition counts only while a property is true, and that property usually has no row.
+  assert.deepEqual([rule.entries[1].condition_applies, linux.data.warnings.filter(text => /enable_identifier_optional_condition is not set/.test(text)).length], [null, 1]);
+  for (const [value, applies, warned] of [['false', false, 1], ['true', true, 0]]) {
+    mock.tables.set('sys_properties', [{ sys_id: hex(9), name: 'glide.identification_engine.enable_identifier_optional_condition', value }]);
+    const set = await mock.run(['cmdb', 'identifiers', 'show', 'CMDB_CI_LINUX_SERVER']);
+    assert.deepEqual([set.data.class, set.data.rule.entries[1].condition_applies, set.data.warnings.filter(text => /optional_condition/.test(text)).length], ['cmdb_ci_linux_server', applies, warned]);
+  }
   const all = await mock.run(['cmdb', 'identifiers', 'show', 'cmdb_ci_linux_server', '--all']);
   assert.deepEqual([all.data.rule.entries.map(entry => [entry.order, entry.active]), all.data.rule.related.length, all.data.hidden], [[[100, true], [200, true], [400, true], [500, false], [1000, true]], 2, { rules: 0, entries: 0, related: 0 }]);
 
@@ -65,7 +72,8 @@ test('cmdb identifiers show lists the rule that applies, own or inherited, with 
   assert.deepEqual(war.data.parents.map(step => step.relationship), [
     { type: 'Contains::Contained by', parent: 'cmdb_ci_app_server_tomcat', child: 'cmdb_ci_app_server_tomcat_war' }, { type: 'Runs on::Runs', parent: 'cmdb_ci_app_server_tomcat', child: 'cmdb_ci_hardware' },
   ]);
-  assert.deepEqual([war.data.reaches_independent, war.data.parent_rules.map(entry => entry.class), war.data.warnings], [true, ['cmdb_ci_app_server_tomcat', 'cmdb_ci_appl', 'cmdb_ci_hardware'], undefined]);
+  assert.deepEqual([war.data.reaches_independent, war.data.parent_rules.map(entry => entry.class), war.data.parent_fallback_rules.map(entry => entry.class)], [true, ['cmdb_ci_app_server_tomcat', 'cmdb_ci_hardware'], ['cmdb_ci_appl']]);
+  assert.deepEqual(war.data.parents.map(step => [step.parent_rule.class, step.parent_fallback_rules.map(entry => entry.class)]), [['cmdb_ci_app_server_tomcat', ['cmdb_ci_appl']], ['cmdb_ci_hardware', []]]);
   const human = (await mock.run(['cmdb', 'identifiers', 'show', 'cmdb_ci_app_server_tomcat_war', '--styled'])).stdout;
   assert.match(human, /contained by cmdb_ci_app_server_tomcat, which is hosted on cmdb_ci_hardware \(independent\)/);
 
@@ -76,20 +84,21 @@ test('cmdb identifiers show lists the rule that applies, own or inherited, with 
   // Dependent with nothing to depend on, and two entries that tie.
   const lonely = await mock.run(['cmdb', 'identifiers', 'show', 'cmdb_ci_lonely']);
   assert.deepEqual([lonely.exit, lonely.data.parents, lonely.data.reaches_independent], [0, [], false]);
-  assert.match(lonely.data.warnings.join('\n'), /cmdb_ci_lonely is dependent, but no containment or hosting rule covers it/);
+  assert.match(lonely.data.warnings.join('\n'), /cmdb_ci_lonely is dependent, but no containment or hosting rule that you can read covers it/);
   assert.match(lonely.data.warnings.join('\n'), /priority 100.*random order/);
 
   // ServiceNow applies a rule only when at least one of its entries is active.
   const kiosk = await mock.run(['cmdb', 'identifiers', 'show', 'cmdb_ci_kiosk']);
   assert.deepEqual([kiosk.data.rule.class, kiosk.data.hidden.rules], ['cmdb_ci_hardware', 1]);
-  assert.match(kiosk.data.warnings.join('\n'), /cmdb_ci_kiosk rule is inactive \(none of its entries is active\)/);
+  assert.match(kiosk.data.warnings.join('\n'), /cmdb_ci_kiosk rule has no active entry/);
 
   const bare = await mock.run(['cmdb', 'identifiers', 'show', 'cmdb_ci_bare']);
   assert.deepEqual([bare.exit, bare.data.rule, bare.data.reaches_independent], [0, null, false]);
-  assert.match(bare.data.warnings.join('\n'), /No identification rule covers cmdb_ci_bare/);
+  assert.match(bare.data.warnings.join('\n'), /No identification rule that you can read covers cmdb_ci_bare/);
 
   const unknown = await mock.run(['cmdb', 'identifiers', 'show', 'cmdb_ci_nope']);
   assert.equal(unknown.envelope.code, 'not_found');
+  assert.match(unknown.envelope.hint, /cannot read sys_db_object/);
   mock.requests.length = 0;
   const unsafe = await mock.run(['cmdb', 'identifiers', 'show', 'cmdb_ci^ORname=x']);
   assert.deepEqual([unsafe.envelope.code, mock.requests.length], ['usage_error', 0]);
@@ -119,6 +128,16 @@ test('cmdb identifiers show lists the rule that applies, own or inherited, with 
   assert.match(volume.data.explanation.join('\n'), /one of these parents.*cmdb_ci_hardware.*cmdb_ci_pool/);
   assert.match(volume.data.warnings.join('\n'), /cycle: cmdb_ci_volume, cmdb_ci_pool, cmdb_ci_volume/);
   assert.match(volume.data.warnings.join('\n'), /1 containment rule.*parent/);
+
+  assert.deepEqual([volume.data.parents[2].parent_rule.sys_id, volume.data.parent_rules.map(entry => entry.class)], [volume.data.rule.sys_id, ['cmdb_ci_hardware', 'cmdb_ci_pool', 'cmdb_ci_datacenter']]);
+
+  // Rows hidden by an ACL arrive as an empty page, and a parent class can be hidden too. Neither is stated as fact.
+  const entries = looped.table('cmdb_identifier_entry'), classes = looped.table('sys_db_object');
+  looped.tables.set('cmdb_identifier_entry', entries.slice(0, 1)); looped.tables.set('sys_db_object', classes.slice(0, 2));
+  const hidden = await looped.run(['cmdb', 'identifiers', 'show', 'cmdb_ci_volume']);
+  assert.deepEqual([hidden.exit, hidden.data.reaches_independent, hidden.data.warnings.some(text => /No parent of/.test(text))], [0, null, false]);
+  assert.match(hidden.data.warnings.join('\n'), /cmdb_ci_pool rule has no entries that you can read/);
+  looped.tables.set('cmdb_identifier_entry', entries); looped.tables.set('sys_db_object', classes);
 
   for (const table of ['cmdb_identifier', 'cmdb_identifier_entry', 'cmdb_related_entry', 'cmdb_metadata_containment', 'cmdb_metadata_hosting']) {
     denied = table;

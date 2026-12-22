@@ -412,6 +412,11 @@ row without one only names the top of a group. In `cmdb_metadata_hosting`, `pare
 the hosted class and `child_type` the host. `relationship` gives each step's parent and child
 as a payload must send them, with `is_reverse` applied.
 
+Conditions are shown, never evaluated. `condition_applies` says whether IRE would use one: on a
+regular entry only when `glide.identification_engine.enable_identifier_optional_condition` is
+true, and null when that property has no row this user can read. Rows an ACL hides look the same
+as none, so a missing rule is reported as none "that you can read".
+
 Inactive rules and entries are counted in `hidden`, and `--all` lists them. A read that fails
 or omits a column fails the command; it is never shown as "no rule". Conditions are reported,
 not evaluated.

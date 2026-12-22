@@ -14,8 +14,8 @@ export function cmdbIdentifiersCmd(wrap) {
           Object.defineProperty(data, '_formatted', { value: formatIdentifiers(data), enumerable: false });
           const connection = argv.profile ? ` --profile ${quoteShellArg(argv.profile)}` : argv.instance ? ` --instance ${quoteShellArg(argv.instance)}` : '';
           const { rule } = data;
-          const summary = !rule ? `No identification rule covers ${data.class}`
-            : `${data.class}: ${rule.independent ? 'independent' : 'dependent'}, ${rule.inherited ? `rule inherited from ${rule.class}` : 'own rule'}, ${rule.entries.filter(entry => entry.active).length} active entry(ies)${rule.independent || data.reaches_independent ? '' : ', no parent chain to an independent class'}`;
+          const summary = !rule ? `No identification rule that you can read covers ${data.class}`
+            : `${data.class}: ${rule.independent ? 'independent' : 'dependent'}, ${rule.inherited ? `rule inherited from ${rule.class}` : 'own rule'}, ${rule.entries.filter(entry => entry.active).length} active entry(ies)${data.reaches_independent !== false ? '' : ', no parent chain to an independent class'}`;
           app.ok(data, { summary, breadcrumbs: [...new Set(data.parents.filter(step => step.level === 1).map(step => step.parent))].slice(0, 3)
             .map(parent => ({ action: 'show', cmd: `jsn cmdb identifiers show ${parent}${connection}`, description: `Rule for the parent class ${parent}` })) });
         }) })
