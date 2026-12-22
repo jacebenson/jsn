@@ -1452,9 +1452,17 @@ is before `pa_indicators.scores_modified_at`.
 `src/aiagents.js` and `src/mcp-servers.js` read AI Agent Studio and MCP
 configuration and never run an agent. Agent, tool, workflow and trigger columns
 are the ones the ServiceNow SDK's `AiAgent` and `AiAgenticWorkflow` writers set:
-`sn_aia_agent_tool_m2m` (agent, tool), `sn_aia_team_member` (agent, usecase),
+`sn_aia_agent_tool_m2m` (agent, tool), `sn_aia_team_member` (agent, team),
 `sn_aia_trigger_configuration.usecase`, and `sn_aia_trigger_agent_usecase_m2m`
-(`related_resource_table`, `related_resource_record`). The docs name the
+(`related_resource_table`, `related_resource_record`). A workflow's agents are
+the members of the team its `sn_aia_usecase.team` names. Releases differ on the
+active flag: on AI Agent Studio 9.1 `sn_aia_agent`, `sn_aia_usecase` and
+`sn_aia_team` have no `active` column and the flag is on `sn_aia_agent_config`
+and `sn_aia_usecase_config_override`, and a team member has no `usecase`. A
+query on a missing column returns nothing and a write to one is dropped, so
+`shape()` asks the dictionary which columns exist, and a record is active when
+its own flag (where it has one) and its config are on. A run's agent is on the
+execution task on some releases and only on the plan on others. The docs name the
 execution tables and the MCP Server Console and MCP Client tables but not their
 columns, so those are found in `sys_dictionary`: by the table a reference points
 at, and by the labels the docs give. A missing `sn_aia_*` table means AI Agent
@@ -1476,7 +1484,9 @@ in `base_plan`), its `sn_aia_usecase_config_override`, one
 record_create_or_update) on the Now Assist Panel channel unless named, inactive
 unless `--active`, with its `sn_aia_trigger_agent_usecase_m2m` mapping. A tool's
 `target_document_table` follows the SDK's map from tool type. Switching an
-agent off switches its config off; new instructions go to its published
+agent or workflow off switches its config off, and creates one when it has
+none; a write that fails or does not read back stops the rest and names what
+was written; new instructions go to its published
 version, or publish its newest version when none is published. The SDK's
 default context processing script, which is a comment, is not written. Every input is checked before the first write; a failed step stops
 the rest and the result lists what was written. The access ACL AI Agent Studio

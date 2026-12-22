@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createYamlWorkflowMock, failure, json } from './helpers/yaml-workflow-mock.js';
 import { rankedDiscoveries } from '../src/commands/find.js';
 import { buildCLI } from '../src/cli.js';
+import { formatRuns } from '../src/aiagents.js';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -138,9 +139,11 @@ test('aiagents runs finds execution columns in the dictionary and says where eac
   assert.deepEqual(runs.data.columns.plan, { state: 'exec_state', reason: 'why', objective: 'goal', workflow: 'flow', agent: 'ai_agent' });
   const [bad, good] = runs.data.runs;
   assert.deepEqual([bad.state, bad.objective, bad.failed, good.failed, good.failed_at], ['failed', 'Triage INC0010001', true, false, null]);
-  assert.equal(bad.failed_at, `tool ${CREATE_INC} in agent ${TRIAGE}: error, Mandatory field missing`);
-  // A task with no agent column takes its plan's agent, so no run says "Agents: ?".
-  assert.deepEqual([bad.tasks[0].agent.sys_id, runs.data.warnings], [TRIAGE, []]);
+  assert.equal(bad.failed_at, `tool ${CREATE_INC}: error, Mandatory field missing`);
+  // A task with no agent column: the run's agent is its plan's, shown once, and no run says "Agents: ?".
+  assert.deepEqual([bad.agent.sys_id, bad.tasks[0].agent, runs.data.warnings], [TRIAGE, null, []]);
+  assert.match(formatRuns(runs.data), new RegExp(`Agent: ${TRIAGE}\\n  Tasks: failed`));
+  assert.doesNotMatch(formatRuns(runs.data), /Agents: \?/);
   assert.equal(mock.requestsTo('GET', 'sn_aia_execution_plan')[0].searchParams.get('sysparm_fields'), 'sys_id,sys_created_on,exec_state,why,goal,flow,ai_agent');
   assert.equal((await mock.run(['aiagents', 'runs', '--failed'])).data.runs.length, 1);
   // By agent: the plans name it, by raw sys_id.

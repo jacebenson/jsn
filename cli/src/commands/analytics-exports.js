@@ -15,7 +15,8 @@ async function act(argv, app, verb) {
     return app.ok(data, { summary: `Preview: would ${verb} "${plan.item.name}"` });
   }
   const result = await applyTarget(app.sdk, plan);
-  const data = { done: true, action: verb, schedule: plan.item, result, ...(plan.mail ? { mail: { ...plan.mail, note: mailNote(plan.mail, true) } } : {}) };
+  // Mail is said to have gone out only for a run that showed a job or an email.
+  const data = { done: true, action: verb, schedule: plan.item, result, ...(plan.mail ? { mail: { ...plan.mail, note: mailNote(plan.mail, Boolean(result?.job || result?.email)) } } : {}) };
   const said = verb === 'run' ? `${result.job ? `Ran "${plan.item.name}": job ${result.job.number} ${result.finished ? result.job.status : `still ${result.job.status || 'starting'} after 20 seconds`}`
       : result.email ? `Ran "${plan.item.name}": its email is queued (sys_email ${result.email.sys_id}, ${result.email.state || result.email.type})`
         : `Started "${plan.item.name}"; no export job or email appeared within 20 seconds, so the run is not confirmed`}. ${data.mail.note}` : verb === 'delete' ? `Deleted "${plan.item.name}"; checked gone` : `Updated "${plan.item.name}"; read back`;

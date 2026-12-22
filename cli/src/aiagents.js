@@ -335,7 +335,8 @@ export async function listRuns(sdk, { agent, workflow, failed = false, limit = 2
   const runs = plans.map(p => {
     const id = raw(p.sys_id);
     const mine = tasks.filter(t => raw(t[cols.task.plan]) === id), planAgent = cols.plan.agent && raw(p[cols.plan.agent]) ? ref(p[cols.plan.agent]) : null;
-    const steps = mine.map(t => ({ sys_id: raw(t.sys_id), agent: cols.task.agent ? ref(t[cols.task.agent]) : planAgent, state: cols.task.state ? shown(t[cols.task.state]) : null, reason: cols.task.reason ? shown(t[cols.task.reason]) : '', failed: failedState(t, cols.task.state) }));
+    // Where a task names no agent, the plan's agent is the run's, never claimed for each task.
+    const steps = mine.map(t => ({ sys_id: raw(t.sys_id), agent: cols.task.agent ? ref(t[cols.task.agent]) : null, state: cols.task.state ? shown(t[cols.task.state]) : null, reason: cols.task.reason ? shown(t[cols.task.reason]) : '', failed: failedState(t, cols.task.state) }));
     const taskIds = mine.map(t => raw(t.sys_id));
     const toolRuns = execs.filter(e => cols.tool.plan ? raw(e[cols.tool.plan]) === id : taskIds.includes(raw(e[cols.tool.task]))).map(e => {
       const step = steps.find(s => cols.tool.task && s.sys_id === raw(e[cols.tool.task]));
@@ -345,7 +346,7 @@ export async function listRuns(sdk, { agent, workflow, failed = false, limit = 2
       workflow: cols.plan.workflow && raw(p[cols.plan.workflow]) ? ref(p[cols.plan.workflow]) : null, failed: failedState(p, cols.plan.state), tasks: steps, tools: toolRuns };
     const badTool = toolRuns.find(t => t.failed), badTask = steps.find(s => s.failed);
     run.failed_at = badTool ? `tool ${badTool.tool?.name || badTool.tool?.sys_id || '?'}${badTool.agent ? ` in agent ${badTool.agent.name || badTool.agent.sys_id}` : ''}: ${badTool.state}${badTool.reason ? `, ${badTool.reason}` : ''}`
-      : badTask ? `agent ${badTask.agent?.name || badTask.agent?.sys_id || '?'}: ${badTask.state}${badTask.reason ? `, ${badTask.reason}` : ''}`
+      : badTask ? `${badTask.agent ? `agent ${badTask.agent.name || badTask.agent.sys_id}` : `task ${badTask.sys_id}`}: ${badTask.state}${badTask.reason ? `, ${badTask.reason}` : ''}`
         : run.failed ? `the plan itself: ${run.state}${run.reason ? `, ${run.reason}` : ''}` : null;
     return run;
   });
@@ -359,8 +360,9 @@ export function formatRuns(data) {
     lines.push(`${r.created} UTC  ${r.state ?? '?'}  [${r.sys_id}]${r.workflow ? `  ${r.workflow.name || r.workflow.sys_id}` : ''}`);
     if (r.objective) lines.push(`  Objective: ${clip(r.objective.replace(/\s+/g, ' '), 160)}`);
     if (r.failed_at) lines.push(`  Failed at ${r.failed_at}`);
-    if (r.tasks.length) lines.push(`  Agents: ${r.tasks.map(t => `${t.agent?.name || t.agent?.sys_id || '?'} ${t.state ?? ''}`.trim()).join('; ')}`);
-    else if (r.agent) lines.push(`  Agent: ${r.agent.name || r.agent.sys_id}`);
+    if (r.agent) lines.push(`  Agent: ${r.agent.name || r.agent.sys_id}`);
+    if (r.tasks.some(t => t.agent)) lines.push(`  Agents: ${r.tasks.map(t => `${t.agent?.name || t.agent?.sys_id || '?'} ${t.state ?? ''}`.trim()).join('; ')}`);
+    else if (r.tasks.length) lines.push(`  Tasks: ${r.tasks.map(t => t.state ?? '?').join('; ')}`);
   }
   if (!data.runs.length) lines.push(data.filter.failed ? 'No failed runs among those read.' : 'No runs found.');
   lines.push(...data.warnings.map(text => `! ${text}`), '', `${data.counts.runs} run(s), ${data.counts.failed} with a failure${data.has_more ? '; more exist, raise --limit' : ''}. Times are UTC.`);
