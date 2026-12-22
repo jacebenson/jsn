@@ -34,16 +34,20 @@ request it creates pending `Release validation` and `Tests` check runs on the
 exact candidate SHA through the Checks API, then its `always()` evidence job
 updates those same check runs in place to a terminal result: `success` only
 when `prepare`, full CLI validation and live acceptance all succeed, otherwise
-`failure` and a failed evidence job. It does not add a workflow job named
-`Tests`. Because a bot-created pull request does not trigger ordinary
-`pull_request` CI, this automatic check publication is the supported path; no
-manual `Tests` rerun is needed. Ordinary `ci.yml` keeps the job name `Tests` for
-normal PRs and main pushes, but names its aggregate `Release PR checks` on
-generated `release/v*` pull requests so it cannot race or duplicate the
-authoritative `Tests` check. On release branches that ordinary aggregate still
-verifies the exact head SHA has the completed successful `Release validation`
-check tied to a completed successful trusted-main `release-prod.yml` run, so
-checks from an older commit cannot satisfy an updated branch. Merging the pull
+`failure` and a failed evidence job. If `prepare` fails after creating only one
+pending check, the evidence job still finalizes that existing check to failure
+whenever the candidate SHA is available, and fails without a false green. It
+does not add a workflow job named `Tests`. Because a bot-created pull request
+does not trigger ordinary `pull_request` CI, this automatic check publication is
+the supported path; no manual `Tests` rerun is needed. Ordinary `ci.yml` keeps
+the job name `Tests` for normal PRs and main pushes, but names its aggregate
+`Release PR checks` on generated `release/v*` pull requests and runs only the
+ordinary affected-application checks there. It never checks out or invokes the
+release verifier, so it cannot produce a premature red check or race the
+authoritative `Tests` check; required `Tests` on a release PR exists only as the
+exact-SHA release evidence. The strict `verify-release-gate.mjs` verifier keeps
+requiring a completed successful trusted-main `release-prod.yml` run with exact
+candidate SHA and pull request metadata when finalization uses it. Merging the pull
 request is the release authorization. If validation fails or `main` advances,
 close the pull request and run `Release: Prepare production release` again. An
 abandoned branch is reused only if its previous PRs are closed and unmerged,

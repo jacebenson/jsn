@@ -102,9 +102,10 @@ checks as soon as the generated candidate PR exists, then always updates them in
 place to terminal success only when `prepare`, CLI validation and live
 acceptance all pass (otherwise terminal failure and a failed evidence job).
 Ordinary `ci.yml` keeps `Tests` for normal PRs and uses `Release PR checks` on
-generated release PRs, so it cannot race the authoritative `Tests` check; that
-distinct release-branch aggregate still requires the exact candidate's completed
-successful `Release validation` check. Locally,
+generated release PRs, running only affected-application checks and never
+invoking the release verifier, so it cannot race the authoritative `Tests`
+check; required `Tests` on a release PR comes solely from exact-SHA release
+evidence. Locally,
 `--all`, `JSN_FULL_SUITE=1` or a manual `--out`/`JSN_SELECTED_TESTS_FILE` run
 remain available for diagnosis.
 
@@ -226,9 +227,11 @@ Any new, renamed or unconfirmed `BLOCKED` result fails. `release-prod.yml`
 calls this workflow as a required job for the exact release pull request commit
 alongside all-platform CLI validation, creates pending `Release validation` and
 required `Tests` checks for that candidate SHA, and updates them to terminal
-success only after all jobs pass (otherwise terminal failure); ordinary `Tests`
-on release branches is renamed `Release PR checks` and still requires the exact
-candidate `Release validation`. `release-finalize.yml`
+success only after all jobs pass (otherwise terminal failure, including
+finalizing already-created pending checks when `prepare` partially fails);
+ordinary `Tests` on release branches is renamed `Release PR checks` and reports
+affected-application checks only without invoking the release verifier.
+`release-finalize.yml`
 tags the merged version bump and dispatches publication; keep the required
 `Tests` check as the PR status check. The live YAML gate is a protected
 manual/release evidence lane, not a normal feature PR job.

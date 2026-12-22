@@ -55,11 +55,13 @@ creates pending `Release validation` and required `Tests` checks on the exact
 candidate SHA, then updates those same checks to terminal success only if
 `prepare`, CLI validation and live acceptance all pass, otherwise terminal
 failure. Ordinary `ci.yml` preserves the `Tests` job name for normal PRs and main
-pushes, but uses `Release PR checks` on generated `release/v*` pull requests so
-it cannot race or duplicate the authoritative `Tests` check; its release-branch
-gate still refuses to pass without that exact candidate `Release validation`
-check tied to the completed successful trusted-main workflow run, so a check
-from an older commit cannot satisfy an updated branch. Merging the pull
+pushes, but uses `Release PR checks` on generated `release/v*` pull requests and
+runs only ordinary affected-application checks there. It never invokes the
+release verifier, so it cannot race or duplicate the authoritative `Tests`
+check; required `Tests` on a release PR exists solely as exact-SHA release
+evidence. The strict release-gate verifier still requires completed successful
+trusted-main workflow metadata and exact candidate SHA when finalization uses
+it. Merging the pull
 request is the release authorization. The finalizer (`release-finalize.yml`)
 detects the merged version bump, ensures one immutable version tag on the
 merged commit, creates the GitHub release from generated notes, and dispatches

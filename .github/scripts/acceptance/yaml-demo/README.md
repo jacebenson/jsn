@@ -168,14 +168,16 @@ has only `workflow_call`, with one required exact input: `sha`, a full
   candidate SHA. The final `Record release validation result` job uses
   `always()` and requires `prepare`, `cli-validation` and `live-acceptance` with
   no `continue-on-error`; it updates those same check runs to terminal `success`
-  only when all three pass, otherwise `failure` (and fails the job). Ordinary
-  `ci.yml` keeps the `Tests` job name for normal PRs and uses `Release PR checks`
-  on generated release PRs, so only the release workflow owns the required
-  `Tests` result there. Its release-branch gate still requires that exact
-  candidate `Release validation` check, so pending/approved, failed, cancelled
-  or skipped gate state blocks merge. Keep the existing required `Tests` check
-  in branch protection/rulesets for PR merges; the live gate remains a
-  release-only lane, not a normal feature PR check.
+  only when all three pass, otherwise `failure` (and fails the job). Existing
+  pending checks are still finalized to failure when `prepare` partially failed
+  if the candidate SHA is available. Ordinary `ci.yml` keeps the `Tests` job
+  name for normal PRs and uses `Release PR checks` on generated release PRs, so
+  only the release workflow owns the required `Tests` result there. The ordinary
+  aggregate runs affected-application checks only and never invokes the release
+  verifier; required `Tests` remains pending/failed unless release evidence
+  completes it successfully for the exact candidate SHA. Keep the existing
+  required `Tests` check in branch protection/rulesets for PR merges; the live
+  gate remains a release-only lane, not a normal feature PR check.
 
 ### New coverage rule
 

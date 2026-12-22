@@ -234,19 +234,21 @@ jobs:
           LIVE: ${{ needs['live-acceptance'].result }}
         run: |
           set -euo pipefail
-          test "$PREPARE" = success || {
-            echo "::error::Release prepare failed; no candidate checks can be finalized"
-            exit 1
-          }
-          test "$(printf '%s' "$CANDIDATE_SHA" | grep -Ec '^[a-f0-9]{40}$')" = 1
-          test "$(printf '%s' "$PR_NUMBER" | grep -Ec '^[1-9][0-9]*$')" = 1
           conclusion=success
-          if [ "$CLI" != success ] || [ "$LIVE" != success ]; then
+          if [ "$PREPARE" != success ] || [ "$CLI" != success ] || [ "$LIVE" != success ]; then
             conclusion=failure
+          fi
+          if [ -n "$RELEASE_CHECK_ID$TESTS_CHECK_ID" ]; then
+            test "$(printf '%s' "$CANDIDATE_SHA" | grep -Ec '^[a-f0-9]{40}$')" = 1
           fi
           for entry in "Release validation:$RELEASE_CHECK_ID" "Tests:$TESTS_CHECK_ID"; do
             check_name=${entry%%:*}
             check_id=${entry##*:}
+            if [ -z "$check_id" ]; then
+              echo "::error::No pending $check_name check run was recorded"
+              conclusion=failure
+              continue
+            fi
             test "$(printf '%s' "$check_id" | grep -Ec '^[1-9][0-9]*$')" = 1
             response=$(gh api --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$check_id" \
               -f status=completed \
