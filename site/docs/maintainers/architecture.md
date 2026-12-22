@@ -649,7 +649,10 @@ platform validation and are not a public contract. A missing plugin (404) or rol
 
 Preview problems live in `sys_update_preview_problem` keyed by `remote_update_set`.
 `updatesets problems` reports them read-only, and commit refuses while any remains
-unresolved. Resolving a problem is a human decision, made in ServiceNow or passed
+unresolved, or reads skipped while its update's
+`sys_update_preview_xml.proposed_action` is anything but a skip: commit follows the
+proposed action, so a status written straight to the problem leaves nothing out.
+Resolving a problem is a human decision, made in ServiceNow or passed
 to `updatesets resolve`, which takes one problem sys_id and one explicit `--skip` or
 `--accept`, previews until `--yes` or `--force`, and has no form for several problems
 or for a default choice. It runs the script of the problem's own "Skip remote update"
