@@ -128,6 +128,10 @@ test('sppages tree nests rows in columns with each instance\'s options, spwidget
   before = queries().length;
   assert.equal((await run('spwidgets', 'show', 'twice')).envelope.code, 'ambiguous');
   assert.deepEqual(queries().slice(before), ['id=twice'], 'two widgets with one id are never settled by a name');
+  before = queries().length;
+  assert.equal((await run('spwidgets', 'show', 'KB, Search')).exit, 1);
+  assert.equal((await run('spwidgets', 'show', '')).envelope.error, 'An identifier is required.');
+  assert.deepEqual(queries().slice(before), [], 'an unsafe or empty value is refused before any read');
   const missing = (await run('spwidgets', 'show', 'nope')).envelope;
   assert.deepEqual([missing.code, /jsn spwidgets list --columns id,name,sys_id/.test(missing.hint)], ['not_found', true]);
   deny = failure(403, 'ACL says no');

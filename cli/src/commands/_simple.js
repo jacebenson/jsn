@@ -1,6 +1,6 @@
 import { buildProfileCommand } from '../record-profiles.js';
 import { inheritedTableList } from '../inherited-table-list.js';
-import { getStringField, quoteShellArg } from '../helpers.js';
+import { assertSafeExactMatch, getStringField, quoteShellArg } from '../helpers.js';
 import { businessRuleWarnings } from '../business-rule-warnings.js';
 import { currentTestingGuidance } from '../preferences.js';
 import { withTableBehavior } from './table-behavior.js';
@@ -136,7 +136,9 @@ export const spPagesCmd = (wrap) => withSubcommands(withPageTree(withPageCreate(
 }), wrap), wrap), pageWriteCommands(wrap));
 // list and where print a widget's id, and every other widget command takes it; a value that is no widget's id is looked up as a name or sys_id.
 async function widgetById(argv, app) {
-  if (argv.identifierField !== undefined || isSysId(argv.identifier)) return argv.identifier;
+  const text = String(argv.identifier ?? '').trim();
+  if (argv.identifierField !== undefined || isSysId(text) || !text || text.length > 100) return argv.identifier;
+  assertSafeExactMatch(text);
   try { return unwrapSysId(await findOne(app.sdk, 'sp_widget', argv.identifier, { by: ['id'], fields: ['name'], what: 'Service Portal widget' })); }
   catch (error) { if (error?.code === CodeNotFound) return argv.identifier; throw error; }
 }
