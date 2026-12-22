@@ -24,11 +24,11 @@ jsn records aggregate --table incident --query "active=true" --count
 
 Without `--fields` (or `--columns`), common tables such as `incident` list their usual columns. Any other table lists `sys_id` and whichever of `number`, `name`, `title`, `short_description`, `label` and `sys_updated_on` it has.
 
-`--query` is validated before sending so misspelled field names or malformed operators fail fast instead of silently returning unfiltered rows. That includes a filter a shell has cut short: a lone field name, or a filter ending at `>`, `>=`, `<` or `<=` with no value, is refused before any request instead of being sent unfiltered.
+jsn validates `--query` before sending, so misspelled field names or malformed operators fail fast instead of silently returning unfiltered rows. This includes a filter a shell has cut short: jsn refuses a lone field name, or a filter ending at `>`, `>=`, `<`, or `<=` with no value, before sending any request.
 
 ### Quoting a filter on Windows
 
-Windows `cmd.exe` treats an unquoted `>` or `<` as output redirection. An unquoted one in a filter cuts the argument at the operator, sends the rest of the filter to a file, and leaves jsn with a lone field name. PowerShell 5.1 has the same problem. Keep the operator inside quotes:
+Windows `cmd.exe` treats an unquoted `>` or `<` as output redirection. An unquoted operator in a filter cuts the argument at the operator, sends the rest of the filter to a file, and leaves jsn with a lone field name. PowerShell 5.1 has the same problem. Keep the operator inside quotes:
 
 ```bat
 jsn records aggregate --table change_request --query '"sys_created_on>javascript:gs.daysAgoStart(7)"' --json
@@ -44,15 +44,15 @@ jsn records aggregate --table change_request --query "sys_created_onRELATIVEGT@d
 
 The same rule applies anywhere a filter is typed: `--query`, `--filter` and `-q` are all shell arguments, and an unquoted `<` is a redirect too.
 
-A sorted list ends its sort on `sys_id`, in the direction of your last sort key, so rows that tie on your sort keep one order from page to page.
+A sorted list ends its sort on `sys_id`, in the direction of your last sort key. Rows that tie on your sort keep one order from page to page.
 
-Lists print date-times as display values in the signed-in user's time zone. When those are not UTC, the output carries a warning naming the offset (for example `UTC-08:00`); pass `--display-values raw` for the stored UTC values.
+Lists print date-times as display values in the signed-in user's time zone. When those are not UTC, the output carries a warning naming the offset (for example `UTC-08:00`). Pass `--display-values raw` for the stored UTC values.
 
-Writes are the other half of that rule. A date-time in `-f` or `--data` goes to the Table API exactly as typed, and the stored value is UTC, so a time copied from a list or `show` is a display value and moves by your zone offset when written back. Read the record with `--display-values raw` first, or use the raw value from `--display-values both`. A write whose payload carries a date-time of the shape `YYYY-MM-DD HH:MM[:SS]` returns a warning naming the field; nothing is converted.
+Writes are the other half of that rule. A date-time in `-f` or `--data` goes to the Table API exactly as typed, and the stored value is UTC. A time copied from a list or `show` is a display value and moves by your zone offset when written back. Read the record with `--display-values raw` first, or use the raw value from `--display-values both`. A write whose payload carries a date-time of the shape `YYYY-MM-DD HH:MM[:SS]` returns a warning naming the field; nothing is converted.
 
 A password field prints as its type, `[hidden: password]` or `[hidden: password2]`, in every `--display-values` mode and in the record a create or update prints back; an unset one prints as empty. `show --field` refuses one, and a write whose value is that text is refused before anything is sent. `jsn diff record` still reports a password that differs, without its values. An `update-many` preview does not repeat an inline `--data` that sets one. `jsn rest`, `jsn eval`, `jsn graphql` and XML exports return what the instance returns.
 
-A conditions field, such as an SLA's `start_condition`, takes the encoded query (`active=true^priority=1`). Some show as display text (`Active = true .and. Priority = 1 - Critical`); a write of that text is refused before anything is sent, so read the record with `--display-values raw` and send the raw value.
+A conditions field, such as an SLA's `start_condition`, takes the encoded query (`active=true^priority=1`). Some show as display text (`Active = true .and. Priority = 1 - Critical`). jsn refuses a write of that text before sending anything, so read the record with `--display-values raw` and send the raw value.
 
 ## Creating, updating, and deleting
 
@@ -119,5 +119,5 @@ jsn records watch --table incident --query "priority=1^active=true" --timeout 30
 ### Notes
 
 - **Auth:** Uses your active profile's session/credentials. Requires read access to the target table and AMB access on the instance.
-- **Reconnects:** Automatically reconnects on transient drops and emits a `reconnected` event; events that occurred while disconnected are not replayed.
+- **Reconnects:** Reconnects automatically on transient drops and emits a `reconnected` event. Events that occurred while disconnected are not replayed.
 - **Cancellation:** Press `Ctrl+C` (or send `SIGINT`/`SIGTERM`) to unsubscribe cleanly.

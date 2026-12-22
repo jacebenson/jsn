@@ -27,7 +27,7 @@ const OTHER = id(8);
 
 afterEach(() => { process.exitCode = 0; });
 
-function fixture({ sections = [], elements = [], lists = [], listElements = [], updates = [], mutatePayload = null, sessionSet = SET, effectiveSet = SET, denyAfterScript = false } = {}) {
+function fixture({ sections = [], elements = [], formatters = [], lists = [], listElements = [], updates = [], mutatePayload = null, sessionSet = SET, effectiveSet = SET, denyAfterScript = false } = {}) {
   let next = 100;
   const store = {
     sys_ui_view: [{ sys_id: 'Default view', name: '', title: 'Default view' }],
@@ -39,7 +39,7 @@ function fixture({ sections = [], elements = [], lists = [], listElements = [], 
       { name: 'incident', element: 'category', internal_type: 'string', reference: '' },
       { name: 'task', element: 'number', internal_type: 'string', reference: '' },
     ],
-    sys_ui_formatter: [],
+    sys_ui_formatter: formatters,
     sys_ui_section: sections,
     sys_ui_element: elements,
     sys_ui_form: [],
@@ -186,19 +186,67 @@ test('lists set captures a new list and its columns, and leaves a foreign update
   assert.equal(writes.filter(w => w.table === 'sys_ui_list_element').length, 2);
 });
 
-test('forms set captures an existing section in the order written', async () => {
-  const { app } = fixture({
+test('forms set captures an existing section in the order written and resolves non-.xml formatters', async () => {
+  const veditorId = id(30);
+  const checklistId = id(31);
+  const activityId = id(32);
+  const { app, writes } = fixture({
+    formatters: [
+      { sys_id: veditorId, formatter: 'com_glideapp_servicecatalog_veditor', table: 'incident', active: 'true' },
+      { sys_id: checklistId, formatter: 'inline_checklist_macro', table: 'task', active: 'true' },
+      { sys_id: activityId, formatter: 'activity.xml', table: 'global', active: 'true' },
+      { sys_id: id(33), formatter: 'inactive_macro', table: 'task', active: 'false' },
+    ],
     sections: [{ sys_id: id(10), name: 'incident', caption: '', view: 'Default view', sys_scope: { value: 'global', display_value: 'Global' } }],
     elements: [
       { sys_id: id(20), sys_ui_section: id(10), element: 'number', type: '', position: '0' },
       { sys_id: id(21), sys_ui_section: id(10), element: 'category', type: '', position: '1' },
     ],
   });
-  await formsSet({ table: 'incident', fields: 'category,number', section: '', view: 'Default view', yes: true }, app);
+  await formsSet({
+    table: 'incident',
+    fields: 'category,com_glideapp_servicecatalog_veditor,inline_checklist_macro,activity.xml,number',
+    section: '',
+    view: 'Default view',
+    yes: true,
+  }, app);
   const { data, opts } = app.lastOk;
   assert.equal(process.exitCode, 0, opts.summary);
   assert.equal(data.capture.captured, true);
   assert.equal(data.capture.record, `sys_ui_section_${id(10)}`);
+  const created = writes.filter(w => w.op === 'create' && w.table === 'sys_ui_element').map(w => w.data);
+  assert.deepEqual(
+    created.map(r => [r.element, r.type ?? '', r.sys_ui_formatter ?? '']),
+    [
+      ['category', '', ''],
+      ['com_glideapp_servicecatalog_veditor', 'formatter', veditorId],
+      ['inline_checklist_macro', 'formatter', checklistId],
+      ['activity.xml', 'formatter', activityId],
+      ['number', '', ''],
+    ],
+  );
+
+  // Ambiguous name (matches both a dictionary field and an active formatter) refuses with zero writes.
+  const ambig = fixture({
+    formatters: [{ sys_id: id(34), formatter: 'category', table: 'incident', active: 'true' }],
+    sections: [{ sys_id: id(10), name: 'incident', caption: '', view: 'Default view', sys_scope: { value: 'global', display_value: 'Global' } }],
+  });
+  await assert.rejects(
+    () => formsSet({ table: 'incident', fields: 'number,category', section: '', view: 'Default view', yes: true }, ambig.app),
+    err => err.code === 'ambiguous' && /category/.test(err.message),
+  );
+  assert.equal(ambig.writes.length, 0);
+
+  // Inactive formatters and unknown names refuse with zero writes.
+  const bad = fixture({
+    formatters: [{ sys_id: id(33), formatter: 'inactive_macro', table: 'task', active: 'false' }],
+    sections: [{ sys_id: id(10), name: 'incident', caption: '', view: 'Default view', sys_scope: { value: 'global', display_value: 'Global' } }],
+  });
+  await assert.rejects(
+    () => formsSet({ table: 'incident', fields: 'number,inactive_macro,not_a_field', section: '', view: 'Default view', yes: true }, bad.app),
+    err => /inactive_macro/.test(err.message) && /not_a_field/.test(err.message),
+  );
+  assert.equal(bad.writes.length, 0);
 });
 
 test('a capture whose XML has the right elements in the wrong order exits 1', async () => {

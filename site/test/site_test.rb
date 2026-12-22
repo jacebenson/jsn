@@ -56,8 +56,8 @@ class SiteTest < Minitest::Test
     urls = JSON.parse(File.read(Rails.root.join('tmp/preserved-urls.json')))
     assert_operator urls.length, :>, 10
     redirects = JSON.parse(File.read(Rails.root.join('config/legacy-guide-urls.json')))
-    urls.each do |url|
-      get url
+    urls.each_with_index do |url, idx|
+      get url, {}, { 'REMOTE_ADDR' => "127.0.0.#{(idx % 200) + 1}" }
       if redirects.key?(url)
         assert_equal 301, last_response.status, url
         assert_equal URI.join('http://www.example.com', redirects.fetch(url)).to_s, last_response.headers['location'], url

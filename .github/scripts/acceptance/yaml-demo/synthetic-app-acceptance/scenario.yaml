@@ -1,0 +1,646 @@
+# Synthetic acceptance app — connected ServiceNow behavior.
+#
+# Two readable cases share ONE disposable scoped app and table:
+#   ATF: disposable user + fixture role -> impersonate -> update fixture record ->
+#        validate expected fields (server-side ATF steps).
+#   Diagnostics: fixture business rule calls a fixture Script Include that
+#        deliberately rejects a change (setAbortAction) -> assert rejection ->
+#        inspect/search/log evidence -> apply known fix -> same change succeeds.
+#
+# Live prerequisites are checked before fixture writes: ATF plugin + browser
+# runner property sn_atf.runner.enabled=true. Exact ATF step_config/input names
+# are validated by `atf create --dry-run` before the test definition is written.
+# No profile, host, credential, or production data is stored in this file.
+run:
+  prefix: jsn-1157
+setup:
+  - name: snapshot current scope and capture context before writes
+    argv: [scopes, current]
+    save:
+      context_scope: data.scope
+      context_scope_id: data.scope_sys_id
+      context_set_id: data.update_set.sys_id
+      context_set_name: data.update_set.name
+      context_set_state: data.update_set.state
+      context_set_application: data.update_set.application
+      context_session_set_id: data.session.update_set_sys_id
+      context_session_scope_id: data.session.scope_sys_id
+      context_user: data.user
+    expect:
+      exit: 0
+      json:
+        data.user: "${runtime.user}"
+  - name: verify ATF plugin table exists before any write
+    argv: [records, list, --table, sys_atf_test, --columns, "sys_id", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.table: sys_atf_test
+  - name: verify ATF browser runner prerequisite before any write
+    argv: [records, list, --table, sys_properties, --query, "name=sn_atf.runner.enabled", --columns, "name,value", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.name: sn_atf.runner.enabled
+        data.records.0.value: "true"
+  - name: preflight ATF step configs and inputs read-only before any write
+    data_file: assets/atf-preflight.yaml
+    argv: [atf, create, --data-file, "${data_file}", --dry-run, --expect-scope, "${context_scope_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.dry_run: true
+        data.writes_performed: false
+        data.steps.0.step_config.name: Impersonate
+        data.steps.0.inputs.user: admin
+        data.steps.1.step_config.name: Record Update
+        data.steps.1.inputs.table: sys_user
+        data.steps.1.inputs.record_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        data.steps.1.inputs.field_values: active=true^EQ
+        data.steps.2.step_config.name: Record Validation
+        data.steps.2.inputs.table: sys_user
+        data.steps.2.inputs.record_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        data.steps.2.inputs.field_values: active=true^EQ
+  - name: verify unique fixture scope is absent (setup never duplicates it)
+    argv: [scopes, list, --query, "scope=x_${run.short}", --columns, "sys_id,scope,name", --limit, "2"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: create owned global capture update set for ATF records
+    argv: [updatesets, create, --name, "${run.name} global set", --description, "Synthetic ATF acceptance fixture ${run.name}"]
+    save:
+      global_set_id: data.sys_id
+      global_set_name: data.name
+    expect:
+      exit: 0
+      json:
+        data.state: in progress
+  - name: restore original update set before scoped app setup
+    argv: [updatesets, set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${context_set_id}"
+  - name: create disposable scoped app
+    argv: [scopes, create, --name, "JSN 1157 Fixture ${run.name}", --scope, "x_${run.short}", --expect-scope, "${context_scope_id}", --expect-update-set, "${context_set_id}"]
+    save:
+      app_id: data.sys_id
+      app_scope: data.scope
+    expect:
+      exit: 0
+      json:
+        data.scope: "x_${run.short}"
+        data.version: "1.0.0"
+  - name: read back created scoped app
+    argv: [records, get, --table, sys_app, --sys-id, "${app_id}", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${app_id}"
+        data.scope: "x_${run.short}"
+        data.name: "JSN 1157 Fixture ${run.name}"
+  - name: select disposable scoped app
+    argv: [scopes, set, "${app_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${app_id}"
+  - name: create app-scoped capture update set
+    argv: [updatesets, create, --name, "${run.name} set", --description, "Synthetic acceptance fixture ${run.name}", --scope, "${app_id}"]
+    save:
+      app_set_id: data.sys_id
+      app_set_name: data.name
+    expect:
+      exit: 0
+      json:
+        data.application.value: "${app_id}"
+        data.state: in progress
+  - name: verify selected scope and update set are writable
+    argv: [scopes, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: "x_${run.short}"
+        data.scope_sys_id: "${app_id}"
+        data.update_set.sys_id: "${app_set_id}"
+        data.update_set.state: in progress
+        data.writes_ready: true
+  - name: verify fixture table is absent before create
+    argv: [records, list, --table, sys_db_object, --query, "name=x_${run.short}_record", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: create fixture table with fixture role and generated ACLs
+    data_file: assets/table.yaml
+    argv: [tables, create, --data-file, "${data_file}", --role, "x_${run.short}.user", --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
+    save:
+      table_sys_id: data.sys_id
+      table_name: data.name
+      role_id: data.role.sys_id
+      role_name: data.role.name
+    expect:
+      exit: 0
+      json:
+        data.verified: true
+        data.name: "x_${run.short}_record"
+        data.label: JSN Synthetic Record
+        data.role.name: "x_${run.short}.user"
+        data.role.created: true
+        data.columns.0.element: state
+        data.columns.0.internal_type: choice
+        data.columns.1.element: status
+        data.columns.1.internal_type: string
+  - name: read back fixture table by exact name
+    argv: [tables, show, "${table_name}", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.name: "${table_name}"
+        data.label: JSN Synthetic Record
+cases:
+  - name: "ATF: disposable user, impersonation, fixture record field assertion"
+    steps:
+      - name: verify fixture ATF test name is absent
+        argv: [records, list, --table, sys_atf_test, --query, "name=JSN 1157 ATF ${run.name}", --limit, "1"]
+        expect:
+          exit: 0
+          json:
+            data.count: 0
+      - name: create disposable fixture user
+        argv: [users, create, --username, "jsn_${run.slug}", --name, "JSN 1157 User ${run.name}", --email, "${run.slug}@example.invalid", --data, "{\"active\":\"true\"}"]
+        save:
+          atf_user_id: data.sys_id
+          atf_user_name: data.user_name
+        expect:
+          exit: 0
+          json:
+            data.user_name: "jsn_${run.slug}"
+            data.active: "true"
+      - name: grant fixture role directly to disposable user
+        argv: [userroles, add, --role, "${role_name}", --user, "${atf_user_id}", --yes]
+        expect:
+          exit: 0
+          json:
+            data.verified: true
+            data.role.name: "${role_name}"
+            data.granted.0.user_name: "${atf_user_name}"
+      - name: create fixture record to open in the form
+        argv: [records, create, --table, "${table_name}", --data, "{\"state\":\"new\",\"status\":\"pending\"}"]
+        save:
+          record_id: data.sys_id
+        expect:
+          exit: 0
+          json:
+            data.state: new
+            data.status: pending
+      - name: select global scope for global ATF records
+        argv: [scopes, set, "${context_scope_id}"]
+        expect:
+          exit: 0
+          json:
+            data.sys_id: "${context_scope_id}"
+      - name: select owned global capture update set for ATF records
+        argv: [updatesets, set, "${global_set_id}"]
+        expect:
+          exit: 0
+          json:
+            data.sys_id: "${global_set_id}"
+      - name: dry-run ATF definition validation before writing
+        data_file: assets/atf-form-test.yaml
+        argv: [atf, create, --data-file, "${data_file}", --dry-run, --expect-scope, "${context_scope_id}", --expect-update-set, "${global_set_name}"]
+        expect:
+          exit: 0
+          json:
+            data.dry_run: true
+            data.writes_performed: false
+            data.steps.0.step_config.name: Impersonate
+            data.steps.0.inputs.user: "${atf_user_id}"
+            data.steps.1.step_config.name: Record Update
+            data.steps.1.inputs.table: "${table_name}"
+            data.steps.1.inputs.record_id: "${record_id}"
+            data.steps.1.inputs.field_values: state=approved^status=set-by-atf^EQ
+            data.steps.2.step_config.name: Record Validation
+            data.steps.2.inputs.table: "${table_name}"
+            data.steps.2.inputs.record_id: "${record_id}"
+            data.steps.2.inputs.field_values: state=approved^status=set-by-atf^EQ
+      - name: create ATF test definition with impersonation and record steps
+        data_file: assets/atf-form-test.yaml
+        argv: [atf, create, --data-file, "${data_file}", --expect-scope, "${context_scope_id}", --expect-update-set, "${global_set_name}"]
+        save:
+          atf_test_id: data.test.sys_id
+        expect:
+          exit: 0
+          json:
+            data.verified: true
+            data.test.name: "JSN 1157 ATF ${run.name}"
+            data.steps.count: 3
+            data.steps.records.0.step_config_name: Impersonate
+            data.steps.records.1.step_config_name: Record Update
+            data.steps.records.2.step_config_name: Record Validation
+      - name: read ATF test steps and verify each input value
+        argv: [atf, steps, "${atf_test_id}", --full]
+        expect:
+          exit: 0
+          json:
+            data.test.sys_id: "${atf_test_id}"
+            data.steps.count: 3
+            data.steps.records.0.inputs.0.name: user
+            data.steps.records.0.inputs.0.value: "${atf_user_id}"
+            data.steps.records.1.inputs.2.name: table
+            data.steps.records.1.inputs.2.value: "${table_name}"
+            data.steps.records.1.inputs.3.name: record_id
+            data.steps.records.1.inputs.3.value: "${record_id}"
+            data.steps.records.1.inputs.4.name: field_values
+            data.steps.records.1.inputs.4.value: state=approved^status=set-by-atf^EQ
+            data.steps.records.2.inputs.0.name: enforce_security
+            data.steps.records.2.inputs.0.value: "1"
+            data.steps.records.2.inputs.3.name: record_id
+            data.steps.records.2.inputs.3.value: "${record_id}"
+            data.steps.records.2.inputs.4.name: field_values
+            data.steps.records.2.inputs.4.value: state=approved^status=set-by-atf^EQ
+      - name: run ATF test and require successful status
+        argv: [atf, run, "${atf_test_id}", --force, --timeout, "90"]
+        save:
+          atf_execution_id: data.execution_id
+        expect:
+          exit: 0
+          json:
+            data.status: success
+      - name: read ATF result steps and require every step succeeded
+        argv: [atf, results, "${atf_execution_id}", --logs]
+        save:
+          atf_result_sys_id: data.result_record.sys_id
+          atf_result_step_count: data.steps.count
+        expect:
+          exit: 0
+          json:
+            data.result_record.status: success
+            data.steps.count: 3
+            data.steps.records.0.status: success
+            data.steps.records.1.status: success
+            data.steps.records.2.status: success
+      - name: verify ATF companion step records link the test in order
+        argv: [records, list, --table, sys_atf_step, --query, "test=${atf_test_id}^ORDERBYorder", --columns, "sys_id,test,order,step_config", --limit, "10", --display-values, raw]
+        expect:
+          exit: 0
+          json:
+            data.count: 3
+            data.records.0.order: "1"
+            data.records.1.order: "2"
+            data.records.2.order: "3"
+      - name: restore disposable app scope for fixture cleanup
+        argv: [scopes, set, "${app_id}"]
+        expect:
+          exit: 0
+          json:
+            data.sys_id: "${app_id}"
+      - name: restore app-scoped capture update set for fixture cleanup
+        argv: [updatesets, set, "${app_set_id}"]
+        expect:
+          exit: 0
+          json:
+            data.sys_id: "${app_set_id}"
+  - name: "Diagnostics: rejection, JSN evidence, known fix, same change succeeds"
+    steps:
+      - name: verify fixture script include name is absent
+        argv: [includes, list, --query, "name=JSNGuard_${run.slug}", --limit, "1"]
+        expect:
+          exit: 0
+          json:
+            data.count: 0
+      - name: verify fixture business rule name is absent
+        argv: [rules, list, --query, "name=JSN Guard Rule ${run.name}", --limit, "1"]
+        expect:
+          exit: 0
+          json:
+            data.count: 0
+      - name: create rejecting fixture Script Include
+        data_file: assets/include.yaml
+        argv: [includes, create, --data-file, "${data_file}", --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
+        save:
+          include_id: data.sys_id
+          include_name: data.name
+        expect:
+          exit: 0
+          json:
+            data.name: "JSNGuard_${run.slug}"
+            data.api_name: "x_${run.short}.JSNGuard_${run.slug}"
+            data.active: "true"
+      - name: create rejecting before-update business rule
+        data_file: assets/rule.yaml
+        argv: [rules, create, --data-file, "${data_file}", --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
+        save:
+          rule_id: data.sys_id
+          rule_name: data.name
+        expect:
+          exit: 0
+          json:
+            data.name: "JSN Guard Rule ${run.name}"
+            data.collection: "${table_name}"
+            data.when: before
+            data.active: "true"
+            data.action_update: "true"
+      - name: create fixture record to change
+        argv: [records, create, --table, "${table_name}", --data, "{\"state\":\"new\",\"status\":\"pending\"}"]
+        save:
+          diag_record_id: data.sys_id
+        expect:
+          exit: 0
+          json:
+            data.state: new
+            data.status: pending
+      - name: attempt blocked change and assert deliberate rejection
+        argv: [records, update, --table, "${table_name}", --sys-id, "${diag_record_id}", --data, "{\"state\":\"blocked\",\"status\":\"should-not-persist\"}"]
+        expect:
+          exit: 1
+          ok: false
+          code: forbidden
+      - name: read record back to prove rejection wrote nothing
+        argv: [records, get, --table, "${table_name}", --sys-id, "${diag_record_id}", --display-values, raw]
+        expect:
+          exit: 0
+          json:
+            data.state: new
+            data.status: pending
+      - name: inspect record to identify the active business rule
+        argv: [records, inspect, "${table_name}", "${diag_record_id}"]
+        expect:
+          exit: 0
+          json:
+            data.table: "${table_name}"
+            data.sys_id: "${diag_record_id}"
+            data.businessRules.0.name: "${rule_name}"
+            data.flows: []
+      - name: search business rules for exact collection and rule identity
+        argv: [rules, list, --query, "collection=${table_name}^active=true", --columns, "sys_id,name,collection,when", --limit, "5", --display-values, raw]
+        expect:
+          exit: 0
+          json:
+            data.count: 1
+            data.records.0.sys_id: "${rule_id}"
+            data.records.0.name: "${rule_name}"
+            data.records.0.collection: "${table_name}"
+      - name: read log evidence for the specific deliberate rejection
+        argv: [logs, list, --since, "30m", --query, "messageSTARTSWITHJSN synthetic guard rejected state=blocked", --columns, "sys_created_on,level,source,message", --limit, "1"]
+        poll:
+          attempts: 5
+          delay_ms: 500
+        expect:
+          exit: 0
+          json:
+            data.table: syslog
+            data.count: 1
+      - name: show Script Include source identifies rejecting artifact
+        argv: [includes, show, "${include_id}", --display-values, raw]
+        expect:
+          exit: 0
+          json:
+            data.sys_id: "${include_id}"
+            data.name: "${include_name}"
+      - name: apply known fix to Script Include
+        file: assets/guard-allow.js.template
+        argv: [includes, update, "${include_id}", --script-file, "${file}", --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
+        expect:
+          exit: 0
+          json:
+            data.sys_id: "${include_id}"
+            data.name: "${include_name}"
+      - name: same blocked change now succeeds after fix
+        argv: [records, update, --table, "${table_name}", --sys-id, "${diag_record_id}", --data, "{\"state\":\"blocked\",\"status\":\"fixed\"}"]
+        expect:
+          exit: 0
+          json:
+            data.state: blocked
+            data.status: fixed
+      - name: read record back to prove known fix persisted
+        argv: [records, get, --table, "${table_name}", --sys-id, "${diag_record_id}", --display-values, raw]
+        expect:
+          exit: 0
+          json:
+            data.state: blocked
+            data.status: fixed
+cleanup:
+  - name: select global scope for owned ATF record cleanup
+    argv: [scopes, set, "${context_scope_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${context_scope_id}"
+  - name: select owned global capture update set for ATF cleanup
+    argv: [updatesets, set, "${global_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${global_set_id}"
+  - name: delete exact owned ATF result step rows
+    argv: [records, delete-many, --table, sys_atf_test_result_step, --query, "test_result=${atf_result_sys_id}", --expect-count, "${atf_result_step_count}", --yes]
+    expect:
+      exit: 0
+  - name: verify owned ATF result step rows absent
+    argv: [records, list, --table, sys_atf_test_result_step, --query, "test_result=${atf_result_sys_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete exact owned ATF result record
+    argv: [records, delete, --table, sys_atf_test_result, --sys-id, "${atf_result_sys_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${atf_result_sys_id}"
+        data.message: Record deleted
+  - name: verify owned ATF result absent
+    argv: [records, list, --table, sys_atf_test_result, --query, "sys_id=${atf_result_sys_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete exact owned ATF test definition
+    argv: [records, delete, --table, sys_atf_test, --sys-id, "${atf_test_id}", --force, --expect-scope, "${context_scope_id}", --expect-update-set, "${global_set_name}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${atf_test_id}"
+        data.table: sys_atf_test
+        data.message: Record deleted
+  - name: verify owned ATF test absent
+    argv: [records, list, --table, sys_atf_test, --query, "sys_id=${atf_test_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: select disposable app scope for fixture cleanup
+    argv: [scopes, set, "${app_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${app_id}"
+  - name: select app-scoped capture update set for fixture cleanup
+    argv: [updatesets, set, "${app_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${app_set_id}"
+  - name: delete exact owned ATF case record
+    argv: [records, delete, --table, "${table_name}", --sys-id, "${record_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${record_id}"
+        data.message: Record deleted
+  - name: delete exact owned diagnostic record
+    argv: [records, delete, --table, "${table_name}", --sys-id, "${diag_record_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${diag_record_id}"
+        data.message: Record deleted
+  - name: verify owned fixture records absent
+    argv: [records, list, --table, "${table_name}", --query, "sys_idIN${record_id},${diag_record_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete exact owned business rule
+    argv: [rules, delete, "${rule_id}", --force, --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${rule_id}"
+        data.deleted: true
+  - name: verify owned business rule absent
+    argv: [rules, list, --query, "sys_id=${rule_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete exact owned Script Include
+    argv: [includes, delete, "${include_id}", --force, --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${include_id}"
+        data.deleted: true
+  - name: verify owned Script Include absent
+    argv: [includes, list, --query, "sys_id=${include_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: remove direct fixture role grant from disposable user
+    argv: [userroles, remove, --role, "${role_id}", --user, "${atf_user_id}", --expect-count, "1", --yes]
+    expect:
+      exit: 0
+      json:
+        data.verified: true
+  - name: delete exact owned disposable user
+    argv: [users, delete, "${atf_user_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.identifier: "${atf_user_id}"
+        data.message: User deleted
+  - name: verify owned disposable user absent
+    argv: [records, list, --table, sys_user, --query, "sys_id=${atf_user_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: uninstall exact owned scoped app through native platform delete
+    argv: [app, uninstall, "${app_id}", --yes, --wait, "300"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${app_id}"
+        data.scope: "x_${run.short}"
+        data.uninstalled: true
+        data.written_to_instance: true
+        data.readback.sys_app: absent
+        data.readback.sys_scope: absent
+  - name: restore original application scope by exact sys_id
+    argv: [scopes, set, "${context_scope_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${context_scope_id}"
+  - name: restore original update set by exact sys_id
+    argv: [updatesets, set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${context_set_id}"
+  - name: verify original scope and update set restored exactly
+    argv: [scopes, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: "${context_scope}"
+        data.scope_sys_id: "${context_scope_id}"
+        data.update_set.sys_id: "${context_set_id}"
+        data.update_set.name: "${context_set_name}"
+        data.update_set.state: "${context_set_state}"
+        data.update_set.application: "${context_set_application}"
+        data.session.update_set_sys_id: "${context_session_set_id}"
+        data.session.scope_sys_id: "${context_session_scope_id}"
+        data.user: "${context_user}"
+  - name: verify owned scoped app and scope absent
+    argv: [records, list, --table, sys_app, --query, "sys_id=${app_id}^ORscope=x_${run.short}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify owned fixture table and scope metadata absent
+    argv: [records, list, --table, sys_db_object, --query, "name=${table_name}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: count exact owned app-scoped update set XML rows
+    argv: [records, list, --table, sys_update_xml, --query, "update_set=${app_set_id}", --columns, "sys_id", --limit, "1"]
+    save:
+      app_set_xml_count: data.pagination.total
+    expect:
+      exit: 0
+  - name: delete exact owned app-scoped update set XML rows
+    argv: [records, delete-many, --table, sys_update_xml, --query, "update_set=${app_set_id}", --expect-count, "${app_set_xml_count}", --yes]
+    expect:
+      exit: 0
+  - name: delete exact owned app-scoped capture update set left by native uninstall
+    argv: [records, delete, --table, sys_update_set, --sys-id, "${app_set_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${app_set_id}"
+        data.message: Record deleted
+  - name: verify app-scoped capture update set absent after cleanup
+    argv: [records, list, --table, sys_update_set, --query, "sys_id=${app_set_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: count exact owned global update set XML rows
+    argv: [records, list, --table, sys_update_xml, --query, "update_set=${global_set_id}", --columns, "sys_id", --limit, "1"]
+    save:
+      global_set_xml_count: data.pagination.total
+    expect:
+      exit: 0
+  - name: delete exact owned global update set XML rows
+    argv: [records, delete-many, --table, sys_update_xml, --query, "update_set=${global_set_id}", --expect-count, "${global_set_xml_count}", --yes]
+    expect:
+      exit: 0
+  - name: delete exact owned global capture update set
+    argv: [records, delete, --table, sys_update_set, --sys-id, "${global_set_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${global_set_id}"
+        data.message: Record deleted
+  - name: verify global capture update set absent after cleanup
+    argv: [records, list, --table, sys_update_set, --query, "sys_id=${global_set_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
