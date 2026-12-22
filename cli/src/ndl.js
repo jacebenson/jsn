@@ -76,8 +76,8 @@ export function* usesIn(text, what) {
   yield* walk(parseNdl(text));
 }
 
-/** The block's own text, with the indentation of the line it starts on taken off every line. */
+/** The block's own text, with the indentation of the line it starts on taken off the lines that have it. */
 function dedent(text, { start, end }) {
   const indent = text.slice(text.lastIndexOf('\n', start - 1) + 1, start).match(/^[ \t]*/)[0];
-  return text.slice(start, end).split(/\r?\n/).map(line => line.startsWith(indent) ? line.slice(indent.length) : line.trimStart()).join('\n');
+  return text.slice(start, end).split(/\r?\n/).map(line => line.startsWith(indent) ? line.slice(indent.length) : line).join('\n');
 }

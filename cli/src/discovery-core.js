@@ -93,12 +93,12 @@ export function relatedRows(sdk, limit) {
       return rows.slice(0, most);
     },
     /** Rows by sys_id, such as a list field's (null when it was not sent). Ids past the limit are not read; an id with no row is named in unreadable. */
-    async byId(key, table, ids, fields) {
+    async byId(key, table, ids, fields, options) {
       if (!ids) { warnings.push(`${key} was not read: the instance did not send the field that lists them.`); return null; }
       if (ids.length > page.limit) cut.add(key);
       const wanted = ids.slice(0, page.limit);
       if (!wanted.length) return [];
-      const rows = await this.rows(key, table, `sys_idIN${wanted.join(',')}`, fields, row => wanted.includes(raw(row.sys_id)));
+      const rows = await this.rows(key, table, `sys_idIN${wanted.join(',')}`, fields, row => wanted.includes(raw(row.sys_id)), options);
       const lost = rows ? wanted.filter(id => !rows.some(row => raw(row.sys_id) === id)) : [];
       if (lost.length) unreadable[key] = lost;
       return rows;

@@ -145,14 +145,17 @@ test('discovery records show what each is connected to, in both directions, on a
     for (const name of ['Fixture Get HTTP', 'Fixture Get HTTP (custom)', OPERATION]) assert.deepEqual((await run('patterns', 'operations', name)).data.examples.map(e => [e.step, e.block.split('\n')[0]]), Array(2).fill(['Call API', 'custom_operation {']), name);
   }
   { // Bodies are read a page at a time, the reply stays small, and a body that cannot be read is named and not counted.
-    const step = n => `step { name = "Step ${n} ${'long name '.repeat(9)}" operation_${n % 70} { ${Array.from({ length: 30 }, (_, line) => `line_${line} = "value"`).join('\n')} } }`;
-    const many = await world(t, { tables: { sa_pattern: Array.from({ length: 250 }, (_, n) => ({ sys_id: hex(1000 + n), name: `Fixture Pattern ${n} ${'long name '.repeat(9)}`, ndl: n === 7 ? 'pattern { step { name = "cut' : n === 8 ? '' : n === 9 ? 'pattern { step { name = "open" }' : `pattern { ${step(n)} ${step(n)} }` })) } });
+    const step = n => `step { name = "Step ${n} ${'long name '.repeat(9)}" operation_${n % 70} { parsing_strategy = everywhere {} ${Array.from({ length: 30 }, (_, line) => `line_${line} = "value"`).join('\n')} } }`;
+    const many = await world(t, { tables: { sa_pattern: Array.from({ length: 250 }, (_, n) => ({ sys_id: hex(1000 + n), name: `Fixture Pattern ${n} ${'long name '.repeat(9)}`, ndl: n === 7 ? 'pattern { step { name = "cut' : n === 8 ? '' : n === 9 ? 'pattern { step { name = "open" }' : n === 11 ? '\t\tpattern { step {\n\t\tscripted { cmd = "\nif x:\n    y()"\n\t\t} } }' : `pattern { ${step(n)} ${step(n)} }` })) } });
     const all = await many.run('patterns', 'operations');
-    assert.deepEqual([all.exit, all.data.records.length, all.data.total, all.data.patterns_scanned], [0, 25, 70, 250], text(all));
+    assert.deepEqual([all.exit, all.data.records.length, all.data.total, all.data.patterns_scanned], [0, 25, 71, 250], text(all));
     assert.match(all.data.warnings.join(' '), /1 pattern\(s\) have no readable body\. 2 pattern\(s\) could not be parsed and are not counted: Fixture Pattern 7 .*, Fixture Pattern 9 /);
     assert.ok(all.data.records.every(r => r.uses === 2 * r.patterns));
     assert.ok(all.stdout.length < 5000, `${all.stdout.length} characters`);
     assert.deepEqual(many.mock.requestsTo('GET', '/table/sa_pattern').map(r => new URL(r.url).searchParams).map(q => [q.get('sysparm_offset'), q.get('sysparm_display_value')]), [null, '100', '200', '300'].map(offset => [offset, 'false']));
+    // Text that starts left of the block keeps its own indentation.
+    assert.equal((await many.run('patterns', 'operations', 'scripted')).data.examples[0].block, 'scripted { cmd = "\nif x:\n    y()"\n}');
+    for (const [limit, advice] of [['9', /raise --limit, up to 10/], ['10', /pick others with --query/]]) assert.match((await many.run('patterns', 'strategies', 'everywhere', '--limit', limit, '--styled')).stdout, advice);
     const long = (await many.run('patterns', 'operations', 'operation_3')).data.examples[0].block;
     assert.match(long, /\n… 10 more lines$/);
     assert.equal(long.split('\n').length, 21);
@@ -177,6 +180,10 @@ test('discovery names a table the instance lacks and never reads a denied, malfo
     if (mode === 'twice' && table === 'discovery_classy') return json({ result: [{ sys_id: LINUX, name: 'Fixture Linux' }, { sys_id: LINUX_VIP, name: 'Fixture Linux' }] });
     if (mode === 'hidden' && table === 'cmdb_ip_service') return json({ result: TABLES.cmdb_ip_service.slice(0, 1) });
     if (mode === 'unread' && table === 'sa_pattern') return json({ result: TABLES.sa_pattern.slice(0, req.query && /sysparm_offset/.test(req.url) ? 0 : 2).map(({ sys_id, name }) => ({ sys_id, name })) });
+    if (mode === 'no patterns' && table === 'sa_pattern') return json({ result: [] });
+    if (mode === 'all broken' && table === 'sa_pattern') return json({ result: /sysparm_offset/.test(req.url) ? [] : [{ sys_id: PATTERN, name: 'Fixture Linux Pattern', ndl: 'pattern { step { name = "open' }] });
+    if (mode === 'no custom' && table === 'sa_custom_operation') return failure(403, 'User Not Authorized');
+    if (mode === 'gone custom' && table === 'sa_custom_operation') return failure(400, 'Invalid table sa_custom_operation');
     if (mode === 'slow' && table === 'discovery_device_history') return failure(500, 'Transaction cancelled: maximum execution time exceeded');
     if (mode === 'no dictionary' && table === 'sys_dictionary') return failure(403, 'User Not Authorized');
     if (mode === 'empty dictionary' && table === 'sys_dictionary') return json({ result: [] });
@@ -219,8 +226,22 @@ test('discovery names a table the instance lacks and never reads a denied, malfo
   const before = reads();
   await refused('limit', /1 to 100/, 'portprobes', 'show', 'fixture-ssh', '--limit', '101');
   await refused('limit', /1 to 10 for examples/, 'patterns', 'operations', 'runcmd_to_var', '--limit', '11');
+  for (const name of [[], ['runcmd_to_var']]) for (const query of ['', 'active=true\nx=1']) await refused('query', /--query must be an encoded query on one line/, 'patterns', 'operations', ...name, '--query', query);
   assert.equal(reads(), before);
   await refused('none', /No operation .*nop.* in the steps of the 2 pattern\(s\) read/, 'patterns', 'operations', 'nop');
+  // Nothing counted is refused, never reported as nothing in use.
   await refused('unread', /came back empty/, 'patterns', 'operations');
+  await refused('no patterns', /No Discovery pattern matches --query, or the signed-in user may not read them/, 'patterns', 'operations', '--query', 'active=true');
+  await refused('all broken', /None of the 1 pattern bodies read could be parsed.*Fixture Linux Pattern .*never closed/, 'patterns', 'strategies');
+  // The names of custom operations are extra: without them the rest still answers, and a denied table says so.
+  for (const [want, note, key] of [['no custom', /sa_custom_operation was not read: .*Not Authorized|403/, 'warnings'], ['gone custom', /^sa_custom_operation$/, 'missing_tables']]) {
+    mode = want;
+    const all = await run('patterns', 'operations');
+    assert.deepEqual([all.exit, names(all.data.records)], [0, [`${OPERATION} (custom)`, 'runcmd_to_var']], text(all));
+    assert.match(all.data[key].join(), note);
+    const one = await run('patterns', 'operations', 'runcmd_to_var');
+    assert.deepEqual([one.exit, one.data.examples.length, one.data.warnings?.length], [0, 2, want === 'no custom' ? 1 : undefined], text(one));
+  }
+  await refused('no custom', /No operation .*Fixture Get HTTP.*no custom one was looked for/, 'patterns', 'operations', 'Fixture Get HTTP');
   assert.equal(mock.writes().length, 0);
 });
