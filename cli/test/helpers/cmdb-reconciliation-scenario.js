@@ -11,7 +11,7 @@ export const DAYS = days => new Date(days * 86400000).toISOString().slice(0, 19)
 export function reconciliationTables({ rules = [], refresh = [], dynamic = [], precedence = [], properties = {} }) {
   return {
     sys_db_object: [LINUX, COMPUTER, ['cmdb_ci_kiosk', 'cmdb_ci', 'cmdb']].map(names => ancestry(...names)),
-    sys_choice: ['Feed A', 'Feed B', 'Feed C', 'Feed D'].map((value, i) => ({ sys_id: hex(600 + i), name: 'cmdb_ci', element: 'discovery_source', inactive: 'false', value })),
+    sys_choice: ['Feed A', 'Feed B', 'Feed C', 'Feed D'].map((value, i) => ({ sys_id: hex(600 + i), name: 'cmdb_ci', element: 'discovery_source', language: 'en', inactive: 'false', value })),
     cmdb_reconciliation_definition: rules.map(([applies_to, discovery_source, priority, attributes, extra], i) => ({ sys_id: hex(1000 + i), name: '', applies_to, discovery_source, priority: String(priority), attributes, null_update: '', condition: '', active: 'true', ...extra })),
     cmdb_datasource_staleness: refresh.map(([applies_to, discovery_source, duration, extra], i) => ({ sys_id: hex(2000 + i), applies_to, discovery_source, duration, active: 'true', ...extra })),
     cmdb_dynamic_reconciliation_definition: dynamic.map(([applies_to, rule_type, attributes, extra], i) => ({ sys_id: hex(3000 + i), applies_to, rule_type, attributes, condition: '', active: 'true', ...extra })),
@@ -78,25 +78,28 @@ async function showScenario(t) {
   assert.deepEqual([many.order[1].may_clear, many.inherited_from, name.inherited_from, tied.order.map(entry => entry.tied)], [['u_field_03'], [], [COM], [true, true]]);
   assert.match(many.notes.join('\n'), /^Feed B, Feed C can update these once Feed A's last update is more than 7d old\.\nFeed C can update these at any time, because the refresh rule for Feed B is 0\.$/);
   assert.deepEqual([tied.notes.at(-1), name.notes, cost.order[0].condition], ['Two sources share a priority here, so the rules do not say which one wins.', ['Only Feed C may update these.'], 'department=1^EQ']);
-  assert.match(cost.notes.join('\n'), /covers only the CIs that match it\. The filter is shown, not evaluated/);
+  // Sources compete by priority inside one level only: the whole-class rule is for CIs the filter misses, so Feed B's refresh rule opens nothing to Feed A.
+  assert.deepEqual([cost.order.map(entry => [entry.level, entry.rank]), cost.notes], [[[1, 1], [2, 1]], [
+    'Level 1: Only Feed B may update these on CIs that match its filter.', 'Level 2: Only Feed A may update these.', 'A filter is shown, not evaluated. Each level applies only to the CIs that match no filter above it.',
+  ]]);
   // Each rule that loses says what beat it, a refresh rule with no use here is still listed, and a dynamic rule is inert with CMDB 360 off.
   assert.deepEqual(all.overridden.map(rule => [rule.source, rule.class, rule.attributes, rule.overridden_by]), [['Feed C', COM, ['os'], [LIN]]]);
   assert.deepEqual(all.refresh_rules.map(rule => [rule.source, rule.duration, rule.class, rule.in_effect, rule.why_not]), [
     ['Feed A', '7d', LIN, true, undefined], ['Feed A', '30d', COM, false, `the rule on ${LIN} is nearer`], ['Feed B', '0', COM, true, undefined],
     ['Feed D', '1d 12h', COM, false, 'no static rule for Feed D applies to this class'],
   ]);
-  assert.match(all.warnings.join('\n'), /^1 dynamic rule\(s\) cover os, disk_space, but they do nothing while CMDB 360 is off/);
+  assert.match(all.warnings.join('\n'), /^1 dynamic rule\(s\) cover os, disk_space, but they do nothing while CMDB 360 is off .*\nServiceNow does not document whether a data refresh rule on a parent class covers cmdb_ci_linux_server\./);
   assert.deepEqual(all.notes, ['A rule that names an attribute beats a rule for the whole class, whatever its priority.', 'A lower-ranked source can still fill an attribute that is empty.']);
   assert.equal((await show('--by-attribute')).rows.length, FIELDS.length + 5);
-  assert.match((await mock.run(['cmdb', 'reconciliation', 'show', LIN, '--styled'])).stdout, /os, ram {2}\(2\)[\s\S]*Feed A \(100\) \[stale after 7d\] {2}> {2}Feed B \(100\) \[stale after 0\] \[may clear ram\]/);
+  assert.match((await mock.run(['cmdb', 'reconciliation', 'show', LIN, '--styled'])).stdout, /os, ram {2}\(2\)[\s\S]*Feed A \(100\) \[stale after 7d\] {2}= {2}Feed B \(100\) \[stale after 0\] \[may clear ram\][\s\S]*level 2: Feed A \(50\)/);
 
   // One source: its rank in each row, in any letter case, and what it cannot touch. A source with no rule gets only what no rule covers.
   const second = await show('--source', 'feed b');
-  assert.deepEqual([second.filter.source, second.rows.map(row => [row.rank, row.of]), second.filter.cannot_update], ['Feed B', [[2, 3], [2, 2], [1, 2]], ['name', 'every other attribute']]);
-  assert.deepEqual(second.refresh_rules.map(rule => rule.source), ['Feed B']);
+  assert.deepEqual([second.filter.source, second.rows.map(row => [row.rank, row.of]), second.filter.cannot_update], ['Feed B', [[2, 3], [1, 2], [1, 1]], ['name', 'every other attribute']]);
+  assert.deepEqual([second.refresh_rules.map(rule => rule.source), second.overridden], [['Feed B'], []]);
   const none = await show('--source', 'Feed Z');
   assert.deepEqual([none.rows, none.filter.has_rule], [[], false]);
-  assert.match(`${none.notes[0]}\n${none.warnings.join('\n')}`, /^Feed Z has no rule here: .* so it can update none\.\n[\s\S]*"Feed Z" is not a discovery source on this instance/);
+  assert.match(`${none.notes[0]}\n${none.warnings.join('\n')}`, /^Feed Z has no rule here, and a rule covers the whole class, so it can update no attribute\.\n[\s\S]*"Feed Z" is not a discovery source on this instance/);
 
   // With CMDB 360 on, the dynamic rule wins its own level and still loses to the static rule on the child class.
   mock.tables.get('sys_properties')[0].value = 'true';
@@ -106,6 +109,28 @@ async function showScenario(t) {
   assert.deepEqual([row('os').order.map(entry => entry.source), row('name').order.map(entry => entry.dynamic || entry.source)], [['Feed A', 'Feed B'], ['most_reported']]);
   assert.match(row('name').notes[0], /^A dynamic rule picks the most reported value across every source, so source order and refresh rules do not decide it\.$/);
   assert.deepEqual(dynamic.overridden.map(rule => [rule.source || rule.dynamic, rule.attributes, rule.overridden_by]), [['Feed C', ['os', 'name'], [LIN, COM]], ['most_reported', ['os'], [LIN]]]);
+  // A rule for the whole child class does not beat the dynamic rule that names the attribute, and a source whose rule lost is told so.
+  const rules = mock.tables.get('cmdb_reconciliation_definition');
+  const only = async (definitions, ...args) => { mock.tables.set('cmdb_reconciliation_definition', reconciliationTables({ rules: definitions }).cmdb_reconciliation_definition); return show(...args); };
+  const lost = await only([[LIN, 'Feed A', 100, '', { null_update: 'cost,name' }], [COM, 'Feed C', 10, 'name']], '--source', 'Feed C');
+  assert.deepEqual([lost.rows.map(entry => [entry.attributes, entry.order[0].dynamic, entry.rank]), lost.filter.has_rule, lost.overridden.map(rule => rule.source), lost.notes[0]],
+    [[[['name', 'os'], 'most_reported', null]], true, ['Feed C'], 'Every rule for Feed C is overridden here. A dynamic rule takes values from every source.']);
+  // Without CMDB 360's setting both answers are shown. A whole-class rule clears only what no rule names.
+  denied = 'sys_properties';
+  const either = await show();
+  assert.deepEqual(either.rows.map(entry => [entry.attributes, entry.order.map(rule => [rule.level, rule.dynamic || rule.source])]), [[['name'], [[1, 'most_reported'], [2, 'Feed C']]], [['os'], [[1, 'most_reported'], [2, 'Feed A']]], ['every other attribute', [[1, 'Feed A']]]]);
+  assert.match(either.rows[0].notes[0], /^Level 1: If CMDB 360 is on, a dynamic rule picks .* If it is off, that rule does nothing\.$/);
+  assert.deepEqual(either.rows[2].order[0].may_clear, ['cost']);
+  denied = 'sys_choice';
+  // A rule with a filter and nothing behind it shuts no source out of the other CIs. The spelling check is no reason to fail.
+  const partly = await only([[LIN, 'Feed B', 20, 'cost', { condition: 'department=1^EQ' }]], '--source', 'Feed A');
+  assert.deepEqual([partly.filter.cannot_update, partly.filter.cannot_update_where_filtered], [[], ['cost']]);
+  assert.match(partly.warnings.join('\n'), /source list could not be read, so the spelling of "Feed A" was not checked/);
+  denied = undefined;
+  assert.deepEqual((await show()).rows.find(entry => entry.attributes.includes('cost')).notes, ['Only Feed B may update these on CIs that match its filter.', 'A rule with a filter covers only the CIs that match it. The filter is shown, not evaluated.', 'No rule covers a CI that matches no filter here, so any source can update these on it.']);
+  const apart = await only([[LIN, 'Feed B', 20, 'cost', { condition: 'department=1^EQ' }], [LIN, 'Feed A', 50, '']], '--source', 'Feed B');
+  assert.deepEqual(apart.refresh_rules.map(rule => [rule.in_effect, rule.why_not]), [[false, 'no source ranks below Feed B']]);
+  mock.tables.set('cmdb_reconciliation_definition', rules);
 
   // No rule is an answer only when every table was read: a refused or cut-down table, a missing class and a bad name all fail, and nothing is written.
   const bare = await mock.run(['cmdb', 'reconciliation', 'show', 'cmdb_ci_kiosk']);
@@ -128,8 +153,8 @@ async function showScenario(t) {
   assert.match(unsure.notes.at(-1), /is empty, unless glide\.reconciliation\.override\.null is false: it is not set, or you cannot read it\.$/);
   denied = undefined;
   for (const [args, exit, message] of [[['cmdb_ci_nope'], 1, /CI class not found/], [['cmdb_ci^active=true'], 2, /Name one CI class/], [['cmdb_ci_kiosk', '--source', ''], 2, /--source needs/]]) {
-    const refused = await mock.run(['cmdb', 'reconciliation', 'show', ...args]);
-    assert.equal(refused.exit, exit, refused.stdout);
+    const before = mock.requests.length, refused = await mock.run(['cmdb', 'reconciliation', 'show', ...args]);
+    assert.deepEqual([refused.exit, exit === 2 && mock.requests.length !== before], [exit, false], refused.stdout);
     assert.match(refused.envelope.error, message);
   }
   assert.equal(mock.writes().length, 0);
