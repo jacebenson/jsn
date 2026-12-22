@@ -9,7 +9,8 @@ import { prepareRemoteMidServer, installRemoteMidServer, startRemoteMidServer, s
 import { prepareWindowsRemoteMidServer, installWindowsRemoteMidServer, startWindowsRemoteMidServer, stopWindowsRemoteMidServer, logsWindowsRemoteMidServer, removeWindowsRemoteMidServer } from '../midserver-windows-remote.js';
 import { prepareLinuxRemoteMidServer, installLinuxRemoteMidServer, startLinuxRemoteMidServer, stopLinuxRemoteMidServer, logsLinuxRemoteMidServer, removeLinuxRemoteMidServer } from '../midserver-linux-remote.js';
 import { downloadRemoteMidRecipe } from '../midserver-remote-recipe.js';
-import { FormatAuto } from '../output.js';
+import { FormatAuto, FormatJSON } from '../output.js';
+import { clip } from '../out-file.js';
 import { resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { detectDocker, defaultRun, installDockerMidServer, midInstallDirectory, normalizeMidName, validateMidCredentials } from '../midserver-install.js';
 import { detectDirectPlatform, followDirectLog, installDirectMidServer, readDirectInstallation, removeDirectInstallation, resolveDirectLogFile, runDirectInstallation } from '../midserver-direct.js';
@@ -28,6 +29,8 @@ const ATTACHED_ANSWER = ['ecc_queue.xml', 'payload'];
 // shortcut: an answer is held in memory and printed whole, so a larger one is refused with a download hint; raise it if real answers need more.
 const ATTACHMENT_MARKER = /^(?:<\?xml[^>]*\?>\s*)?<see_attachment\s*\/>$/i;
 const MAX_ATTACHED_ANSWER_BYTES = 10 * 1024 * 1024;
+// The most of an answer's stdout, stderr or error text a short reply carries, so that all three still fit in 1 KB.
+const SHORT_TEXT = 150;
 
 
 
@@ -124,13 +127,21 @@ async function readEarlierOutput(sdk, sysId) {
   return { agent: queueValue(row.agent), topic: queueValue(row.topic), name: queueValue(row.name), source: queueValue(row.source), parameters };
 }
 
+// A probe's answer is often kilobytes of pattern XML, and whatever ran jsn reads a piped reply whole. Text that does not fit is
+// left out and its size given, because cut-off stdout would read as the command's own.
+function shortAnswer({ payload, url, ...data }) {
+  for (const key of ['stdout', 'stderr']) if (data[key].length > SHORT_TEXT) { data[`${key}_bytes`] = Buffer.byteLength(data[key]); delete data[key]; }
+  return { ...data, error: clip(data.error, SHORT_TEXT), payload_bytes: Buffer.byteLength(payload), url };
+}
+
 // Shared by execute and result: reads an attached answer, refuses a failed or empty one, and reports the compact result.
-async function reportAnswer(app, { midServer, topic, source, outputSysId, response, skipSensor, full }) {
+async function reportAnswer(app, argv, { midServer, topic, source, outputSysId, response, skipSensor }) {
   const responseSysId = unwrapSysId(response);
   const responseURL = responseSysId
     ? new URL(`/ecc_queue.do?sys_id=${encodeURIComponent(responseSysId)}`, app.getEffectiveInstance()).href
     : '';
-  if (ATTACHMENT_MARKER.test(queueValue(response.payload).trim())) {
+  const attached = ATTACHMENT_MARKER.test(queueValue(response.payload).trim());
+  if (attached) {
     response = { ...response, payload: await readAttachedAnswer(app.sdk, responseSysId, responseURL && `ECC input: ${responseURL}`, skipSensor) };
   }
   const payload = queueValue(response.payload);
@@ -142,7 +153,7 @@ async function reportAnswer(app, { midServer, topic, source, outputSysId, respon
   }
   if (unread) throw new AppError('midserver_result_unread', `MID Server ${topic} probe answered, but ${unread}${processing && ` (instance error: ${processing})`}`, responseURL && `ECC input: ${responseURL}`);
   const summary = `${topic === 'Command' ? 'Executed command' : `Ran ${topic} probe`} on MID Server '${midServer}'`;
-  const lines = [summary, '', full ? payload : result.stdout || (topic === 'Command' ? '(no stdout)' : `Payload: ${Buffer.byteLength(payload)} bytes, not shown; --full prints it, --json --out <file> saves it`)];
+  const lines = [summary, '', argv.full ? payload : result.stdout || (topic === 'Command' ? '(no stdout)' : `Payload: ${Buffer.byteLength(payload)} bytes, not shown; --full prints it, --json --out <file> saves it`)];
   if (processing) lines.push('', `Instance could not process the result: ${processing}${skipSensor ? '' : ' (--skip-sensor keeps sensors off it)'}`);
   if (skipSensor) lines.push('', 'Sensors: asked to skip this result (skip_sensor=true)');
   if (result.stderr) lines.push('', 'stderr:', result.stderr);
@@ -160,6 +171,11 @@ async function reportAnswer(app, { midServer, topic, source, outputSysId, respon
     payload,
     url: responseURL,
   };
+  // Piped with no format option. The notice names result, which only reads: execute --out would run the probe again.
+  // An attached answer that sensors may delete is sent whole, because this read can be the only one that finds it.
+  if (topic !== 'Command' && (!attached || skipSensor) && app.output.getFormat() === FormatAuto && app.output.effectiveFormat() === FormatJSON && !app.output.wantsAll()) {
+    return app.ok(shortAnswer(data), { summary, notice: `Whole answer: ${buildRerunCommand(argv, { rerun: `jsn midservers result ${outputSysId} --out <file>` })}` });
+  }
   // The text view stays out of the JSON envelope.
   Object.defineProperty(data, '_formatted', { value: `${lines.join('\n')}\n`, enumerable: false });
   app.ok(data, { summary });
@@ -1085,7 +1101,7 @@ export function midserversCmd(wrap) {
           .option('param', { type: 'string', array: true, describe: 'Probe parameter as name=value, or name=@file (@@ for a literal @); repeatable' })
           .option('skip-sensor', { type: 'boolean', default: false, describe: 'Test the probe without its sensors: send skip_sensor=true so they do not process the result' })
           .option('from', { type: 'string', describe: 'Queue the same probe as an earlier ECC output row (its sys_id): topic, name, source, MID Server and parameters; --param overrides a parameter' })
-          .option('full', { type: 'boolean', default: false, describe: 'Print the whole payload in the text view, not only its stdout or size; --json always carries it' })
+          .option('full', { type: 'boolean', default: false, describe: 'Print the whole payload, not only its stdout or size, in the text view and in piped output; --json always carries it' })
           .option('wait', { type: 'boolean', default: true, describe: 'Wait for the answer; --no-wait returns once the row is queued, and jsn midservers result collects it' })
           .option('timeout', { type: 'number', default: DEFAULT_TIMEOUT, describe: 'Response timeout in milliseconds' })
           .option('interval', { type: 'number', default: DEFAULT_INTERVAL, describe: 'Polling interval in milliseconds' }),
@@ -1152,7 +1168,7 @@ export function midserversCmd(wrap) {
           const response = await waitForCommandResult(app.sdk, outputSysId, Math.max(1, argv.timeout), Math.max(250, argv.interval)).catch(error => {
             throw error.code === 'midserver_timeout' ? new AppError('midserver_timeout', error.message, `Collect it later: jsn midservers result ${outputSysId} --wait 120000`) : error;
           });
-          await reportAnswer(app, { midServer: getStringField(record, 'name'), topic, source, outputSysId, response, skipSensor: argv.skipSensor, full: argv.full });
+          await reportAnswer(app, argv, { midServer: getStringField(record, 'name'), topic, source, outputSysId, response, skipSensor: argv.skipSensor });
         }),
       })
       .command({
@@ -1162,7 +1178,7 @@ export function midserversCmd(wrap) {
           .positional('output_sys_id', { type: 'string', describe: 'sys_id of the ECC output row' })
           .option('wait', { type: 'number', default: 0, describe: 'Milliseconds to wait for the answer; 0 checks once' })
           .option('interval', { type: 'number', default: DEFAULT_INTERVAL, describe: 'Polling interval in milliseconds' })
-          .option('full', { type: 'boolean', default: false, describe: 'Print the whole payload in the text view, not only its stdout or size; --json always carries it' }),
+          .option('full', { type: 'boolean', default: false, describe: 'Print the whole payload, not only its stdout or size, in the text view and in piped output; --json always carries it' }),
         handler: wrap(async (argv, app) => {
           const id = argv.output_sys_id;
           if (!/^[0-9a-f]{32}$/.test(id || '')) throw errUsage('result takes the 32-character sys_id of an ECC output row');
@@ -1172,8 +1188,8 @@ export function midserversCmd(wrap) {
             throw error.code === 'midserver_timeout' ? new AppError('midserver_timeout', `No answer yet to ECC output row ${id}`, `Check again: jsn midservers result ${id} --wait ${argv.wait || 120000}`) : error;
           });
           const agent = queueValue(row.agent);
-          await reportAnswer(app, { midServer: midNameFromAgent(agent) || agent, topic: queueValue(row.topic), source: queueValue(row.source), outputSysId: id, response,
-            skipSensor: /<parameter name="skip_sensor" value="true"\/>/.test(queueValue(row.payload)), full: argv.full });
+          await reportAnswer(app, argv, { midServer: midNameFromAgent(agent) || agent, topic: queueValue(row.topic), source: queueValue(row.source), outputSysId: id, response,
+            skipSensor: /<parameter name="skip_sensor" value="true"\/>/.test(queueValue(row.payload)) });
         }),
       }),
     handler: () => {
