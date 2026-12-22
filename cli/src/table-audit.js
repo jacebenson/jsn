@@ -206,7 +206,7 @@ export function planAuditChange(data, { name, value }) {
     `Change that override, which also reaches the tables that extend ${raw(override, 'name')}: ${overrideWith(override, override)}`);
   const owner = raw(row, 'name');
   if (owner !== data.table) throw errUsageHint(`${value} is defined on ${owner}; changing it there changes every table that extends ${owner}, except where a dictionary override applies. No change was made.`,
-    `${empty && raw(empty, 'base_table') ? `The dictionary override of ${value} on ${raw(empty, 'name')} has no attributes, so it changes nothing yet. To change ${value} there and on the tables that extend it: ${overrideWith(empty, row)}. ` : ''}To change it for all of them: jsn tables audit ${name} ${owner} ${value}`);
+    `${empty && raw(empty, 'base_table') && carries(row, key) !== add ? `The dictionary override of ${value} on ${raw(empty, 'name')} has no attributes, so it does not change its auditing. To change it there and on the tables that extend ${raw(empty, 'name')}: ${overrideWith(empty, row)}\n` : ''}To change it for all of them: jsn tables audit ${name} ${owner} ${value}`);
   return attribute(row, key, add);
 }
 

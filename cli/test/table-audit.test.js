@@ -117,9 +117,10 @@ it('an audit verdict follows the dictionary override that governs the field on t
     ['include', 'u_owner', undefined, [override(38, 'u_supply', 'u_owner', '')], 'no_truncate=true,audit=true'],
   ]) {
     await assert.rejects(change(verb, 'u_supply', name, { supply, overrides: rows }), error => /No change was made\.$/.test(error.message)
-      && error.hint.includes(`jsn records update --table sys_dictionary_override --sys-id ${id(38)} -f attributes=${value}`), `${verb} ${name}`);
+      && `${error.hint}\n`.includes(`jsn records update --table sys_dictionary_override --sys-id ${id(38)} -f attributes=${value}\n`), `${verb} ${name}`);
   }
-  // Filling one that has no base table would change nothing either, so it is not offered.
+  // Filling one that has no base table would change nothing either, nor would filling one whose field is already as asked, so neither is offered.
+  await assert.rejects(change('include', 'u_supply', 'u_owner', { supply: '', overrides: [override(38, 'u_supply', 'u_owner', '')] }), error => error.hint === 'To change it for all of them: jsn tables audit include u_agreement u_owner');
   await assert.rejects(change('include', 'u_supply', 'u_rate', { supply: '', overrides: [{ ...blank, base_table: '' }] }), error => error.hint === 'To change it for all of them: jsn tables audit include u_agreement u_rate');
   // One that already has what the switch would give it is no error, and is named as the record that decides.
   const { app } = fixture({ overrides });
