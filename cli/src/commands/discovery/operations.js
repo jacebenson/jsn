@@ -2,7 +2,8 @@ import { catalogue, examples } from '../../discovery-operations.js';
 import { quoteShellArg } from '../../helpers.js';
 import { notes, respond } from './shared.js';
 
-const command = (noun, one, describe) => ({ command: `${noun} [name]`, describe,
+const command = (noun, one, describe, phrases) => ({ command: `${noun} [name]`, describe,
+  discoveryTasks: [{ phrases, description: `See which ${noun} Discovery patterns really use, most used first` }],
   builder: y => y.positional('name', { type: 'string', describe: `Show real blocks of this ${one}, one per pattern; a custom one goes by its record name` })
     .option('query', { type: 'string', describe: 'Encoded query; only what it matches is counted' })
     .option('limit', { alias: 'l', type: 'number', describe: 'Rows to list, 1 to 100 (default 25); with a name, blocks to show, 1 to 10 (default 3)' }),
@@ -20,6 +21,6 @@ const command = (noun, one, describe) => ({ command: `${noun} [name]`, describe,
   } });
 
 export const operationsNouns = () => [{ noun: 'patterns', subcommands: [
-  command('operations', 'operation', 'Count the uses of each operation in Discovery pattern steps, or show real blocks of one'),
-  command('strategies', 'parsing strategy', 'Count the uses of each parsing strategy in Discovery pattern steps, or show real blocks of one'),
+  command('operations', 'operation', 'Count the uses of each operation in Discovery pattern steps, or show real blocks of one', ['pattern operation', 'pattern operations']),
+  command('strategies', 'parsing strategy', 'Count the uses of each parsing strategy in Discovery pattern steps, or show real blocks of one', ['parsing strategy', 'parsing strategies']),
 ] }];
