@@ -10,10 +10,12 @@ import { errTimeout } from '../src/errors.js';
 
 const JSN = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
 const [LIBRARY, UNRUN, MID, OTHER] = ['5', '6', '7', '8'].map(id);
-const template = parameters({ pattern: 'Another pattern', patternId: OTHER, source_probe: id('9'), credential_id: 'a'.repeat(32), port: '22', note: 'a &lt; b' });
+const template = parameters({ pattern: PATTERN_NAME, patternId: PATTERN, source_probe: id('9'), credential_id: 'a'.repeat(32), port: '22', note: 'a &lt; b' });
 const sent = (character, ip, day, row = {}) => requestRow({ sys_id: id(character), source: ip, sys_created_on: { value: `2026-01-0${day} 00:00:00`, display_value: 'the user\'s own zone' }, payload: parameters({ pattern: PATTERN_NAME, patternId: PATTERN, port: '22' }), ...row });
 // The request that was copied matches the same query, so the hint leaves it out.
 const LOOK = new RegExp(`Look before running it again.*\\^source=192\\.0\\.2\\.10\\^sys_id!=${id('e')}\\^.*--fields sys_created_on`);
+// A later run of the host's application pattern, and a test somebody queued: neither is the request to copy.
+const NEWER = [sent('3', '192.0.2.10', 9, { payload: parameters({ pattern: PATTERN_NAME, patternId: PATTERN, pid: '7', skip_sensor: 'true' }) }), sent('4', '192.0.2.10', 8, { payload: parameters({ pattern: 'Another pattern', patternId: OTHER, pid: '3991' }) })];
 const ci = (character, name, ip, row) => ({ sys_id: id(character), name, ip_address: ip, environment: '', ...row });
 
 /** Four hosts the pattern ran on, newest request first, and one MID Server that answers whatever is queued. */
@@ -23,7 +25,7 @@ async function discovery(t, { queue = [], agent = {}, history = [], file, stray,
     tables: {
       sa_pattern: [{ sys_id: PATTERN, name: PATTERN_NAME, active: 'true', cpattern_type: 'Infrastructure', ci_type: 'cmdb_ci_linux_server' }, { sys_id: LIBRARY, name: 'Library steps', active: 'true', cpattern_type: 'Shared Library', ci_type: '' },
         { sys_id: UNRUN, name: 'Never run', active: 'false', cpattern_type: 'Infrastructure', ci_type: 'cmdb_ci_win_server' }],
-      ecc_queue: [...queue, sent('b', '192.0.2.20', 9, { agent: 'mid.server.mid2' }), sent('c', '192.0.2.12', 8), sent('d', '192.0.2.11', 7), sent('e', '192.0.2.10', 6, { payload: file ? '<see_attachment/>' : template }), sent('f', '192.0.2.10', 1)],
+      ecc_queue: [...queue, sent('b', '192.0.2.20', 9, { agent: 'mid.server.mid2' }), sent('c', '192.0.2.12', 8), sent('d', '192.0.2.11', 7), sent('e', '192.0.2.10', 6, { payload: file ? '<see_attachment/>' : template }), ...(file ? [] : [sent('f', '192.0.2.10', 1)])],
       ecc_agent: [{ sys_id: MID, name: 'mid1', status: 'Up', validated: 'true', ...agent }, { sys_id: OTHER, name: 'mid2', status: 'Up', validated: 'true' }],
       discovery_device_history: [...history, { sys_id: id('1'), source: '192.0.2.20', cmdb_ci: { value: id('a'), display_value: 'prd-lnx01' }, 'cmdb_ci.environment': 'Production', 'cmdb_ci.ref_cmdb_ci_server.used_for': 'Test' }],
       cmdb_ci: [ci('b', 'test-lnx01', '192.0.2.10', { environment: 'Test', 'ref_cmdb_ci_server.used_for': 'Production' }), ci('c', 'dev-lnx02', '192.0.2.11', { 'ref_cmdb_ci_server.used_for': 'Development' }), ci('d', 'any-lnx03', '192.0.2.12', {}), ci('e', 'dev-copy', '192.0.2.20', { environment: 'Development' })],
@@ -32,8 +34,8 @@ async function discovery(t, { queue = [], agent = {}, history = [], file, stray,
       if (req.pathname === '/api/now/attachment') return json({ result: [{ sys_id: FILE, file_name: 'ecc_queue.xml', table_sys_id: id('e'), size_bytes: String(file.length) }] });
       if (req.pathname === `/api/now/attachment/${FILE}/file`) return binary(file);
       if (unread && req.method === 'GET' && mock.writes().length) return failure(403);
-      const wanted = req.pathname.endsWith('/ecc_queue') && req.query?.match(/payloadLIKE([0-9a-f]{32})/)?.[1];
-      if (wanted) return json({ result: mock.table('ecc_queue').filter(row => row.payload.includes(wanted) || (wanted === PATTERN && row.source === '192.0.2.10')) });
+      const wanted = req.pathname.endsWith('/ecc_queue') && req.query?.match(/payloadLIKE([0-9a-f]{32})/)?.[1], from = req.query?.match(/\^source=([\d.]+)/)?.[1];
+      if (wanted && !stray) return json({ result: mock.table('ecc_queue').filter(row => row.payload.includes(wanted) && !/skip_sensor/.test(row.payload) && (!from || row.source === from)) });
       if (stray && req.pathname.endsWith('/ecc_queue') && /\^source=/.test(req.query)) return json({ result: [sent('c', '192.0.2.12', 8)] });
       if (req.method !== 'POST' || !req.pathname.endsWith('/ecc_queue')) return undefined;
       if (lost) return lost();
@@ -80,6 +82,19 @@ test('discovery patterns test ranks hosts, previews one request, and queues exac
   assert.deepEqual(requestParameters(payload), { pattern: PATTERN_NAME, patternId: PATTERN, port: '22', note: 'a < b', skip_sensor: 'true' });
   assert.deepEqual([queued.data.request, queued.data.collect], [REQUEST, `jsn discovery patterns results ${REQUEST} --wait 120`]);
 
+  // The request is copied from the same pattern's newest run, not from a later one of another pattern or from a test.
+  const busy = await discovery(t, { queue: NEWER });
+  assert.deepEqual((await busy.run(target)).data.plan, preview.plan);
+  // With none for the pattern, the newest of any is copied, and the plan says so.
+  const borrowed = await busy.run([...command, UNRUN, '--target', '192.0.2.10', '--yes']);
+  assert.deepEqual([borrowed.data.plan.copied_from.sys_id, borrowed.data.plan.copied_from.pattern], [id('4'), 'Another pattern']);
+  assert.match(borrowed.data.warnings.join(' '), /No earlier request to 192\.0\.2\.10 for this pattern was found, so this copies one for "Another pattern"/);
+  assert.deepEqual(requestParameters(inserts(busy)[0][2].payload), { pattern: 'Never run', patternId: UNRUN, pid: '3991', skip_sensor: 'true' });
+
+  // ServiceNow's own business rule adds an affinity to the row it stores; that is still the test that was asked for.
+  const affinity = await (await discovery(t, { stored: { payload: payload.replace('</parameters>', '<parameter name="privileged_command_affinity" value="1"/></parameters>') } })).run([...target, '--yes']);
+  assert.deepEqual([affinity.exit, affinity.data.added_by_instance, /ServiceNow added: privileged_command_affinity\n/.test(formatTest(affinity.data))], [0, ['privileged_command_affinity'], true], affinity.stdout);
+
   // A request stored as an attachment is copied the same way, and --wait reads the answer.
   const attached = await discovery(t, { file: template });
   const ran = await attached.run([...target, '--yes', '--wait', '5']);
@@ -89,7 +104,7 @@ test('discovery patterns test ranks hosts, previews one request, and queues exac
   assert.equal((await (await discovery(t, { status: 'SUCCEED' })).run([...target, '--yes', '--wait', '5'])).exit, 0);
 
   // Every refusal queues nothing.
-  const down = { agent: { status: 'Down' } }, odd = { queue: [sent('9', '192.0.2.10', 9, { payload: '<parameters><parameter name="a">b</parameter></parameters>' })] }, all = { queue: [sent('9', '192.0.2.10', 9, { agent: 'mid.server.*' })] };
+  const down = { agent: { status: 'Down' } }, odd = { queue: [sent('9', '192.0.2.10', 9, { payload: `<parameters><parameter name="patternId">${PATTERN}</parameter></parameters>` })] }, all = { queue: [sent('9', '192.0.2.10', 9, { agent: 'mid.server.*' })] };
   for (const [options, args, exit, message] of [
     [{}, [PATTERN, '--target', 'web01', '--yes'], 2, /one IP address/], [{}, [PATTERN, '--target', '192.0.2.300', '--yes'], 2, /one IP address/],
     [{}, [PATTERN, '--yes'], 2, /--target/], [{}, [PATTERN, '--target', '192.0.2.10', '--wait', '5'], 2, /--wait needs --yes/],
@@ -133,7 +148,7 @@ test('discovery patterns test ranks hosts, previews one request, and queues exac
   // A pattern that never ran is offered the hosts of its CI type.
   const byType = await discovery(t, { history: [{ sys_id: id('2'), source: '192.0.2.11', cmdb_ci: { value: id('c'), display_value: 'dev-lnx02' }, 'cmdb_ci.sys_class_name': 'cmdb_ci_win_server' }] });
   const { data } = await byType.run([...command, 'Never run']);
-  assert.deepEqual([data.basis, data.candidates.map(host => host.ip), data.warnings], ['ci_type', ['192.0.2.11'], ['The pattern is inactive.']]);
+  assert.deepEqual([data.basis, data.candidates.map(host => host.ip), data.warnings[0], /copies one for/.test(data.warnings[1])], ['ci_type', ['192.0.2.11'], 'The pattern is inactive.', true]);
   assert.deepEqual(byType.writes(), []);
   // Only a host known not to be production is planned without being named.
   const production = await discovery(t, { history: [{ sys_id: id('2'), source: '192.0.2.20', cmdb_ci: { value: id('a'), display_value: 'prd-lnx01' }, 'cmdb_ci.sys_class_name': 'cmdb_ci_win_server', 'cmdb_ci.environment': 'Production' }] });

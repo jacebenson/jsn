@@ -1,6 +1,6 @@
 // discovery patterns test: one pattern run against one host with skip_sensor=true, which asks the instance not to process
-// the answer into CIs. The request copies the newest one Discovery sent that host: its pattern is replaced, and the
-// probe and credential it was tied to are dropped, so the MID Server picks a credential as it does in a run.
+// the answer into CIs. The request copies the newest one Discovery sent that host for the pattern, or for any pattern when
+// there is none; the probe and credential it was tied to are dropped, so the MID Server picks a credential as in a run.
 import { isIP } from 'node:net';
 import { ATTACHMENT_MARKER, assertMidServerReady, buildCommandPayload, readQueueAttachment, resolveMidServer } from './commands/midservers.js';
 import { requestParameters } from './discovery-answer.js';
@@ -9,6 +9,8 @@ import { AppError, CodeNetwork, errNotFoundHint, errUsage } from './errors.js';
 import { midNameFromAgent } from './midserver-queue.js';
 
 const TOPIC = 'HorizontalDiscoveryProbe', SENT = `queue=output^topic=${TOPIC}`, NEWEST = '^ORDERBYDESCsys_created_on^ORDERBYDESCsys_id';
+// A test's own request is never the one to copy: it may have been made from another pattern's.
+const BY_DISCOVERY = `${SENT}^payloadNOT LIKEname="skip_sensor" value="true"`;
 const REQUESTS = 100, HOSTS = 50, CIS = 200;
 const DROPPED = /^source_?probe$|credential/i;
 
@@ -49,7 +51,7 @@ async function describeHosts(sdk, ips) {
     of: ip => found.filter(row => row.ip === ip).sort((a, b) => strength[a.tier] - strength[b.tier])[0] || { ip, ci: null, tier: 'unknown' } };
 }
 
-const sentTo = (sdk, where) => read(sdk, 'ecc_queue', `${SENT}^${where}${NEWEST}`, 'sys_id,source,agent,sys_created_on', REQUESTS + 1);
+const sentTo = (sdk, where) => read(sdk, 'ecc_queue', `${BY_DISCOVERY}^${where}${NEWEST}`, 'sys_id,source,agent,sys_created_on', REQUESTS + 1);
 const addresses = rows => [...new Set(rows.map(row => raw(row.source)).filter(isIP))].slice(0, HOSTS);
 
 /** Hosts this pattern was sent to, or its CI type was found on, that still have a request to copy: non-production first. */
@@ -70,9 +72,10 @@ async function candidates(sdk, pattern, limit) {
   return { basis, rows: rows.slice(0, limit), total: rows.length, cut: requests.length > REQUESTS || ips.length === HOSTS || rows.length > limit, unread: hosts.cut };
 }
 
-/** The request a run would queue: the newest one sent to this host, with its pattern swapped. */
+/** The request a run would queue: the newest one sent to this host, for this pattern if there is one, since what a request carries depends on its pattern. */
 async function plan(sdk, pattern, ip) {
-  const [sent] = await read(sdk, 'ecc_queue', `${SENT}^source=${ip}${NEWEST}`, 'sys_id,queue,topic,name,source,agent,payload,sys_created_on', 1);
+  const newest = where => read(sdk, 'ecc_queue', `${BY_DISCOVERY}^source=${ip}${where}${NEWEST}`, 'sys_id,queue,topic,name,source,agent,payload,sys_created_on', 1);
+  const sent = (await newest(`^payloadLIKE${pattern.sys_id}`))[0] ?? (await newest(''))[0];
   if (!sent) throw errNotFoundHint('Discovery request to', ip, 'A test copies the newest pattern request Discovery sent to the host, and the ECC Queue holds none. Run Discovery against it first.');
   const id = raw(sent.sys_id), hint = `The request: jsn records show --table ecc_queue ${id}`;
   if (raw(sent.source) !== ip || raw(sent.queue) !== 'output' || raw(sent.topic) !== TOPIC) throw malformed(`ECC row ${id} is not a pattern request to ${ip}`);
@@ -88,8 +91,8 @@ async function plan(sdk, pattern, ip) {
   const removed = names.filter(name => DROPPED.test(name));
   const host = await describeHosts(sdk, [ip]);
   return {
-    unread: host.cut, blocked,
-    shown: { target: host.of(ip), mid_server: mid, copied_from: { sys_id: id, sent: raw(sent.sys_created_on) }, parameters: { kept: names.filter(name => !(name in set) && !removed.includes(name)), replaced: names.filter(name => name in set), removed, added: Object.keys(set).filter(name => !names.includes(name)) } },
+    unread: host.cut, blocked, borrowed: before.patternId !== pattern.sys_id,
+    shown: { target: host.of(ip), mid_server: mid, copied_from: { sys_id: id, sent: raw(sent.sys_created_on), pattern: before.pattern ?? null }, parameters: { kept: names.filter(name => !(name in set) && !removed.includes(name)), replaced: names.filter(name => name in set), removed, added: Object.keys(set).filter(name => !names.includes(name)) } },
     row: { agent: raw(sent.agent), topic: TOPIC, queue: 'output', name: raw(sent.name), source: ip,
       payload: buildCommandPayload('', { ...Object.fromEntries(Object.entries(before).filter(([name]) => !removed.includes(name))), ...set }) },
   };
@@ -107,7 +110,7 @@ export async function planTest(sdk, input, { target, limit = 10 } = {}) {
   try { return { pattern, list, plan: await plan(sdk, pattern, list.rows[0].ip) }; } catch (error) { return { pattern, list, plan: null, unplanned: error.message }; }
 }
 
-/** Queue the planned request, once, and return its sys_id. */
+/** Queue the planned request, once, and return its sys_id and the parameters the instance added to it. */
 export async function queueTest(sdk, { row, blocked, shown: { copied_from } }) {
   if (blocked) throw blocked;
   const unsure = why => new AppError('discovery_test_unknown', `${why}, so the request may or may not be queued.`,
@@ -120,9 +123,9 @@ export async function queueTest(sdk, { row, blocked, shown: { copied_from } }) {
   }
   const id = raw(saved?.sys_id);
   if (!SYS_ID.test(id)) throw unsure('ServiceNow did not return the sys_id of the queued request');
-  // A field ACL or a business rule can change what is stored, and the row runs as stored.
+  // A field ACL or a business rule can change what is stored, and the row runs as stored. ServiceNow's own rule adds credential affinities, so a parameter it added is reported, not refused.
   const asked = requestParameters(row.payload), stored = requestParameters(saved.payload) || {};
-  const changed = [...['agent', 'topic', 'queue', 'source'].filter(field => raw(saved[field]) !== row[field]), ...Object.keys({ ...asked, ...stored }).filter(name => asked[name] !== stored[name]).map(name => `parameter ${name}`)];
+  const changed = [...['agent', 'topic', 'queue', 'source'].filter(field => raw(saved[field]) !== row[field]), ...Object.keys(asked).filter(name => asked[name] !== stored[name]).map(name => `parameter ${name}`)];
   if (changed.length) throw new AppError('discovery_test_changed', `ECC request ${id} was queued, but ServiceNow stored something else in: ${changed.join(', ')}. It is not the test that was asked for.`, `What was stored: jsn records show --table ecc_queue ${id}`);
-  return id;
+  return { request: id, added: Object.keys(stored).filter(name => !(name in asked)) };
 }

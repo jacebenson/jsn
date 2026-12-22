@@ -16,6 +16,7 @@ export function formatTest(d) {
     ...d.candidates.map(host => `${host.ip} ${labelled(host)} last run ${host.last_run} UTC ${host.mid_server ?? '-'}`), '');
   if (d.plan) lines.push(`plan for ${d.plan.target.ip} (${labelled(d.plan.target)}) via ${d.plan.mid_server}: ${changes(d.plan.parameters)}. ${d.request ? `Queued one request: ${d.request}` : `Nothing queued; add ${d.candidates ? `--target ${d.plan.target.ip} ` : ''}--yes to queue one request.`}`);
   else lines.push(`${d.candidates[0].tier === 'non-production' ? '' : 'No candidate is known to be non-production. '}Choose one with --target <ip>. Nothing queued.`);
+  if (d.added_by_instance) lines.push(`ServiceNow added: ${d.added_by_instance.join(', ')}`);
   if (d.collect) lines.push(`Read the answer: ${d.collect}`);
   if (d.run) lines.push('', formatRun(d.run));
   return [...lines, ...(d.warnings || []).map(warning => `! ${warning}`)].join('\n');
@@ -29,7 +30,7 @@ export const patternsTestNouns = () => [{ noun: 'patterns', subcommands: [
       .option('limit', { alias: 'l', type: 'number', default: 10, describe: 'Most hosts to list, 1 to 50' })
       .option('yes', { type: 'boolean', default: false, describe: 'Queue it; without --yes, preview only' })
       .epilogue([
-        'The preview names the request it would copy (the newest HorizontalDiscoveryProbe row sent to the host), its MID Server, and the parameters kept, replaced and removed.',
+        'The preview names the request it would copy (the newest HorizontalDiscoveryProbe row Discovery sent to the host for that pattern, or for any pattern if there is none), its MID Server, and the parameters kept, replaced and removed.',
         'With --yes one ECC Queue row is inserted: the chosen pattern, skip_sensor=true so the answer is not processed into CIs, and no source probe or credential, so the MID Server picks a credential itself.',
         'The pattern\'s own steps do run on the host. A production CI is named in the preview, by its environment, or by used_for when environment is empty.',
         'With --wait, exit 0 means the pattern succeeded; a pattern that failed, or whose answer could not be read in full, exits 1. Times are UTC.',
@@ -44,6 +45,7 @@ export const patternsTestNouns = () => [{ noun: 'patterns', subcommands: [
         ...(pattern.active ? [] : ['The pattern is inactive.']),
         ...(unplanned ? [`No plan for ${list.rows[0].ip}: ${unplanned}`] : []),
         ...(plan?.blocked ? [`It cannot run yet: ${plan.blocked.message}`] : []),
+        ...(plan?.borrowed ? [`No earlier request to ${plan.shown.target.ip} for this pattern was found, so this copies one for "${plan.shown.copied_from.pattern ?? 'an unnamed pattern'}". Its parameters may not suit ${pattern.name}, which can make the run fail.`] : []),
         ...(plan?.shown.target.tier === 'production' ? [`${plan.shown.target.ip} is a production CI: ${labelled(plan.shown.target)}.`] : []),
         ...(list?.cut ? [`Only the newest requests were read and ${list.rows.length} of ${list.total} hosts are shown; name any other with --target.`] : []),
         ...(list?.unread || plan?.unread ? ['Too many CIs hold these addresses to read them all, so a production CI may not be marked.'] : []),
@@ -54,7 +56,7 @@ export const patternsTestNouns = () => [{ noun: 'patterns', subcommands: [
         return respond(app, { preview: true, ...data, ...(rerun ? { rerun } : {}) }, formatTest, `Preview: ${plan ? `would run ${pattern.name} on ${plan.shown.target.ip}` : `${list.rows.length} host(s) to choose from`}; nothing queued`,
           rerun ? [{ action: 'run', cmd: rerun, description: 'Queue the one request and wait' }] : []);
       }
-      const request = await queueTest(app.sdk, plan);
+      const { request, added } = await queueTest(app.sdk, plan);
       const collect = `jsn discovery patterns results ${request} --wait 120`;
       // Whatever stops the read, the request is queued: say so, or it looks as if nothing ran.
       const answered = argv.wait ? await readRun(app.sdk, request, argv.wait).catch(error => {
@@ -62,7 +64,7 @@ export const patternsTestNouns = () => [{ noun: 'patterns', subcommands: [
       }) : null;
       const run = answered && describeAnswer(answered);
       if (run && (!succeeded(run.status) || answered.decoded.unread || answered.parts.length)) process.exitCode = 1;
-      respond(app, { queued: true, request, ...data, ...(run ? { run } : { collect }) }, formatTest, run ? `Ran ${pattern.name} on ${plan.shown.target.ip}: ${run.status}` : `Queued ${pattern.name} on ${plan.shown.target.ip}; not waited for`,
+      respond(app, { queued: true, request, ...(added.length ? { added_by_instance: added } : {}), ...data, ...(run ? { run } : { collect }) }, formatTest, run ? `Ran ${pattern.name} on ${plan.shown.target.ip}: ${run.status}` : `Queued ${pattern.name} on ${plan.shown.target.ip}; not waited for`,
         run ? [] : [{ action: 'results', cmd: collect, description: 'Read what it did' }]);
     } },
 ] }];
