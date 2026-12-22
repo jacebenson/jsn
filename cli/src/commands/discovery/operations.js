@@ -3,9 +3,9 @@ import { quoteShellArg } from '../../helpers.js';
 import { notes, respond } from './shared.js';
 
 const command = (noun, one, describe) => ({ command: `${noun} [name]`, describe,
-  builder: y => y.positional('name', { type: 'string', describe: `Show real examples of this ${one}, one per pattern; a custom one goes by its record name` })
-    .option('query', { type: 'string', describe: 'Encoded query on sa_pattern: read only these patterns' })
-    .option('limit', { alias: 'l', type: 'number', describe: 'Rows to list, 1 to 100 (default 30); with a name, examples, 1 to 10 (default 3)' }),
+  builder: y => y.positional('name', { type: 'string', describe: `Show real blocks of this ${one}, one per pattern; a custom one goes by its record name` })
+    .option('query', { type: 'string', describe: 'Encoded query that narrows what is scanned' })
+    .option('limit', { alias: 'l', type: 'number', describe: 'Rows to list, 1 to 100 (default 25); with a name, blocks to show, 1 to 10 (default 3)' }),
   handler: async (argv, app) => {
     if (argv.name !== undefined) {
       const data = await examples(app.sdk, noun, argv.name, argv);
@@ -20,6 +20,6 @@ const command = (noun, one, describe) => ({ command: `${noun} [name]`, describe,
   } });
 
 export const operationsNouns = () => [{ noun: 'patterns', subcommands: [
-  command('operations', 'operation', 'Count the operations that Discovery pattern steps run, or show real examples of one'),
-  command('strategies', 'parsing strategy', 'Count the parsing strategies that Discovery pattern steps use, or show real examples of one'),
+  command('operations', 'operation', 'Count the uses of each operation in Discovery pattern steps, or show real blocks of one'),
+  command('strategies', 'parsing strategy', 'Count the uses of each parsing strategy in Discovery pattern steps, or show real blocks of one'),
 ] }];

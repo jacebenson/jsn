@@ -145,10 +145,10 @@ test('discovery records show what each is connected to, in both directions, on a
     for (const name of ['Fixture Get HTTP', 'Fixture Get HTTP (custom)', OPERATION]) assert.deepEqual((await run('patterns', 'operations', name)).data.examples.map(e => [e.step, e.block.split('\n')[0]]), Array(2).fill(['Call API', 'custom_operation {']), name);
   }
   { // Bodies are read a page at a time, the reply stays small, and a body that cannot be read is named and not counted.
-    const step = n => `step { name = "Step ${n}" operation_${n % 70} { ${Array.from({ length: 30 }, (_, line) => `line_${line} = "value"`).join('\n')} } }`;
-    const many = await world(t, { tables: { sa_pattern: Array.from({ length: 250 }, (_, n) => ({ sys_id: hex(1000 + n), name: `Fixture Pattern ${n}`, ndl: n === 7 ? 'pattern { step { name = "cut' : n === 8 ? '' : `pattern { ${step(n)} ${step(n + 1)} }` })) } });
+    const step = n => `step { name = "Step ${n} ${'long name '.repeat(9)}" operation_${n % 70} { ${Array.from({ length: 30 }, (_, line) => `line_${line} = "value"`).join('\n')} } }`;
+    const many = await world(t, { tables: { sa_pattern: Array.from({ length: 250 }, (_, n) => ({ sys_id: hex(1000 + n), name: `Fixture Pattern ${n} ${'long name '.repeat(9)}`, ndl: n === 7 ? 'pattern { step { name = "cut' : n === 8 ? '' : `pattern { ${step(n)} ${step(n + 1)} }` })) } });
     const all = await many.run('patterns', 'operations');
-    assert.deepEqual([all.exit, all.data.records.length, all.data.total, all.data.patterns_scanned], [0, 30, 70, 250], text(all));
+    assert.deepEqual([all.exit, all.data.records.length, all.data.total, all.data.patterns_scanned], [0, 25, 70, 250], text(all));
     assert.match(all.data.warnings.join(' '), /1 pattern\(s\) have no readable body\. 1 pattern\(s\) could not be parsed and are not counted: Fixture Pattern 7 /);
     assert.ok(all.stdout.length < 5000, `${all.stdout.length} characters`);
     assert.deepEqual(many.mock.requestsTo('GET', '/table/sa_pattern').map(r => new URL(r.url).searchParams.get('sysparm_offset')), [null, '100', '200', '300']);
@@ -212,11 +212,11 @@ test('discovery names a table the instance lacks and never reads a denied, malfo
   const hidden = [await run('prepost', 'show', 'Fixture set hostname'), await run('customparsers', 'show', 'Fixture Key Value'), await run('functions', 'list')];
   assert.deepEqual([hidden[0].data.patterns, hidden[0].data.pattern_count, hidden[0].data.script, hidden[1].data.script, hidden[2].data.records[0].port_probe_count], Array(5).fill(null), hidden.map(text).join());
   assert.match(hidden[0].data.warnings.join(), /patterns was not read/);
-  const before = mock.requestsTo('GET', '/table/discovery_').length;
+  const reads = () => mock.requestsTo('GET', '/table/discovery_').length + mock.requestsTo('GET', '/table/sa_').length;
+  const before = reads();
   await refused('limit', /1 to 100/, 'portprobes', 'show', 'fixture-ssh', '--limit', '101');
   await refused('limit', /1 to 10 for examples/, 'patterns', 'operations', 'runcmd_to_var', '--limit', '11');
-  assert.equal(mock.requestsTo('GET', '/table/discovery_').length, before);
-  assert.equal(mock.requestsTo('GET', '/table/sa_').length, 0);
+  assert.equal(reads(), before);
   await refused('none', /No operation .*nop.* in the steps of the 2 pattern\(s\) read/, 'patterns', 'operations', 'nop');
   await refused('unread', /came back empty/, 'patterns', 'operations');
   assert.equal(mock.writes().length, 0);

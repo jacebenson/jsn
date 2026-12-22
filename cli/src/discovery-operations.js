@@ -6,7 +6,7 @@ import { absent, nameArg, raw, read, relatedRows, shown, SYS_ID } from './discov
 import { usesIn } from './ndl.js';
 
 const PAGE = 100, MAX_PATTERNS = 5000;
-const MAX_LINES = 20, MAX_LINE = 200, MAX_NAME = 40;
+const MAX_LINES = 20, MAX_LINE = 200, MAX_NAME = 30;
 const WHAT = {
   operations: { one: 'operation', custom: 'sa_custom_operation' },
   strategies: { one: 'parsing strategy', custom: 'sa_custom_parsing_strategy' },
@@ -53,7 +53,7 @@ const notes = seen => [
 
 /** Each operation or strategy in use: { name, uses, patterns, example }, most used first. */
 export async function catalogue(sdk, noun, { query, limit }) {
-  const most = count(limit, 30, 100, 'the list');
+  const most = count(limit, 25, 100, 'the list');
   const found = new Map();
   const seen = await scan(sdk, noun, query, (pattern, uses) => {
     for (const { word, id, step } of uses) {
