@@ -23,7 +23,7 @@ export function cmdbReconciliationCmd(wrap, resolveCI) {
       .command({ command: 'data <ci>', describe: "Show who set each governed attribute of one CI, what each source reported, and values that did not come from the top source",
         builder: sub => sub.positional('ci', { type: 'string', describe: 'CI name or sys_id' })
           .option('all', { type: 'boolean', default: false, describe: 'Every attribute with a value, not only the governed ones' })
-          .epilogue('Governed: a rule covers the attribute, or more than one source reports it. Each source\'s value needs CMDB 360 (Multisource CMDB). Times are UTC.'),
+          .epilogue('Governed: a rule names the attribute, a rule for the whole class covers it and a source has updated or reported it, or more than one source reports it. Each source\'s value needs CMDB 360 (Multisource CMDB). Times are UTC.'),
         handler: wrap(async (argv, app) => {
           app.requireInstance();
           const data = await showReconciliationData(app.sdk, await resolveCI(app, argv.ci), { all: argv.all === true });
