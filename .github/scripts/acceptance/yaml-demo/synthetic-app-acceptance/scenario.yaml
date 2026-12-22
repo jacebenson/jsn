@@ -1,8 +1,11 @@
 # Synthetic acceptance app — connected ServiceNow behavior.
 #
-# One readable case uses ONE disposable scoped app and table:
+# Two readable cases share ONE disposable scoped app and table:
 #   ATF: disposable user + fixture role -> impersonate -> update fixture record ->
 #        validate expected fields (server-side ATF steps).
+#   Diagnostics: fixture business rule calls a fixture Script Include that
+#        deliberately rejects a change (setAbortAction) -> assert rejection ->
+#        inspect/search/log evidence -> apply known fix -> same change succeeds.
 #
 # Live prerequisites are checked before fixture writes: ATF plugin + browser
 # runner property sn_atf.runner.enabled=true. Exact ATF step_config/input names
@@ -300,6 +303,125 @@ cases:
           exit: 0
           json:
             data.sys_id: "${app_set_id}"
+  - name: "Diagnostics: rejection, JSN evidence, known fix, same change succeeds"
+    steps:
+      - name: verify fixture script include name is absent
+        argv: [includes, list, --query, "name=JSNGuard_${run.slug}", --limit, "1"]
+        expect:
+          exit: 0
+          json:
+            data.count: 0
+      - name: verify fixture business rule name is absent
+        argv: [rules, list, --query, "name=JSN Guard Rule ${run.name}", --limit, "1"]
+        expect:
+          exit: 0
+          json:
+            data.count: 0
+      - name: create rejecting fixture Script Include
+        data_file: assets/include.yaml
+        argv: [includes, create, --data-file, "${data_file}", --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
+        save:
+          include_id: data.sys_id
+          include_name: data.name
+        expect:
+          exit: 0
+          json:
+            data.name: "JSNGuard_${run.slug}"
+            data.api_name: "x_${run.short}.JSNGuard_${run.slug}"
+            data.active: "true"
+      - name: create rejecting before-update business rule
+        data_file: assets/rule.yaml
+        argv: [rules, create, --data-file, "${data_file}", --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
+        save:
+          rule_id: data.sys_id
+          rule_name: data.name
+        expect:
+          exit: 0
+          json:
+            data.name: "JSN Guard Rule ${run.name}"
+            data.collection: "${table_name}"
+            data.when: before
+            data.active: "true"
+            data.action_update: "true"
+      - name: create fixture record to change
+        argv: [records, create, --table, "${table_name}", --data, "{\"state\":\"new\",\"status\":\"pending\"}"]
+        save:
+          diag_record_id: data.sys_id
+        expect:
+          exit: 0
+          json:
+            data.state: new
+            data.status: pending
+      - name: attempt blocked change and assert deliberate rejection
+        argv: [records, update, --table, "${table_name}", --sys-id, "${diag_record_id}", --data, "{\"state\":\"blocked\",\"status\":\"should-not-persist\"}"]
+        expect:
+          exit: 1
+          ok: false
+          code: forbidden
+      - name: read record back to prove rejection wrote nothing
+        argv: [records, get, --table, "${table_name}", --sys-id, "${diag_record_id}", --display-values, raw]
+        expect:
+          exit: 0
+          json:
+            data.state: new
+            data.status: pending
+      - name: inspect record to identify the active business rule
+        argv: [records, inspect, "${table_name}", "${diag_record_id}"]
+        expect:
+          exit: 0
+          json:
+            data.table: "${table_name}"
+            data.sys_id: "${diag_record_id}"
+            data.businessRules.0.name: "${rule_name}"
+            data.flows: []
+      - name: search business rules for exact collection and rule identity
+        argv: [rules, list, --query, "collection=${table_name}^active=true", --columns, "sys_id,name,collection,when", --limit, "5", --display-values, raw]
+        expect:
+          exit: 0
+          json:
+            data.count: 1
+            data.records.0.sys_id: "${rule_id}"
+            data.records.0.name: "${rule_name}"
+            data.records.0.collection: "${table_name}"
+      - name: read log evidence for the specific deliberate rejection
+        argv: [logs, list, --since, "30m", --query, "messageSTARTSWITHJSN synthetic guard rejected state=blocked", --columns, "sys_created_on,level,source,message", --limit, "1"]
+        poll:
+          attempts: 5
+          delay_ms: 500
+        expect:
+          exit: 0
+          json:
+            data.table: syslog
+            data.count: 1
+      - name: show Script Include source identifies rejecting artifact
+        argv: [includes, show, "${include_id}", --display-values, raw]
+        expect:
+          exit: 0
+          json:
+            data.sys_id: "${include_id}"
+            data.name: "${include_name}"
+      - name: apply known fix to Script Include
+        file: assets/guard-allow.js.template
+        argv: [includes, update, "${include_id}", --script-file, "${file}", --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
+        expect:
+          exit: 0
+          json:
+            data.sys_id: "${include_id}"
+            data.name: "${include_name}"
+      - name: same blocked change now succeeds after fix
+        argv: [records, update, --table, "${table_name}", --sys-id, "${diag_record_id}", --data, "{\"state\":\"blocked\",\"status\":\"fixed\"}"]
+        expect:
+          exit: 0
+          json:
+            data.state: blocked
+            data.status: fixed
+      - name: read record back to prove known fix persisted
+        argv: [records, get, --table, "${table_name}", --sys-id, "${diag_record_id}", --display-values, raw]
+        expect:
+          exit: 0
+          json:
+            data.state: blocked
+            data.status: fixed
 cleanup:
   - name: select global scope for owned ATF record cleanup
     argv: [scopes, set, "${context_scope_id}"]
@@ -369,8 +491,41 @@ cleanup:
       json:
         data.sys_id: "${record_id}"
         data.message: Record deleted
+  - name: delete exact owned diagnostic record
+    argv: [records, delete, --table, "${table_name}", --sys-id, "${diag_record_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${diag_record_id}"
+        data.message: Record deleted
   - name: verify owned fixture records absent
-    argv: [records, list, --table, "${table_name}", --query, "sys_id=${record_id}", --limit, "1"]
+    argv: [records, list, --table, "${table_name}", --query, "sys_idIN${record_id},${diag_record_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete exact owned business rule
+    argv: [rules, delete, "${rule_id}", --force, --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${rule_id}"
+        data.deleted: true
+  - name: verify owned business rule absent
+    argv: [rules, list, --query, "sys_id=${rule_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete exact owned Script Include
+    argv: [includes, delete, "${include_id}", --force, --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${include_id}"
+        data.deleted: true
+  - name: verify owned Script Include absent
+    argv: [includes, list, --query, "sys_id=${include_id}", --limit, "1"]
     expect:
       exit: 0
       json:
