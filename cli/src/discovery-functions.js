@@ -1,10 +1,10 @@
 // jsn discovery functions and behaviors. A behavior runs functions phase by phase, each on named MID Servers when its
 // criteria match, and a function is a named list of port probes.
-import { bool, int, listIds, listed, raw, ref, relatedRows, resolve, shown } from './discovery-core.js';
+import { bool, int, listIds, listed, raw, ref, relatedRows, resolve, sentIds, shown } from './discovery-core.js';
 
 export async function listFunctions(sdk, options) {
   const { rows, pagination } = await listed(sdk, 'functions', 'functionality', options);
-  return { records: rows.map(row => ({ sys_id: raw(row.sys_id), name: shown(row.name), port_probe_count: listIds(row.functionality).length })), pagination };
+  return { records: rows.map(row => ({ sys_id: raw(row.sys_id), name: shown(row.name), port_probe_count: sentIds(row.functionality)?.length ?? null })), pagination };
 }
 
 export async function listBehaviors(sdk, options) {
@@ -17,7 +17,7 @@ export async function showFunction(sdk, input, { limit }) {
   const row = await resolve(sdk, 'functions', input, 'functionality');
   const id = raw(row.sys_id);
   const [probes, steps] = await Promise.all([
-    related.byId('port_probes', 'discovery_port_probe', listIds(row.functionality), 'name,scanner,classy,active'),
+    related.byId('port_probes', 'discovery_port_probe', sentIds(row.functionality), 'name,scanner,classy,active'),
     related.rows('behaviors', 'discovery_functionality', `functionality=${id}^ORDERBYphase`, 'behavior,functionality,phase,active', step => raw(step.functionality) === id),
   ]);
   return { sys_id: id, name: shown(row.name),
@@ -27,16 +27,18 @@ export async function showFunction(sdk, input, { limit }) {
 
 /** The Discovery records that point at a behavior, through the columns the instance's own dictionary says refer to one. */
 async function usedBy(related, id) {
-  const columns = await related.rows('used_by', 'sys_dictionary', 'reference=discovery_behavior^ORDERBYname', 'name,element,reference,internal_type', row => raw(row.reference) === 'discovery_behavior', { most: 20 });
+  const columns = await related.rows('used_by', 'sys_dictionary', 'reference=discovery_behavior^ORDERBYname', 'name,element,reference,internal_type', row => raw(row.reference) === 'discovery_behavior', { denied: true, most: 20 });
+  if (!columns) return null;
   // discovery_functionality.behavior is always one of them, so without it the dictionary was not readable.
-  if (!columns?.some(row => raw(row.name) === 'discovery_functionality')) {
+  if (!columns.some(row => raw(row.name) === 'discovery_functionality')) {
     related.warn('What uses this behavior was not read: sys_dictionary does not show which columns refer to discovery_behavior.');
     return null;
   }
   const others = columns.map(row => [raw(row.name), raw(row.element), raw(row.internal_type) === 'glide_list']).filter(([table, column]) => table !== 'discovery_functionality' && /^\w+$/.test(table) && /^\w+$/.test(column));
-  const found = await Promise.all(others.map(async ([table, column, many]) => (await related.rows('used_by', table, `${column}${many ? 'LIKE' : '='}${id}`, `name,${column}`, row => listIds(row[column]).includes(id), { slow: true }))
-    ?.map(row => ({ table, sys_id: raw(row.sys_id), name: shown(row.name) || null }))));
-  return found.flatMap(rows => rows ?? []);
+  const found = await Promise.all(others.map(async ([table, column, many]) => (await related.rows('used_by', table, `${column}${many ? 'LIKE' : '='}${id}`, `name,active,${column}`, row => listIds(row[column]).includes(id), { slow: true, denied: true }))
+    ?.map(row => ({ table, sys_id: raw(row.sys_id), name: shown(row.name) || null, active: bool(row.active) }))));
+  const rows = found.flatMap(list => list ?? []);
+  return rows.length || found.every(Boolean) ? rows : null;
 }
 
 export async function showBehavior(sdk, input, { limit }) {

@@ -1,7 +1,7 @@
 import { listBehaviors, listFunctions, showBehavior, showFunction } from '../../discovery-functions.js';
 import { listCommand, named, off, section, showCommand } from './shared.js';
 
-const functionLine = r => `${r.name} [${r.sys_id}] ${r.port_probe_count} port probe(s)`;
+const functionLine = r => `${r.name} [${r.sys_id}] ${r.port_probe_count ?? 'unknown'} port probe(s)`;
 const behaviorLine = r => `${r.name} [${r.sys_id}]`;
 
 export const functionsNouns = () => [
@@ -18,8 +18,8 @@ export const functionsNouns = () => [
     showCommand('behaviors', 'behavior', 'Show a Discovery behavior: its functions phase by phase with their MID Servers and criteria, and the schedules that use it', showBehavior, d => [
       behaviorLine(d),
       section('Functions by phase', d.functionalities, r => `${r.phase ?? '-'}: ${named(r.function)}${r.mid_servers.length ? ` on ${r.mid_servers.join(', ')}` : ''}${off(r)}${
-        (r.criteria ?? []).map(c => `\n     when ${c.name} ${c.operator} ${c.value}${off(c)}`).join('')}`),
-      section('Used by', d.used_by, r => `${r.name ?? r.sys_id} (${r.table})`),
+        r.criteria?.length && r.match_criteria ? ` (match ${r.match_criteria})` : ''}${(r.criteria ?? []).map(c => `\n     when ${c.name} ${c.operator} ${c.value}${off(c)}`).join('')}`),
+      section('Used by', d.used_by, r => `${r.name ?? r.sys_id} (${r.table})${off(r)}`),
     ]),
   ] },
 ];

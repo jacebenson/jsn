@@ -1,11 +1,11 @@
 // jsn discovery patterns, prepost, customops and customparsers. A pattern's body (ndl) is often 20 to 40 KB, so no read
 // here asks for it.
-import { bool, int, listIds, listed, raw, ref, relatedRows, resolve, shown } from './discovery-core.js';
+import { bool, int, listIds, listed, raw, ref, relatedRows, resolve, sentIds, sentText, shown } from './discovery-core.js';
 
 const PATTERN = 'ci_type,cpattern_type,active,sys_scope';
 const pattern = row => ({ sys_id: raw(row.sys_id), name: shown(row.name), type: shown(row.cpattern_type) || null, ci_type: raw(row.ci_type) || null, active: bool(row.active), scope: shown(row.sys_scope) || null });
 const PREPOST = 'when_to_exec,execution_type,order,active,pattern';
-const prepost = row => ({ sys_id: raw(row.sys_id), name: shown(row.name), when: shown(row.when_to_exec) || null, execution: shown(row.execution_type) || null, order: int(row.order), active: bool(row.active), pattern_count: listIds(row.pattern).length });
+const prepost = row => ({ sys_id: raw(row.sys_id), name: shown(row.name), when: shown(row.when_to_exec) || null, execution: shown(row.execution_type) || null, order: int(row.order), active: bool(row.active), pattern_count: sentIds(row.pattern)?.length ?? null });
 const operation = row => ({ sys_id: raw(row.sys_id), name: shown(row.name), pagination: bool(row.is_pagination_capable) });
 const parser = row => ({ sys_id: raw(row.sys_id), name: shown(row.name), description: shown(row.description) || null });
 
@@ -38,8 +38,8 @@ export async function showPattern(sdk, input, { limit }) {
 export async function showPrepost(sdk, input, { limit }) {
   const related = relatedRows(sdk, limit);
   const row = await resolve(sdk, 'prepost', input, `${PREPOST},script`);
-  const patterns = await related.byId('patterns', 'sa_pattern', listIds(row.pattern), 'name,ci_type,active');
-  return { ...prepost(row), patterns: patterns?.map(p => ({ sys_id: raw(p.sys_id), name: shown(p.name), ci_type: raw(p.ci_type) || null, active: bool(p.active) })) ?? null, script: raw(row.script), ...related.notes() };
+  const patterns = await related.byId('patterns', 'sa_pattern', sentIds(row.pattern), 'name,ci_type,active');
+  return { ...prepost(row), patterns: patterns?.map(p => ({ sys_id: raw(p.sys_id), name: shown(p.name), ci_type: raw(p.ci_type) || null, active: bool(p.active) })) ?? null, script: sentText(row.script), ...related.notes() };
 }
 
 export async function showCustomOp(sdk, input, { limit }) {
@@ -51,5 +51,5 @@ export async function showCustomOp(sdk, input, { limit }) {
 
 export async function showCustomParser(sdk, input) {
   const row = await resolve(sdk, 'customparsers', input, 'description,script');
-  return { ...parser(row), script: raw(row.script) };
+  return { ...parser(row), script: sentText(row.script) };
 }

@@ -27,7 +27,7 @@ const TABLES = {
   sa_custom_parsing_strategy: [{ sys_id: hex(56), name: 'Fixture Key Value', description: 'Splits on =', script: 'parse(output);' }],
   discovery_behavior: [{ sys_id: BEHAVIOR, name: 'Fixture Behavior', sys_updated_on: '2026-01-01 00:00:00' }],
   discovery_func_criterion: [{ sys_id: hex(57), functionality: ref(hex(22), ''), name: 'mid_server', operator: ref('is', 'is'), value: 'fixture-mid', active: 'true' }],
-  discovery_schedule: [{ sys_id: hex(58), name: 'Fixture Nightly', behavior: ref(BEHAVIOR, 'Fixture Behavior') }, { sys_id: hex(59), name: 'Fixture Weekly', behavior: '' }],
+  discovery_schedule: [{ sys_id: hex(58), name: 'Fixture Nightly', active: 'false', behavior: ref(BEHAVIOR, 'Fixture Behavior') }, { sys_id: hex(59), name: 'Fixture Weekly', behavior: '' }],
   sys_dictionary: ['discovery_functionality', 'discovery_schedule'].map((table, n) => ({ sys_id: hex(60 + n), name: table, element: 'behavior', reference: ref('discovery_behavior', 'Discovery Behavior'), internal_type: ref('reference', 'Reference') })),
   discovery_port_probe: [
     { sys_id: SSH, name: 'fixture-ssh', scanner: ref('SSH', 'SSH'), active: 'true', classy: 'discovery_classy_unix', services: `${PORT_22},${PORT_2222}`, triggers_probe: ref(PROBE, 'Fixture Classify'), classification_priority: '2', conditional: 'false', supplementary: 'false', script: '' },
@@ -89,7 +89,8 @@ test('discovery records show what each is connected to, in both directions, on a
   assert.equal(behavior.exit, 0, text(behavior));
   assert.deepEqual(behavior.data.functionalities.map(f => [f.phase, f.function.name, f.mid_servers, f.criteria]), [
     [1, 'Fixture SSH only', ['fixture-mid'], [{ name: 'mid_server', operator: 'is', value: 'fixture-mid', active: true }]], [10, 'Fixture Late', [], []]]);
-  assert.deepEqual(behavior.data.used_by, [{ table: 'discovery_schedule', sys_id: hex(58), name: 'Fixture Nightly' }]);
+  assert.deepEqual(behavior.data.used_by, [{ table: 'discovery_schedule', sys_id: hex(58), name: 'Fixture Nightly', active: false }]);
+  assert.match((await run('behavior', 'show', 'Fixture Behavior', '--styled')).stdout, /1: Fixture SSH only on fixture-mid \(match any\)\n +when mid_server is fixture-mid\n[^]*Fixture Nightly \(discovery_schedule\), inactive/);
 
   // A script lists its patterns in one field, so both of this pattern's scripts are found among others'.
   const pattern = await run('pattern', 'show', 'Fixture Linux Pattern');
@@ -126,6 +127,10 @@ test('discovery names a table the instance lacks and never reads a denied, malfo
     if (mode === 'twice' && table === 'discovery_classy') return json({ result: [{ sys_id: LINUX, name: 'Fixture Linux' }, { sys_id: LINUX_VIP, name: 'Fixture Linux' }] });
     if (mode === 'hidden' && table === 'cmdb_ip_service') return json({ result: TABLES.cmdb_ip_service.slice(0, 1) });
     if (mode === 'slow' && table === 'discovery_device_history') return failure(500, 'Transaction cancelled: maximum execution time exceeded');
+    if (mode === 'no dictionary' && table === 'sys_dictionary') return failure(403, 'User Not Authorized');
+    if (mode === 'empty dictionary' && table === 'sys_dictionary') return json({ result: [] });
+    if (mode === 'no schedules' && table === 'discovery_schedule') return failure(500, 'Transaction cancelled: maximum execution time exceeded');
+    if (mode === 'no field') return json({ result: TABLES[table].slice(0, 1).map(({ sys_id, name }) => ({ sys_id, name })) });
     return undefined;
   } });
   const refused = async (want, pattern, ...args) => {
@@ -147,6 +152,18 @@ test('discovery names a table the instance lacks and never reads a denied, malfo
   const late = await run('classifiers', 'show', 'Fixture Linux');
   assert.deepEqual([late.exit, late.data.criteria.length, late.data.recent_devices], [0, 1, null], text(late));
   assert.match(late.data.warnings.join(), /discovery_device_history was not read: .*execution time/);
+  // What uses a behavior is null, never an empty list, when any of the reads behind it did not answer.
+  for (const [want, why] of [['no dictionary', /sys_dictionary was not read/], ['empty dictionary', /does not show which columns/], ['no schedules', /discovery_schedule was not read/]]) {
+    mode = want;
+    const behavior = await run('behaviors', 'show', BEHAVIOR);
+    assert.deepEqual([behavior.exit, behavior.data.functionalities.length, behavior.data.used_by], [0, 2, null], `${want}: ${text(behavior)}`);
+    assert.match(behavior.data.warnings.join(), why);
+  }
+  // The Table API leaves out a field that is hidden or not on the table, which is no evidence that it is empty.
+  mode = 'no field';
+  const hidden = [await run('prepost', 'show', 'Fixture set hostname'), await run('customparsers', 'show', 'Fixture Key Value'), await run('functions', 'list')];
+  assert.deepEqual([hidden[0].data.patterns, hidden[0].data.pattern_count, hidden[0].data.script, hidden[1].data.script, hidden[2].data.records[0].port_probe_count], Array(5).fill(null), hidden.map(text).join());
+  assert.match(hidden[0].data.warnings.join(), /patterns was not read/);
   const before = mock.requestsTo('GET', '/table/discovery_').length;
   await refused('limit', /1 to 100/, 'portprobes', 'show', 'fixture-ssh', '--limit', '101');
   assert.equal(mock.requestsTo('GET', '/table/discovery_').length, before);
