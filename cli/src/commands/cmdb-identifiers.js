@@ -1,16 +1,22 @@
 import { formatIdentifiers, showIdentifiers } from '../cmdb-identifiers.js';
+import { planRemoval, removeIdentifiers, writeIdentifiers } from '../cmdb-identifiers-apply.js';
 import { exportIdentifiers, planIdentifiers } from '../cmdb-identifiers-plan.js';
 import { connectionOf, plural, ruleVerbs } from './cmdb-rule-verbs.js';
 
 const FAMILY = {
-  noun: 'identification rule', rows: 'entries', keys: '"class", "rule", "entries" and "related_entries"',
-  format: view => formatIdentifiers(view, { planned: true }), plan: planIdentifiers,
+  name: 'identifiers', noun: 'identification rule', rows: 'entries', keys: '"class", "rule", "entries" and "related_entries"',
+  show: showIdentifiers, format: view => formatIdentifiers(view, { planned: true }), plan: planIdentifiers, write: writeIdentifiers, planRemoval, remove: removeIdentifiers,
   exportNote: 'A class that inherits its rule gets the inherited rule written as a new one of its own, with no sys_ids.',
   planNote: 'Containment and hosting rules are not in the file. Change those in CI Class Manager.',
+  applyNote: ' A new rule is switched on last.', removeNote: 'The platform deletes the entries with the rule.',
   async export(sdk, name) {
     const { file, inherited_from: from } = await exportIdentifiers(sdk, name);
     return { file, summary: `${file.class}: ${from ? `inherits the ${from} rule, written here as a new rule of its own` : 'own rule'}, ${plural(file.entries.length, 'entry', 'entries')}, ${plural(file.related_entries.length, 'related entry', 'related entries')}`,
-      warning: from && `${file.class} inherits its rule from ${from}. This file would give it a rule of its own.` };
+      warning: from && `${file.class} inherits its rule from ${from}. Applying this file gives it a rule of its own.` };
+  },
+  removal({ class: name, counts, falls_back_to: next, used_by: { inherited_by: users } }) {
+    return { what: `the ${name} identification rule with ${plural(counts.deleted, 'entry', 'entries')}`, would: next ? `it would use the ${next} rule instead` : 'it would have no rule at all', now: next ? `it now uses the ${next} rule instead` : 'it now has no rule at all',
+      others: users.length ? `, and so would ${plural(users.length, 'class', 'classes')} that inherit it` : '' };
   },
 };
 
@@ -33,6 +39,6 @@ export function cmdbIdentifiersCmd(wrap) {
           app.ok(data, { summary, breadcrumbs: [...new Set(data.parents.filter(step => step.level === 1).map(step => step.parent))].slice(0, 3)
             .map(parent => ({ action: 'show', cmd: `jsn cmdb identifiers show ${parent}${connection}`, description: `Rule for the parent class ${parent}` })) });
         }) })
-      .command(verbs.export).command(verbs.plan)
-      .demandCommand(1, 'Name an identifiers verb: show, export or plan') };
+      .command(verbs.export).command(verbs.plan).command(verbs.apply).command(verbs.remove)
+      .demandCommand(1, 'Name an identifiers verb: show, export, plan, apply or remove') };
 }

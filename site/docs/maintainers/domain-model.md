@@ -442,8 +442,20 @@ dependent rule with no containment or hosting rule. A related entry may point at
 the rule's own, as the shipped hardware rule does. One that points at any other CI class is a
 warning, because IRE never uses it. A file exported from one class and renamed to another is
 refused while an entry still names the first class. The platform also excludes some attributes
-from identification. That list is not readable, so a plan cannot find one. Containment and
-hosting rules are read for the checks and are not in the file.
+from identification. That list is not readable, so only the write finds one. Containment and
+hosting rules are read for the checks and never written.
+
+`apply <file>` plans again from what is stored at that moment, then writes one row at a time and
+reads each back. The first refusal, difference or missing answer stops the rest and exits 1. A
+refused write is `failed`; one that got no clear answer is `unconfirmed`, because it may have been
+written. `not_tried` lists the rest and `restore` the commands that put the written rows back,
+last one first. A new rule is inserted inactive and switched on after its entries, so a failure
+part way leaves the class on the rule it had.
+
+`remove <class>` deletes the rule a class owns, then checks that no row of it is left. The
+platform deletes the entries with the rule. `--dry-run` shows the rule the class would fall back
+to, the classes that inherit this one, and the dependent classes that name it as a parent. The
+answer keeps the whole rule under `removed`, and `apply` takes that saved answer to make it again.
 
 ## Record metadata reader
 

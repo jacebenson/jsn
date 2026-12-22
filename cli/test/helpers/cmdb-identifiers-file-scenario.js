@@ -30,23 +30,36 @@ const TABLES = {
 
 export async function identifiersFile(t) {
   const site = {};
-  let mock;
-  // What the platform does around the Table API: dot-walks, and ^EQ on a stored condition.
+  let mock, count = 0;
+  // What the platform does around the Table API: dot-walks, ^EQ on a stored condition, and entries deleted with their rule.
   const route = req => {
-    const [, table] = req.pathname.match(/^\/api\/now\/table\/([^/]+)/) || [];
+    const [, table, id] = req.pathname.match(/^\/api\/now\/table\/([^/]+)(?:\/(.+))?$/) || [];
     if (!table) return undefined;
     if (req.method === 'GET') {
       if (site.lost && table === 'sys_user_preference') return failure(500, 'Read failed');
       if (table === 'sys_db_object' && /^name=/.test(req.query) && !NAMES.includes(req.query.slice(5).split('^')[0])) return json({ result: [] }, { headers: { 'X-Total-Count': '0' } });
+      if (site.unread && count) return failure(500, 'Read failed');
+      if (site.hidden && count && table === 'cmdb_identifier_entry') return json({ result: mock.table(table).filter(row => req.query === `sys_id=${row.sys_id}`).map(({ [site.hidden]: _hidden, ...row }) => row) });
+      for (const row of mock.table('cmdb_identifier')) row.sys_scope ||= 'global';
       for (const row of [...mock.table('cmdb_identifier_entry'), ...mock.table('cmdb_related_entry')]) {
         const owner = mock.table('cmdb_identifier').find(item => item.sys_id === row.identifier);
-        Object.assign(row, { 'identifier.applies_to': owner?.applies_to, 'identifier.active': owner?.active, condition: row.condition && !row.condition.endsWith('^EQ') ? `${row.condition}^EQ` : row.condition });
+        Object.assign(row, { 'identifier.applies_to': owner?.applies_to, 'identifier.active': owner?.active, sys_scope: row.sys_scope || 'global', condition: row.condition && !row.condition.endsWith('^EQ') ? `${row.condition}^EQ` : row.condition });
       }
+      return undefined;
     }
+    // The nth write can be refused, dropped, answered without a sys_id, or stored differently.
+    count++;
+    if (site.fail === count) return failure(403, 'Denied by ACL');
+    if (site.silent === count) throw new TypeError('fetch failed');
+    if (site.nameless === count) return json({ result: {} });
+    if (site.vanish === count) return json({ result: { sys_id: hex(88) } }, { status: 201 });
+    if (req.method === 'DELETE' && site.stuck === id) return json({ result: {} });
+    if (site.blank && req.json()) req.json()[site.blank] = '';
+    if (req.method === 'DELETE' && table === 'cmdb_identifier' && !site.orphan) for (const child of ['cmdb_identifier_entry', 'cmdb_related_entry']) mock.tables.set(child, mock.table(child).filter(row => row.identifier !== id));
     return undefined;
   };
   const profile = { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', skip_confirmations: true };
-  const reset = () => { for (const [table, rows] of Object.entries(TABLES)) mock.tables.set(table, rows.map(row => ({ ...row }))); mock.requests.length = 0; };
+  const reset = () => { for (const [table, rows] of Object.entries(TABLES)) mock.tables.set(table, rows.map(row => ({ ...row }))); mock.requests.length = 0; count = 0; for (const key of Object.keys(site)) delete site[key]; };
   mock = await createYamlWorkflowMock(t, { route, tables: TABLES, profiles: { fixture: { ...profile, read_only: false }, viewer: { ...profile, read_only: true } } });
   const viewer = (name, ...rest) => mock.run(['cmdb', 'identifiers', name, ...rest], { profile: 'viewer' });
   const file = path.join(mock.directory, 'rule.json');
@@ -163,4 +176,6 @@ export async function identifiersFile(t) {
   assert.deepEqual([gone.data?.action, gone.data?.counts.added], ['create', 4], gone.stdout);
   assert.match(gone.data.warnings.join('\n'), /no longer exists, so a new one would be created/);
   assert.deepEqual(mock.writes(), []);
+  reset();
+  return { mock, site, reset, viewer, file, save, laptop, edited, ids: { LAPTOP } };
 }

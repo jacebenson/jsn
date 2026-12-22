@@ -1,4 +1,4 @@
-// Plan a change to CMDB rule rows from an edited JSON file: check the file and compare it with what is stored. Nothing here writes.
+// Plan a change to CMDB rule rows from an edited JSON file: check the file and compare it with what is stored. Nothing here writes; cmdb-rule-write.js does.
 // A family describes its tables in a spec ({ kind, table, parent, fields, defaults, required, max, title }) and checks its own rules.
 // `parent` is the column that ties a row to the rule or class it belongs to, and `max` the length of a text column.
 import fs from 'node:fs';
@@ -26,7 +26,8 @@ const TYPES = {
   integer: { store: value => (value === '' ? '' : /^-?\d{1,9}$/.test(String(value)) ? String(Number(value)) : null), show: value => (value === '' ? null : Number(value)), wants: 'a whole number', same: (x, y) => (x === '' || y === '' ? x === y : Number(x) === Number(y)) },
   list: { store: value => (typeof value === 'string' || (Array.isArray(value) && value.every(name => typeof name === 'string')) ? names(value).join(',') : null), show: names, wants: 'a list of column names', max: 512, same: (x, y) => names(x).join() === names(y).join() },
 };
-const same = (type, x, y) => (TYPES[type].same || ((a, b) => a === b))(x, y);
+export const say = (type, value) => JSON.stringify((TYPES[type]?.say || (text => text))(value));
+export const same = (type, x, y) => (TYPES[type].same || ((a, b) => a === b))(x, y);
 
 export function loadRuleFile(path) {
   let text;
@@ -40,6 +41,8 @@ export function loadRuleFile(path) {
   try { file = JSON.parse(text); } catch (error) { throw errUsage(`${path} is not valid JSON: ${error.message}`); }
   // A saved --json answer of the export carries the definition under "data".
   if (isObject(file) && file.ok === true && isObject(file.data)) file = file.data;
+  // A saved answer of the remove carries what it deleted.
+  if (isObject(file) && file.action === 'remove' && isObject(file.removed)) file = file.removed;
   if (!isObject(file)) throw errUsage(`${path} must hold one JSON object, as the export writes it.`);
   return file;
 }
@@ -101,7 +104,7 @@ export function compareRows(spec, stored, wanted, { deleteMissing = false, probl
     }
     rows.push({ ...row, values, changed, added: !before, edited: Object.keys(fields) });
     if (!before) changes.push({ op: 'insert', kind: spec.kind, table: spec.table, change: `+ ${spec.kind} ${spec.title(values)}`, fields });
-    else if (changed) changes.push({ op: 'update', kind: spec.kind, table: spec.table, sys_id: row.sys_id, change: `~ ${spec.kind} ${spec.title(before.values)}: ${Object.keys(fields).map(key => `${key} ${JSON.stringify(before.values[key])} -> ${JSON.stringify(fields[key])}`).join(', ')}`,
+    else if (changed) changes.push({ op: 'update', kind: spec.kind, table: spec.table, sys_id: row.sys_id, change: `~ ${spec.kind} ${spec.title(before.values)}: ${Object.keys(fields).map(key => `${key} ${say(spec.fields[key], before.values[key])} -> ${say(spec.fields[key], fields[key])}`).join(', ')}`,
       fields, from: Object.fromEntries(Object.keys(fields).map(key => [key, before.values[key]])) });
   }
   const missing = stored.filter(row => !used.has(row.sys_id));
@@ -110,7 +113,7 @@ export function compareRows(spec, stored, wanted, { deleteMissing = false, probl
   return { rows, changes, kept: deleteMissing ? [] : missing.map(row => ({ kind: spec.kind, sys_id: row.sys_id, row: spec.title(row.values) })) };
 }
 
-const deletion = (spec, row) => ({ op: 'delete', kind: spec.kind, table: spec.table, sys_id: row.sys_id, change: `- ${spec.kind} ${spec.title(row.values)}`, from: { ...row.values } });
+export const deletion = (spec, row) => ({ op: 'delete', kind: spec.kind, table: spec.table, sys_id: row.sys_id, change: `- ${spec.kind} ${spec.title(row.values)}`, from: { ...row.values } });
 
 /** Every problem at once, so one round of edits can fix them all. */
 export function refuseProblems(problems) {
@@ -161,9 +164,11 @@ export async function readTarget(sdk, scopes, warnings) {
 }
 
 export function formatPlan(data, formatView) {
-  const lines = data.changes.map(change => `  ${change.change}`);
-  if (data.kept.length) lines.push('', `Not in the file, and kept (--delete-missing removes rows missing from a list the file holds): ${data.kept.map(row => `${row.kind} ${row.row}`).join('; ')}`);
-  if (data.warnings.length) lines.push('', ...data.warnings.map(text => `Warning: ${text}`));
+  const lines = data.changes.map(change => `  ${change.change}${change.status && change.status !== 'done' ? `  [${change.status}: ${change.error}]` : ''}`);
+  if (data.kept?.length) lines.push('', `Not in the file, and kept (--delete-missing removes rows missing from a list the file holds): ${data.kept.map(row => `${row.kind} ${row.row}`).join('; ')}`);
+  if (data.not_tried?.length) lines.push('', 'Not tried:', ...data.not_tried.map(change => `  ${change}`));
+  if (data.restore?.length) lines.push('', 'To put back what was written:', ...data.restore.map(command => `  ${command}`));
+  if (data.warnings?.length) lines.push('', ...data.warnings.map(text => `Warning: ${text}`));
   if (data.target) lines.push('', `Scope ${data.target.scope}; update set ${data.target.update_set}`);
   if (data.after) lines.push('', data.action === 'none' ? 'The class uses' : 'Afterwards', formatView(data.after));
   return lines.join('\n').replace(/^\n+/, '');

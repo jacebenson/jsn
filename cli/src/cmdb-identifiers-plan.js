@@ -1,5 +1,5 @@
-// Export the identification rule a class owns, and plan a change to it from the edited file. Both only read. Containment and hosting
-// rules are read for the checks; the file does not hold them.
+// Export the identification rule a class owns, and plan a change to it from the edited file. Both only read; cmdb-identifiers-apply.js
+// writes. Containment and hosting rules are read for the checks; the file does not hold them.
 import { boundedReads } from './bounded-reads.js';
 import { shapeRule, showIdentifiers } from './cmdb-identifiers.js';
 import { NAME, raw, read, readChains, readOrFail, requireFields, unique } from './cmdb-reconcile-preview.js';
@@ -7,13 +7,13 @@ import { columnChecks, compareRows, fileClass, fileRow, fileRows, refuseProblems
 import { AppError, CodeAmbiguous, errNotFoundHint, errUsage } from './errors.js';
 
 const NEW = 'new';
-const RULE = { kind: 'rule', table: 'cmdb_identifier', fields: { name: 'text', description: 'text', independent: 'boolean', active: 'boolean' },
+export const RULE = { kind: 'rule', table: 'cmdb_identifier', fields: { name: 'text', description: 'text', independent: 'boolean', active: 'boolean' },
   defaults: { description: '', independent: 'false', active: 'true' }, required: ['name'], max: { name: 40, description: 1000 }, title: values => JSON.stringify(values.name) };
-const ENTRY = { kind: 'entry', table: 'cmdb_identifier_entry', parent: 'identifier', mark: 'order',
+export const ENTRY = { kind: 'entry', table: 'cmdb_identifier_entry', parent: 'identifier', mark: 'order',
   fields: { order: 'integer', table: 'text', attributes: 'list', condition: 'condition', active: 'boolean', exact_count_match: 'boolean', allow_fallback: 'boolean', allow_null_attribute: 'boolean', main_table: 'text', main_attributes: 'list', hybrid_entry_ci_criterion_attributes: 'list' },
   defaults: { order: '100', condition: '', active: 'true', exact_count_match: 'false', allow_fallback: 'false', allow_null_attribute: 'false', main_table: '', main_attributes: '', hybrid_entry_ci_criterion_attributes: '' },
   required: ['order', 'table', 'attributes'], title: values => `${values.order}: ${values.table} ${values.attributes}` };
-const RELATED = { kind: 'related entry', table: 'cmdb_related_entry', parent: 'identifier', mark: 'order',
+export const RELATED = { kind: 'related entry', table: 'cmdb_related_entry', parent: 'identifier', mark: 'order',
   fields: { order: 'integer', table: 'text', referenced_field: 'text', attributes: 'list', condition: 'condition', active: 'boolean', allow_null_attribute: 'boolean' },
   defaults: { order: '100', attributes: '', condition: '', active: 'true', allow_null_attribute: 'false' },
   required: ['order', 'table', 'referenced_field'], title: values => `${values.order}: ${values.table}.${values.referenced_field} ${values.attributes}` };
@@ -25,7 +25,7 @@ async function readOrigin(sdk, sys_id) {
   return row ? raw(row.applies_to) : null;
 }
 
-async function readOwnRule(sdk, name) {
+export async function readOwnRule(sdk, name) {
   const found = await storedRows(sdk, RULE, `applies_to=${name}`);
   if (found.length > 1) throw new AppError(CodeAmbiguous, `${name} has ${found.length} identification rules, and ServiceNow expects one: ${found.map(row => row.sys_id).join(', ')}.`, 'Remove the extra rule in CI Class Manager first.');
   if (!found.length) return null;
@@ -34,12 +34,12 @@ async function readOwnRule(sdk, name) {
   return { ...found[0], entries: entries.sort(byOrder), related: related.sort(byOrder) };
 }
 
-const toFile = (name, own, options) => ({ class: name, rule: toFileRow(RULE, own, options), entries: own.entries.map(row => toFileRow(ENTRY, row, options)), related_entries: own.related.map(row => toFileRow(RELATED, row, options)) });
+export const toFile = (name, own, options) => ({ class: name, rule: toFileRow(RULE, own, options), entries: own.entries.map(row => toFileRow(ENTRY, row, options)), related_entries: own.related.map(row => toFileRow(RELATED, row, options)) });
 const viewOf = (name, rule, entries, related) => shapeRule({ sys_id: rule.sys_id || NEW, applies_to: name, ...rule.values }, ...[entries, related].map(rows => rows.map(row => ({ sys_id: row.sys_id || NEW, ...row.values }))));
 
-const scopesOf = (stored, touched) => unique([stored.scope, ...[...stored.entries, ...stored.related].filter(touched).map(row => row.scope)]);
+export const scopesOf = (stored, touched = () => true) => unique([stored.scope, ...[...stored.entries, ...stored.related].filter(touched).map(row => row.scope)]);
 
-function className(name) {
+export function className(name) {
   if (typeof name !== 'string' || !NAME.test(name)) throw errUsage('Name one CI class by its table name, for example cmdb_ci_linux_server.');
   return name.toLowerCase();
 }
@@ -102,17 +102,17 @@ function checkRule({ name, origin, rule, entries, related, touched, chain, probl
   });
 }
 
-/** Compare a file with what is stored, check all of it, and say what would be written and what the class would then use. */
-export async function planIdentifiers(sdk, file, { deleteMissing = false } = {}) {
+/** Compare a file with what is stored, check all of it, and say what would be written and what the class would then use. `gone` plans as if the class's own rule were deleted. */
+export async function planIdentifiers(sdk, file, { deleteMissing = false, gone = false } = {}) {
   const name = fileClass(file, KEYS), problems = [], warnings = [];
   const rule = fileRow(RULE, file.rule, '"rule"', problems);
   const wanted = { entries: fileRows(ENTRY, file.entries, 'entries', problems), related: fileRows(RELATED, file.related_entries, 'related_entries', problems) };
   return readOrFail(async () => {
-    const [stored, chains] = await Promise.all([readOwnRule(sdk, name), readChains(sdk, [name])]);
+    const [stored, chains] = await Promise.all([gone ? null : readOwnRule(sdk, name), readChains(sdk, [name])]);
     const chain = chains.get(name);
     if (!chain) problems.push(`${name} is not a class whose table and parents you can read.`);
     if (stored && rule.sys_id !== stored.sys_id) problems.push(`${name} already has the identification rule ${stored.sys_id}${rule.sys_id ? `, not ${rule.sys_id}` : ''}. Export it and edit that file.`);
-    const origin = !stored && rule.sys_id && await readOrigin(sdk, rule.sys_id);
+    const origin = !stored && !gone && rule.sys_id && await readOrigin(sdk, rule.sys_id);
     if (!stored) {
       if (rule.sys_id) warnings.push(origin ? `This file was exported from the ${origin} rule, which stays as it is. A new rule would be created for ${name}, with new sys_ids.` : `The rule this file was exported from (${rule.sys_id}) no longer exists, so a new one would be created, with new sys_ids.`);
       if (origin) for (const row of wanted.entries) if (row.values.table === origin) problems.push(`${row.where}: table is still ${origin}, the class this file was exported from. Set it to ${name}.`);
