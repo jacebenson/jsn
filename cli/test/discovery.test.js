@@ -146,15 +146,15 @@ test('discovery records show what each is connected to, in both directions, on a
   }
   { // Bodies are read a page at a time, the reply stays small, and a body that cannot be read is named and not counted.
     const step = n => `step { name = "Step ${n} ${'long name '.repeat(9)}" operation_${n % 70} { parsing_strategy = everywhere {} ${Array.from({ length: 30 }, (_, line) => `line_${line} = "value"`).join('\n')} } }`;
-    const many = await world(t, { tables: { sa_pattern: Array.from({ length: 250 }, (_, n) => ({ sys_id: hex(1000 + n), name: `Fixture Pattern ${n} ${'long name '.repeat(9)}`, ndl: n === 7 ? 'pattern { step { name = "cut' : n === 8 ? '' : n === 9 ? 'pattern { step { name = "open" }' : n === 11 ? '\t\tpattern { step {\n\t\tscripted { cmd = "\nif x:\n    y()"\n\t\t} } }' : `pattern { ${step(n)} ${step(n)} }` })) } });
+    const many = await world(t, { tables: { sa_pattern: Array.from({ length: 250 }, (_, n) => ({ sys_id: hex(1000 + n), name: `Fixture Pattern ${n} ${'long name '.repeat(9)}`, ndl: n === 7 ? 'pattern { step { name = "cut' : n === 8 ? '' : n === 9 ? 'pattern { step { name = "open" }' : n === 11 ? '    pattern { step {\n    scripted { cmd = "\nif x:\n    y(\\"a)\n        z()"\n      last = "1"\n    } } }' : `pattern { ${step(n)} ${step(n)} }` })) } });
     const all = await many.run('patterns', 'operations');
     assert.deepEqual([all.exit, all.data.records.length, all.data.total, all.data.patterns_scanned], [0, 25, 71, 250], text(all));
     assert.match(all.data.warnings.join(' '), /1 pattern\(s\) have no readable body\. 2 pattern\(s\) could not be parsed and are not counted: Fixture Pattern 7 .*, Fixture Pattern 9 /);
     assert.ok(all.data.records.every(r => r.uses === 2 * r.patterns));
     assert.ok(all.stdout.length < 5000, `${all.stdout.length} characters`);
     assert.deepEqual(many.mock.requestsTo('GET', '/table/sa_pattern').map(r => new URL(r.url).searchParams).map(q => [q.get('sysparm_offset'), q.get('sysparm_display_value')]), [null, '100', '200', '300'].map(offset => [offset, 'false']));
-    // Text that starts left of the block keeps its own indentation.
-    assert.equal((await many.run('patterns', 'operations', 'scripted')).data.examples[0].block, 'scripted { cmd = "\nif x:\n    y()"\n}');
+    // Quoted text keeps its own indentation.
+    assert.equal((await many.run('patterns', 'operations', 'scripted')).data.examples[0].block, 'scripted { cmd = "\nif x:\n    y(\\"a)\n        z()"\n  last = "1"\n}');
     for (const [limit, advice] of [['9', /raise --limit, up to 10/], ['10', /pick others with --query/]]) assert.match((await many.run('patterns', 'strategies', 'everywhere', '--limit', limit, '--styled')).stdout, advice);
     const long = (await many.run('patterns', 'operations', 'operation_3')).data.examples[0].block;
     assert.match(long, /\n… 10 more lines$/);

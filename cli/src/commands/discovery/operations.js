@@ -4,7 +4,7 @@ import { notes, respond } from './shared.js';
 
 const command = (noun, one, describe) => ({ command: `${noun} [name]`, describe,
   builder: y => y.positional('name', { type: 'string', describe: `Show real blocks of this ${one}, one per pattern; a custom one goes by its record name` })
-    .option('query', { type: 'string', describe: 'Encoded query; only the patterns it matches are counted' })
+    .option('query', { type: 'string', describe: 'Encoded query; only what it matches is counted' })
     .option('limit', { alias: 'l', type: 'number', describe: 'Rows to list, 1 to 100 (default 25); with a name, blocks to show, 1 to 10 (default 3)' }),
   handler: async (argv, app) => {
     if (argv.name !== undefined) {
