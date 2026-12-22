@@ -14,7 +14,7 @@ const DAY = 86400;
 const list = value => raw(value).split(',').map(name => name.trim()).filter(Boolean);
 
 /** A Duration column holds its length as a date counted from 1970-01-01. */
-function secondsOf(value) {
+export function secondsOf(value) {
   const at = Date.parse(`${raw(value).trim().replace(' ', 'T')}Z`);
   return Number.isFinite(at) && at >= 0 ? at / 1000 : null;
 }

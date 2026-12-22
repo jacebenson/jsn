@@ -479,6 +479,18 @@ warning goes with one that is used that way. It does not settle one other case e
 rule that names an attribute on a parent class, against a static rule for the whole child class.
 There the rule that names the attribute is listed as the winner.
 
+`cmdb reconciliation export <class>` prints the rules a class owns as one JSON object: `class`,
+`rules` (static), `dynamic_rules` and `refresh_rules`. Rules it inherits stay with the class that
+owns them. `plan`, `apply` and `remove` work as they do for identification rules, with the same
+answer for a write that stops part way. A refresh period is written as `7d`, `12h`, `1d 12h` or
+`0`. The platform calculates the `name` of all three kinds of rule, so a file never holds one.
+
+The checks add the platform's own rules: a source must be on the instance's discovery source
+list, two active rules may not rank one source for the same attribute and filter, an attribute
+can be in one dynamic rule of a class only, and a dynamic rule needs CMDB 360. A plan warns about
+inherited rules that lose, sources that tie, and how many classes extend this one and change with
+it. Writing a rule does not recompute any CI: the new order applies from the next update.
+
 ## Record metadata reader
 
 An invocation-scoped SDK-bound reader of shared form layouts, table inheritance,

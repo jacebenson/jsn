@@ -11,6 +11,9 @@ import profiles from './record-command-profiles.js';
 // and complete-discovery API without pre-parsing argv or a generated catalog.
 const require = createRequire(import.meta.url);
 
+// One rule file can change, add and, only with --delete-missing, delete rows.
+const applyOperation = argv => (argv.deleteMissing === true ? 'delete' : 'update');
+
 export const accessAnalyzerCmdDefinition = {
   command: 'access-analyzer [subcommand]',
   describe: 'Inspect saved Access Analyzer requests, outcomes and checks, check a user\'s access live, or run a live evaluation (--save keeps it)',
@@ -286,12 +289,11 @@ const deferredFamilies = {
     },
     capabilities: {
       queryTable: "cmdb_ci",
-      mutationSubcommands: ["reconcile", "identifiers apply", "identifiers remove"],
+      mutationSubcommands: ["reconcile", "identifiers apply", "identifiers remove", "reconciliation apply", "reconciliation remove"],
       mutationContextExemptSubcommands: ["reconcile"],
-      mutationReadOnlyFlags: { "identifiers remove": ["dry-run"] },
-      // One rule file can change, add and, only with --delete-missing, delete rows.
-      operations: { "identifiers apply": argv => (argv.deleteMissing === true ? "delete" : "update"), "identifiers remove": "delete" },
-      mcpUnavailableSubcommands: ["identifiers plan", "identifiers apply"],
+      mutationReadOnlyFlags: { "identifiers remove": ["dry-run"], "reconciliation remove": ["dry-run"] },
+      operations: { "identifiers apply": applyOperation, "identifiers remove": "delete", "reconciliation apply": applyOperation, "reconciliation remove": "delete" },
+      mcpUnavailableSubcommands: ["identifiers plan", "identifiers apply", "reconciliation plan", "reconciliation apply"],
     },
     module: "./commands/cmdb.js", exportName: "cmdbCmd",
   },
