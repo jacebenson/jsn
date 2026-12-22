@@ -220,7 +220,7 @@ export function installLinuxRemoteMidServer({ directory, releaseName, username, 
     const result = remote(m.target, { ...m, action: 'install', archiveURL, username, password }, { ...options, timeout: 1200000 });
     if (!result.installed || !/^[a-f0-9]{64}$/i.test(result.archiveSha256 || '')) throw new Error('Installation unverified');
     Object.assign(m, { state: 'installed', releaseName, archiveSha256: result.archiveSha256 }); save(directory, m); return m;
-  } catch (error) { m.state = 'uncertain'; if (error.phase) m.failedPhase = error.phase; save(directory, m); throw error; }
+  } catch (error) { m.state = 'uncertain'; m.failedPhase = error.phase; save(directory, m); throw error; }
 }
 function operation(action, { directory, ...options }) {
   const m = load(directory);
@@ -228,8 +228,8 @@ function operation(action, { directory, ...options }) {
     const result = remote(m.target, { ...m, action }, { ...options, timeout: action === 'start' || action === 'stop' ? 180000 : 30000 });
     if ((action === 'start' && result.status !== 'running') || (action === 'stop' && result.status !== 'stopped')) throw new Error('Runtime state unverified');
     if (action === 'remove' && result.removed !== true) throw new Error('Removal unverified');
-    m.state = action === 'remove' ? 'removed' : result.status; save(directory, m); return { ...m, ...result };
-  } catch (error) { m.state = 'uncertain'; if (error.phase) m.failedPhase = error.phase; save(directory, m); throw error; }
+    delete m.failedPhase; m.state = action === 'remove' ? 'removed' : result.status; save(directory, m); return { ...m, ...result };
+  } catch (error) { m.state = 'uncertain'; m.failedPhase = error.phase; save(directory, m); throw error; }
 }
 export const inspectLinuxRemoteMidServer = options => operation('inspect', options);
 export const startLinuxRemoteMidServer = options => operation('start', options);
