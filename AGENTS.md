@@ -35,6 +35,18 @@ Paths below are relative to `cli/`.
 - Emit command data through `app.output`, not `console.log`. Preserve JSON
   envelopes, `--get` extraction and existing human output formats.
 
+## Documentation
+
+- Do not append per-command reference sections or feature write-ups to
+  `cli/README.md` or `README.md`; both are concise landing pages (enforced by
+  `.github/scripts/check-docs.mjs`).
+- Document command behavior, flags, examples, and caveats in the command's own
+  definition (`cli/src/`) so `jsn <command> --help` and `jsn find` stay the
+  single source of truth.
+- For cross-cutting workflow changes, update the relevant existing guide in
+  `site/docs/guides/`. Adding a new file under `site/docs/` requires maintainer
+  approval in `site/config/guides.json` or `site/data/showcase-data.json`.
+
 ## Verification
 
 From the repository root:
