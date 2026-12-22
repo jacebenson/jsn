@@ -213,6 +213,28 @@ it('a write naming another in-progress scope and update set selects them, writes
   // A confirmation only one mode of a command asks for is reported in that mode.
   assert.match((await asking.run([...change, '-f', 'name=x', '--write-mode', 'metadata'])).envelope.hint, /add --yes once your user approves.* --yes$/s);
   assert.match((await asking.run([...change, '-f', 'name=x'])).envelope.hint, / --expect-update-set 'Fixture Set'$/);
+  // A table given before the record is the table the guard classifies, and the command to paste keeps the words as typed.
+  const worded = ['records', 'update', 'sys_script', rows[0].sys_id, '-f', 'name=x'];
+  const unguarded = await asking.run(worded);
+  assert.equal(unguarded.exit, 2, unguarded.stdout);
+  assert.ok(unguarded.envelope.hint.includes(`\n  jsn --profile fixture ${worded.join(' ')} `), unguarded.envelope.hint);
+  // Words that do not name one table and one record are refused before any request.
+  const before = asking.requests.length;
+  for (const [words, error] of [
+    [['incident', 'INC1', 'state=2'], /^Unexpected argument: state=2\. This command takes <table> <record>, or <record> with --table\./],
+    [['incident', 'INC1', '--table', 'incident'], /^Unexpected argument: INC1\./],
+    [['INC1'], /^Missing required argument: --table$/], [['--identifier', 'INC1'], /^Missing required argument: --table$/],
+  ]) {
+    const printed = [], exits = [];
+    const stdout = t.mock.method(process.stdout, 'write', text => printed.push(text)), exit = t.mock.method(process, 'exit', code => { exits.push(code); throw new Error('exit'); });
+    await assert.rejects(asking.run(['records', 'update', ...words, '-f', 'state=2']), { message: 'exit' }).finally(() => { stdout.mock.restore(); exit.mock.restore(); });
+    const refused = JSON.parse(printed.join(''));
+    assert.match(refused.error, error); assert.deepEqual([refused.code, exits], ['usage_error', [2]]);
+    if (/Missing/.test(refused.error)) assert.equal(refused.hint, 'Example: jsn records update incident INC0010001 -f state=2');
+  }
+  // The flag stays declared as required, so what `jsn find` suggests still names the table.
+  assert.deepEqual((await asking.run(['find', 'records', 'update'])).data.results[0].args, ['records', 'update', '--table', '<table>']);
+  assert.equal(asking.requests.length, before);
   const unconfirmed = await asking.run([...remove(rows[0]), ...named('Fixture Set')]);
   assert.equal(unconfirmed.envelope.code, 'confirmation_required');
   // A Flow Designer command repeats the flow and data it was given.
@@ -233,4 +255,7 @@ it('a write naming another in-progress scope and update set selects them, writes
   const preview = await guarded.run([...many, ...named('Default'), '--force']);
   assert.equal(preview.envelope.data?.dry_run, true, preview.stdout + preview.stderr);
   assert.deepEqual(changed(guarded), []);
+  const written = await guarded.run(['records', 'update', 'sys_script', rows[0].sys_id, '-f', 'name=y', ...named('Default'), '--force']);
+  assert.equal(written.exit, 0, written.stdout + written.stderr);
+  assert.deepEqual(guarded.writes().map(req => `${req.method} ${req.pathname}`), [`PUT /api/now/table/sys_script/${rows[0].sys_id}`]);
 });
