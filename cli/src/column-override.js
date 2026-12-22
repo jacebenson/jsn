@@ -117,7 +117,8 @@ export function formatColumnOverride(data) {
   const lines = [`${verb} the override of ${table}.${element}, a column from ${base_table}${data.override ? ` (${TABLE} ${data.override.sys_id})` : ''}:`];
   for (const c of data.changes) lines.push(`  ${label(c.field)}: ${value(c.from ?? c.inherited)}${c.from === null ? ` (from ${c.inherited_from})` : ''} -> ${value(c.to)}`);
   if (data.base_table_repaired) lines.push(`  base table: ${base_table}; the override named no table that holds the column, so it had no effect`);
-  if (data.changes.some(c => c.field === 'attributes')) lines.push('These attributes replace every attribute the column inherits.');
+  const attributes = data.changes.find(c => c.field === 'attributes');
+  if (attributes) lines.push(attributes.to.trim() ? 'These attributes replace every attribute the column inherits.' : 'With no attributes, the override leaves the inherited ones in force. Give at least one to replace them.');
   lines.push(`Tables that extend ${table} get it too; ${base_table} keeps its own.`);
   if (data.rerun) lines.push('', `Run: ${data.rerun}`);
   return lines.join('\n');

@@ -43,6 +43,8 @@ test('columns override works out the base table, previews first and adds to an e
   const owner = await run('u_van.u_owner', '--reference-qual', 'x=1', '--attributes', 'y=1');
   assert.equal(owner.data.column.base_table, 'u_asset');
   assert.deepEqual(owner.data.changes.map(c => [c.inherited, c.inherited_from]), [['vip=true', 'u_vehicle'], ['own=1', 'u_vehicle']]);
+  assert.match(formatColumnOverride(owner.data), /These attributes replace every attribute the column inherits\./);
+  assert.match(formatColumnOverride((await run('u_van.u_owner', '--attributes', '')).data), /attributes: own=1 \(from u_vehicle\) -> \(empty\)\nWith no attributes, the override leaves the inherited ones in force\./);
 
   const created = await run('u_van.u_state', '--default', 'awaiting_keys', '--yes');
   assert.equal(created.exit, 0, created.stdout + created.stderr);
