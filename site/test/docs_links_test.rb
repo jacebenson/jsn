@@ -104,7 +104,7 @@ class DocsLinksTest < Minitest::Test
     details = doc.at_css('details#feature-reference')
     refute_nil details
     refute details.key?('open'), 'deeper reference must be default-closed'
-    assert_includes details.at_css('summary').text, 'Full reference'
+    assert_includes details.at_css('summary').text, 'Read the full reference'
     text = details.text
     ['jsn codesearch search <term>', 'GraphQL', 'Catalog and instance configuration',
      'Limits and coverage', 'coverage', 'jsn flows search', '--max-requests'].each do |needle|
