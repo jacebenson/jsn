@@ -490,12 +490,18 @@ answer for a write that stops part way. A refresh period is written as `7d`, `12
 `0`. The platform calculates the `name` of all three kinds of rule, so a file never holds one.
 
 The checks add the platform's own rules: a source must be on the instance's discovery source
-list, two active rules may not rank one source for the same attribute and filter, an attribute
-can be in one dynamic rule of a class only, and a dynamic rule needs CMDB 360. A new refresh rule
-is refused unless the application that owns the class's table is selected, because the platform
-refuses it part way through otherwise. A plan warns about
-inherited rules that lose, sources that tie, and how many classes extend this one and change with
-it. Writing a rule does not recompute any CI: the new order applies from the next update.
+list, an attribute can be in one dynamic rule of a class only, and a dynamic rule needs CMDB 360.
+jsn adds one of its own: two active rules may not rank one source for the same attribute and
+filter, because the rules would then not say which rank counts.
+
+Two platform rules would otherwise stop an apply part way. A new refresh rule is taken only while
+the application that owns the class's table is selected, Global included. And each save of a
+dynamic rule is refused while another dynamic rule's attributes hold the text of one of its names,
+so `os` clashes with `os_version`. The writes go in an order that avoids this, and a plan that no
+order gets through, such as two rules that swap an attribute, is refused with the two steps to take.
+
+A plan warns about inherited rules that lose, sources that tie, and how many classes extend this
+one and change with it. Writing a rule does not recompute any CI: the new order applies from the next update.
 
 ## Record metadata reader
 

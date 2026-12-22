@@ -123,6 +123,17 @@ export async function applyScenario(t) {
   reset();
   await verb('apply', save({ class: LIN, dynamic_rules: [{ ...idle, attributes: 'cpu_name' }, { ...most, attributes: 'disk_space' }, { rule_type: 'first_reported', attributes: 'os_domain' }, { rule_type: 'last_reported', attributes: 'os' }] }), ...APPROVED);
   assert.deepEqual(writes().map(([, , , body]) => body.attributes), ['disk_space', 'cpu_name', 'os', 'os_domain']);
+  // ServiceNow checks each save against the rules as they stand then. A plan that no order gets through is refused before the first write, not half way.
+  const turns = async (...rules) => { reset(); const answer = await verb('apply', save({ class: LIN, dynamic_rules: rules }), ...APPROVED); return [answer.exit, writes().length, (answer.envelope.error || '').split('\n- ').slice(1)]; };
+  const [zero, one, two] = [0, 1, 2].map(i => `dynamic_rules[${i}] (rule_type ${['last_reported', 'most_reported', 'first_reported'][i]})`);
+  assert.deepEqual(await turns({ ...idle, active: true }, most, { rule_type: 'first_reported', attributes: 'os' }), [2, 0, [`${two}: ServiceNow refuses os here while the attributes of ${zero} hold os_domain, because it looks for the text of the name.`]]);
+  assert.deepEqual(await turns({ ...idle, attributes: 'cpu_name' }, { ...most, attributes: 'disk_space,os_domain' }), [2, 0, [`${zero}: ServiceNow refuses cpu_name here while the attributes of ${one} hold cpu_name, because it looks for the text of the name. Take cpu_name out there with one apply, then add cpu_name here with the next.`]]);
+  assert.deepEqual(await turns(idle, { ...most, attributes: 'cpu_name' }, { rule_type: 'first_reported', attributes: 'name' }), [2, 0, [`${two}: ServiceNow refuses name here while the attributes of ${one} hold cpu_name, because it looks for the text of the name.`]]);
+  // A rule that holds the short name already may still be saved: the platform looks at one matching rule only, and that can be the rule itself.
+  reset(); mock.tables.get('cmdb_dynamic_reconciliation_definition').find(row => row.sys_id === most.sys_id).attributes = 'os';
+  const maybe = await viewer('plan', save({ class: LIN, dynamic_rules: [{ ...most, attributes: 'os', condition: 'ram>8' }] }));
+  assert.deepEqual([maybe.exit, maybe.data.counts.changed], [0, 1], maybe.stdout);
+  assert.match(maybe.data.warnings.join('\n'), /ServiceNow may refuse this change, because the attributes of the stored dynamic rule last_reported for os_domain hold os_domain and it looks for the text of os\./);
 
   // A write that fails part way, or reads back differently, stops there, exits 1 and says how to undo what was written.
   reset(); site.fail = 3; save(edited);
@@ -161,4 +172,11 @@ export async function applyScenario(t) {
   assert.match(foreign.stdout, /refresh_rules\[0\] \(discovery_source Feed A\): ServiceNow takes a new refresh rule for cmdb_ci_kiosk only while the application its table belongs to is selected: Kiosk Models \(x_kiosk\)\. The selected scope is global\./);
   const allowed = await verb('apply', save(kiosk), ...APPROVED);
   assert.deepEqual([allowed.exit, allowed.data.verified, writes().length], [0, true, 1], allowed.stdout);
+  // Global counts as such an application too: a class table in Global takes no refresh rule while a scoped app is selected.
+  const app = 'a'.repeat(32), put = (table, test, values) => Object.assign(mock.tables.get(table).find(test), values);
+  mock.tables.get('sys_scope').push({ sys_id: app, scope: 'x_kiosk', name: 'Kiosk Models' });
+  put('sys_user_preference', row => row.name === 'apps.current_app', { value: app });
+  put('sys_update_set', () => true, { application: app });
+  put('sys_db_object', row => row.name === KIOSK, { sys_scope: 'global', 'sys_scope.scope': 'global', 'sys_scope.name': 'Global' });
+  assert.match((await viewer('plan', save(late))).envelope.error, /while the application its table belongs to is selected: Global \(global\)\. The selected scope is x_kiosk\./);
 }
