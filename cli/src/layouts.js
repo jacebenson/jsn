@@ -72,30 +72,37 @@ export async function checkNames(sdk, table, names, { form = false } = {}) {
     }
     return elements.map(e => columns.get(`${t}.${e}`) ?? null);
   };
-  const formatters = form ? names.filter(name => name.endsWith('.xml')) : [];
-  const fields = names.filter(name => !SPLITS.includes(name) && !formatters.includes(name));
-  const unknown = names.filter(name => !form && (SPLITS.includes(name) || name.endsWith('.xml')));
-  await lookup(table, fields.map(name => name.split('.')[0]));
-  for (const name of fields) {
+  const candidates = names.filter(name => !SPLITS.includes(name));
+  const unknown = form ? [] : names.filter(name => SPLITS.includes(name));
+  const validFields = new Set();
+  await lookup(table, candidates.map(name => name.split('.')[0]));
+  for (const name of candidates) {
     let t = table;
     const segments = name.split('.');
+    let ok = true;
     for (const [index, segment] of segments.entries()) {
       const [column] = await lookup(t, [segment]);
       const last = index === segments.length - 1;
-      if (!column || (!last && !tableName(column.reference))) { unknown.push(name); break; }
+      if (!column || (!last && !tableName(column.reference))) { ok = false; break; }
       t = column.reference;
     }
+    if (ok) validFields.add(name);
   }
   const formatterIds = new Map();
-  if (formatters.length) {
+  if (form && candidates.length) {
     const tables = [...await chain(table), 'global'];
-    const rows = await read(sdk, 'sys_ui_formatter', `formatterIN${formatters.join(',')}^active=true^tableIN${tables.join(',')}`, 'sys_id,formatter,table');
-    for (const name of formatters) {
+    const rows = await read(sdk, 'sys_ui_formatter', `formatterIN${candidates.join(',')}^active=true^tableIN${tables.join(',')}`, 'sys_id,formatter,table');
+    for (const name of candidates) {
       const nearest = tables.map(t => rows.filter(row => raw(row.formatter) === name && raw(row.table) === t)).find(found => found.length) || [];
       if (nearest.length > 1) throw errAmbiguous(`formatter ${name}`, nearest.map(row => raw(row.sys_id)));
       if (nearest.length) formatterIds.set(name, raw(nearest[0].sys_id));
-      else unknown.push(name);
     }
+  }
+  for (const name of candidates) {
+    const isField = validFields.has(name);
+    const isFormatter = formatterIds.has(name);
+    if (isField && isFormatter) throw errAmbiguous(`element ${name}`, [`field ${table}.${name}`, `formatter ${formatterIds.get(name)}`]);
+    if (!isField && !isFormatter) unknown.push(name);
   }
   if (unknown.length) {
     throw errUsageHint(`Not a field of ${table} or a table it extends${form ? ', a split or an active formatter' : ''}: ${unknown.join(', ')}. No layout was written.`,

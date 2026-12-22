@@ -18,5 +18,6 @@
   "app-packages": "guides/app-packages.md",
   "sdk-development": "guides/sdk-development.md",
   "instance-inventory-comparison": "guides/instance-inventory-comparison.md",
-  "workspaces": "guides/workspaces.md"
+  "workspaces": "guides/workspaces.md",
+  "extensions": "guides/extensions.md"
 }

@@ -2,7 +2,7 @@
 title: Flows and workflows
 ---
 
-Search, inspect, create, clone, and publish Flow Designer flows—and inspect legacy Workflow Editor definitions.
+Search, inspect, create, clone, and publish Flow Designer flows. You can also inspect legacy Workflow Editor definitions.
 
 ## Flow Designer interactive commands
 
@@ -22,7 +22,7 @@ jsn flows clone "Source Flow" --name "New Flow"
 
 `executions` matches the flow name recorded on each run; when names repeat or a flow was renamed, filter on `--query "flow=<flow sys_id>"`. Every run carries `age_seconds` from its start, whatever its state, measured to the instance's clock; `context.as_of` gives that time in UTC, and the list's terminal summary names it. `executions show <context>` gives one run's `age_seconds` the same way, and `jsn platform time` prints the clock itself. `publish` and `clone` ask first in a terminal. With no terminal, add `--yes` once the change is approved, and name the selected scope and update set with `--expect-scope` and `--expect-update-set`.
 
-Use `jsn actions` to inspect Flow Designer actions; `jsn flows show` also inspects subflows.
+Use `jsn actions` to inspect Flow Designer actions. `jsn flows show` also inspects subflows.
 
 ## Flow definition search
 
@@ -39,8 +39,8 @@ Results are cached per profile and respect your ServiceNow user's read permissio
 
 When a flow does not trigger as expected:
 
-1. Check `jsn flows show "<name>"` to confirm `active=true`, `status=published`, and the trigger table/condition.
-2. Check `jsn flows executions --query "name=<name>" --limit 10` for recent runs and error states.
+1. Run `jsn flows show "<name>"` to confirm `active=true`, `status=published`, and the trigger table/condition.
+2. Run `jsn flows executions --query "name=<name>" --limit 10` to check recent runs and error states.
 3. Check the flow's `sys_scope` and whether the triggering record actually matched the trigger condition.
 
 ## Authoring flow manifests
@@ -90,4 +90,4 @@ jsn workflows show "Change Request - Normal"
 jsn workflows show "Change Request - Normal" --json
 ```
 
-`workflows show` prints the published version's activities, transitions, and scripts. It inspects definitions only—not runtime execution contexts.
+`workflows show` prints the published version's activities, transitions, and scripts. It inspects definitions only, not runtime execution contexts.

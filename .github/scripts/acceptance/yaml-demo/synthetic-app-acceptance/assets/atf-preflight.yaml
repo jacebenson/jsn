@@ -1,0 +1,23 @@
+name: "JSN 1157 ATF preflight ${run.name}"
+description: "Read-only schema preflight for the synthetic ATF record scenario on ${run.name}"
+active: true
+steps:
+  - step_config: Impersonate
+    description: "Preflight Impersonate input schema"
+    active: true
+    inputs:
+      user: "admin"
+  - step_config: Record Update
+    description: "Preflight Record Update input schema"
+    active: true
+    inputs:
+      table: "sys_user"
+      record_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      field_values: "active=true^EQ"
+  - step_config: Record Validation
+    description: "Preflight Record Validation input schema"
+    active: true
+    inputs:
+      table: "sys_user"
+      record_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      field_values: "active=true^EQ"

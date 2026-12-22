@@ -35,6 +35,23 @@ Paths below are relative to `cli/`.
 - Emit command data through `app.output`, not `console.log`. Preserve JSON
   envelopes, `--get` extraction and existing human output formats.
 
+## Documentation
+
+- Use plain, direct language in documentation, command help, and errors. Use
+  the same term for the same concept and preserve exact command, API, field,
+  and ServiceNow names. Explain actions and consequences without losing
+  technical accuracy or safety limits. Apply this to text you change; do not
+  rewrite unrelated wording or claim ASD-STE100 compliance.
+- Do not append per-command reference sections or feature write-ups to
+  `cli/README.md` or `README.md`; both are concise landing pages (enforced by
+  `.github/scripts/check-docs.mjs`).
+- Document command behavior, flags, examples, and caveats in the command's own
+  definition (`cli/src/`) so `jsn <command> --help` and `jsn find` stay the
+  single source of truth.
+- For cross-cutting workflow changes, update the relevant existing guide in
+  `site/docs/guides/`. Adding a new file under `site/docs/` requires maintainer
+  approval in `site/config/guides.json` or `site/data/showcase-data.json`.
+
 ## Verification
 
 From the repository root:

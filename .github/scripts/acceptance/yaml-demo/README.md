@@ -149,7 +149,8 @@ has only `workflow_call` and `workflow_dispatch`, with one required exact input:
 - **BLOCKED policy:** the gate requires zero `FAIL`, all results `PASS`, and the
   exact pinned runnable scenario inventory in `EXPECTED_PASS_SCENARIOS` (verified
   against the `yaml-demo/*/scenario.yaml` directories) appearing once each. The
-  inventory covers all ten runnable scenarios; missing, incomplete, duplicate or
+  inventory covers ten runnable scenarios (all in the required PASS gate/run-all
+  inventory); missing, incomplete, duplicate or
   unexpected result entries fail the gate. Only the pinned explicit
   allowlist (`PINNED_BLOCKED`) in `.github/scripts/acceptance/gate.mjs` may
   report `BLOCKED`: `8-scoped-app-lifecycle` (confirmed prerequisite: fresh
@@ -440,6 +441,12 @@ live pass or proof their provider assumptions are correct.
   substituted for that proof.
 - `10-mid-ecc-discovery-ire/`: blocked; read-only MID/ECC gate requires an
   Up+validated MID Server and a controlled host, neither present.
+- `synthetic-app-acceptance/`: one disposable scoped app/table with one
+  server-side ATF case — disposable user + fixture role impersonation,
+  `Record Update`, and `Record Validation` — plus exact-ID cleanup, native app
+  uninstall and context restoration. Live-proven on `dev506821` with an active
+  ATF browser runner. Still listed in `PENDING_LIVE_SCENARIOS` because the
+  browser-runner prerequisite is not guaranteed in unattended runs.
 
 All runnable local paths passed the unattended run-all on `dev506821` (10 PASS,
 0 FAIL, suites 8 and 10 explicitly BLOCKED with confirmed prerequisite checks).
