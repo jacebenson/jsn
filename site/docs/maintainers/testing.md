@@ -90,13 +90,13 @@ the full offline CLI suite on Ubuntu and run an explicit focused selection on
 macOS and Windows from `.github/scripts/platform-cli-tests.mjs` (paths, quoting,
 real subprocesses, credential backends and application packaging). That selection
 must resolve to non-empty existing `cli/test/*.test.js` files and fails without a
-full-suite fallback; it prints the selected file count. Manual
-`.github/workflows/cli.yml` dispatches run the full suite on all three runners.
+full-suite fallback; it prints the selected file count. `.github/workflows/cli.yml` has no standalone manual trigger.
 `release-prod.yml` (dispatched from trusted `main`) and `publish-prod.yml` call
 that workflow with `full_suite: true` for the exact release pull request commit
 and immutable tag commit, and gate release evidence/publish on it; the live YAML
-gate also runs for the release candidate after approval by the dedicated
-`release-acceptance-approval` environment, then executes in `vendor-2`.
+gate also runs for the release candidate after the manual
+`Release: Prepare production release` dispatch authorizes disposable `vendor-2`
+writes, then executes in `vendor-2` without a separate approval job.
 `release-prod.yml` records both `Release validation` and the
 required `Tests` check automatically for the exact candidate after all jobs
 pass. Ordinary `Tests` on a generated release PR still refuses to pass until
@@ -194,19 +194,19 @@ reports or logs.
 ### Protection and gate
 
 `.github/workflows/yaml-live-acceptance.yml` is the reusable live YAML gate. It
-accepts an exact full `sha`, runs only from canonical `jacebenson/jsn`
+is called via `workflow_call` only (no standalone manual trigger), accepts an
+exact full `sha`, runs only from canonical `jacebenson/jsn`
 `refs/heads/main`, and guards that the candidate commit is reachable from a
-canonical origin branch. After candidate validation, a dedicated `approval` job
-uses the protected `release-acceptance-approval` environment with required
-reviewers, has no candidate checkout or secrets, and reverifies through the
-GitHub API that the environment still has required reviewers. The `live-yaml`
-job depends on both `validate` and `approval`, uses `vendor-2` only for the
-existing configuration and secrets, and has no automatic PR or main-push
-trigger. Routine `acceptance.yml` reads on `vendor-2` remain unattended; the
-separate `pdi` mutation reviewer rule is unchanged. Same-repository
-PRs and release PR candidates are tested from a trusted `main` dispatch with the
-exact candidate SHA; branch-dispatched YAML and fork PR heads are refused and
-cannot access environment secrets.
+canonical origin branch. The `live-yaml` job waits on `validate`, uses
+`vendor-2` only for the existing configuration and secrets, and has no
+automatic PR or main-push trigger. The manual
+`Release: Prepare production release` dispatch is the authorization for
+disposable `vendor-2` test writes; there is no separate approval job or
+environment dependency. Routine `acceptance.yml` reads on `vendor-2` remain
+unattended; the separate `pdi` mutation reviewer rule is unchanged.
+Same-repository PRs and release candidates are tested only through the trusted
+`main` release prepare dispatch with the exact candidate SHA; branch-dispatched
+YAML and fork PR heads are refused and cannot access environment secrets.
 
 The workflow checks out the exact candidate SHA, verifies a clean worktree, runs
 `run-all.mjs` with `--expect-sha`, evaluates the pinned gate, and uploads only

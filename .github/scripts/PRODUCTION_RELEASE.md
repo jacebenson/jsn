@@ -18,14 +18,17 @@ Main ancestry means reachable history, not only the current main tip.
 
 ## Release pull requests
 
-`release-prod.yml` is the manual Prepare release workflow (`patch`, `minor`,
-`major`). It checks out canonical `main`, refuses when a release pull request is
-already open or the version tag exists, bumps only `cli/package.json`
-and `cli/package-lock.json`, pushes a `release/vX.Y.Z` branch and opens a pull
-request. It does not merge, tag, publish or push to `main`.
+`release-prod.yml` is the manual `Release: Prepare production release` workflow
+(`patch`, `minor`, `major`). Dispatching it authorizes the full offline CLI
+suite and disposable `vendor-2` live YAML test writes (cleaned up per scenario);
+no separate environment approval is required. It checks out canonical `main`,
+refuses when a release pull request is already open or the version tag exists,
+bumps only `cli/package.json` and `cli/package-lock.json`, pushes a
+`release/vX.Y.Z` branch and opens a pull request. It does not merge, tag,
+publish or push to `main`.
 
 The same workflow then validates that exact release pull request commit with
-`cli.yml` (`full_suite: true`) and the release-approved `vendor-2` YAML
+`cli.yml` (`full_suite: true`) and the disposable `vendor-2` YAML
 live-acceptance gate (`yaml-live-acceptance.yml`). Only after both jobs succeed does its
 evidence job publish `Release validation` and the required `Tests` check runs on
 the exact candidate SHA through the Checks API. It does not add a workflow job
@@ -36,7 +39,7 @@ still verifies the exact head SHA has the successful `Release validation` check
 tied to a successful trusted-main `release-prod.yml` run, so checks from an
 older commit cannot satisfy an updated branch. Merging the pull request is the
 release authorization. If validation fails or `main` advances, close the pull
-request and run Prepare release again. An abandoned branch is reused only if
+request and run `Release: Prepare production release` again. An abandoned branch is reused only if
 its previous PRs are closed and unmerged, its commit is the automation-owned
 version-only bump, and the tag does not exist. An exact SHA lease prevents
 overwriting a concurrently changed branch.
@@ -52,14 +55,15 @@ verifier, full all-platform validation of the immutable tag SHA, `prod`
 environment and npm OIDC trusted-publishing identity. Development publishing is
 unchanged.
 
-Release acceptance is gated by the dedicated `release-acceptance-approval`
-environment with required reviewers. `yaml-live-acceptance.yml` validates the
-candidate from canonical `main`, waits for that approval job, then executes the
-candidate in `vendor-2` using the existing environment variables/secrets without
-a vendor-2 reviewer rule. Routine acceptance on `vendor-2` runs unattended; the
-separate `pdi` reviewer rule is unchanged. Publication approval is the release
-PR merge. See `.github/scripts/acceptance/yaml-demo/README.md` for the workflow
-inputs, secrets, BLOCKED allowlist, fork limitation and evidence requirements.
+Dispatching `Release: Prepare production release` authorizes the disposable
+`vendor-2` live YAML suite: `yaml-live-acceptance.yml` validates the candidate
+from canonical `main`, then executes the candidate in `vendor-2` using the
+existing environment variables/secrets with per-scenario cleanup. There is no
+separate release-acceptance approval job or environment dependency. Routine
+acceptance on `vendor-2` runs unattended; the separate `pdi` reviewer rule is
+unchanged. Publication approval is the release PR merge. See
+`.github/scripts/acceptance/yaml-demo/README.md` for the workflow inputs,
+secrets, BLOCKED allowlist, fork limitation and evidence requirements.
 
 ## Trust boundary
 
@@ -68,12 +72,13 @@ at npm or GitHub. GitHub loads a tag-push workflow from the tagged revision,
 and a manual workflow from its selected ref. A revision that replaces the
 workflow itself could remove the checks. Older tags may contain the old
 workflow. Release preparation and live acceptance run only from canonical
-`main` with an immutable candidate SHA; candidate code runs only after trusted
+`main` with an immutable candidate SHA; the manual
+`Release: Prepare production release` dispatch is the authorization for
+disposable vendor-2 write tests. Candidate code runs only after trusted
 provenance validation. Main policy and GitHub-hosted runner tools are trusted.
 External enforcement would require separately managed repository/environment
-ref restrictions or publisher policy. The live acceptance approval relies on the
-repository's `release-acceptance-approval` environment configuration. No live
-publishing or OIDC exchange is exercised by the local tests.
+ref restrictions or publisher policy. No live publishing or OIDC exchange is
+exercised by the local tests.
 
 `.github/tests/production-release.test.js` and
 `.github/tests/release-pr-flow.test.js` document the intentional workflow

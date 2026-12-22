@@ -1,8 +1,9 @@
-name: "Release (auto): Publish npm @latest"
+name: "Internal: Publish npm @latest"
 
 on:
   push:
     tags: ['v*.*.*']
+  # Kept for release-finalize.yml explicit dispatch; not a manual release entry.
   workflow_dispatch:
     inputs:
       tag:
