@@ -17,6 +17,7 @@ const TABLES = {
   discovery_port_probe: [
     { sys_id: SSH, name: 'fixture-ssh', scanner: ref('SSH', 'SSH'), active: 'true', classy: 'discovery_classy_unix', services: `${PORT_22},${PORT_2222}`, triggers_probe: ref(PROBE, 'Fixture Classify'), classification_priority: '2', conditional: 'false', supplementary: 'false', script: '' },
     { sys_id: SSH_ALT, name: 'fixture-ssh-alt', scanner: ref('SSH', 'SSH'), active: 'false', classy: 'discovery_classy_unix', services: '', triggers_probe: ref(hex(13), ''), classification_priority: '', conditional: 'false', supplementary: 'false', script: '' }],
+  trigger_probe_m2m: [{ sys_id: hex(23), port_probe: ref(SSH, 'fixture-ssh'), classification_probe: ref(hex(14), 'Fixture Second Classify'), active: 'true' }],
   cmdb_ip_service: [{ sys_id: PORT_22, name: 'ssh', port: ref('22', '22'), protocol: 'TCP' }, { sys_id: PORT_2222, name: 'ssh-alt', port: ref('2222', '2,222'), protocol: 'TCP' }],
   discovery_function_def: [{ sys_id: FN_ALL, name: 'Fixture All', functionality: `${SSH},${SSH_ALT}` }, { sys_id: FN_SSH, name: 'Fixture SSH only', functionality: SSH }],
   discovery_functionality: [{ sys_id: hex(22), behavior: ref(BEHAVIOR, 'Fixture Behavior'), functionality: ref(FN_SSH, 'Fixture SSH only'), phase: '1', active: 'true' }],
@@ -59,6 +60,7 @@ test('discovery classifiers and portprobes show what each record is connected to
   assert.deepEqual(ssh.data.services.map(s => [s.name, s.port, s.protocol]), [['ssh', 22, 'TCP'], ['ssh-alt', 2222, 'TCP']]);
   assert.deepEqual([ssh.data.triggers_probe, names(ssh.data.classifiers), names(ssh.data.functions)], [{ sys_id: PROBE, name: 'Fixture Classify' }, ['Fixture Linux', 'Fixture Linux VIP'], ['Fixture All', 'Fixture SSH only']]);
   assert.deepEqual(ssh.data.behaviors, [{ sys_id: BEHAVIOR, name: 'Fixture Behavior', function: 'Fixture SSH only', phase: 1, active: true }]);
+  assert.deepEqual(ssh.data.also_triggers.map(r => r.probe.name), ['Fixture Second Classify']);
   assert.equal(ssh.data.missing_tables, undefined);
   // A reference to a record that is gone keeps its sys_id and has no name.
   assert.deepEqual((await run('portprobe', 'show', SSH_ALT)).data.triggers_probe, { sys_id: hex(13), name: null });

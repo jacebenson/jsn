@@ -9,6 +9,7 @@ export const portprobesNouns = () => [{ noun: 'portprobes', aliases: ['portprobe
     `${line(d)}${d.description ? `\n${d.description}` : ''}`,
     section('Ports', d.services, r => `${r.port ?? '-'}/${r.protocol ?? '-'} ${r.name}`),
     `Triggers probe: ${d.triggers_probe ? named(d.triggers_probe) : 'none'}`,
+    ...(d.also_triggers?.length === 0 ? [] : [section('Also triggers', d.also_triggers, r => `${named(r.probe)}${off(r)}`)]),
     section('Classifiers it leads to', d.classifiers, r => `${r.name} -> ${r.table ?? '-'}, order ${r.order ?? '-'}${off(r)}${r.disabled ? ', disabled' : ''}`),
     section('Functions that use it', d.functions, r => r.name),
     section('Behaviors that use it', d.behaviors, r => `${r.name ?? r.sys_id ?? '-'}, phase ${r.phase ?? '-'}, function ${r.function ?? '-'}${off(r)}`),
