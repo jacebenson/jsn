@@ -311,14 +311,16 @@ test('live workflow configuration validates protected environment variables with
 
 test('reusable live workflow, release gate and PR template encode the required contract', () => {
   const workflow = yaml.load(fs.readFileSync(workflowPath, 'utf8'));
-  assert.deepEqual(Object.keys(workflow.on).sort(), ['workflow_call', 'workflow_dispatch']);
+  assert.deepEqual(Object.keys(workflow.on).sort(), ['workflow_call']);
   assert.equal(workflow.on.workflow_call.inputs.sha.required, true);
   assert.equal(workflow.on.workflow_call.inputs.sha.type, 'string');
-  assert.equal(workflow.on.workflow_dispatch.inputs.sha.required, true);
-  assert.equal(workflow.on.workflow_dispatch.inputs.sha.type, 'string');
+  assert.equal(workflow.on.workflow_dispatch, undefined, 'standalone YAML acceptance manual entry is removed');
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   assert.equal(workflow.jobs.validate.if, "github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'");
   assert.equal(workflow.jobs.validate.steps.some(step => /verify-release-branch/.test(String(step.run || ''))), false);
+  assert.equal(workflow.jobs.approval, undefined, 'Prepare production release dispatch authorizes disposable vendor-2 writes; no separate approval job');
+  assert.equal(JSON.stringify(workflow).includes('release-acceptance-approval'), false, 'live workflow has no release acceptance approval environment dependency');
+  assert.equal(JSON.stringify(workflow).includes('required_reviewers'), false, 'live workflow does not require an approval reviewer rule');
   assert.equal(workflow.jobs['live-yaml'].environment, 'vendor-2');
   assert.equal(workflow.jobs['live-yaml']['continue-on-error'], undefined);
   assert.equal(workflow.jobs['live-yaml'].needs, 'validate');
@@ -326,6 +328,18 @@ test('reusable live workflow, release gate and PR template encode the required c
   const uses = [...workflow.jobs.validate.steps, ...workflow.jobs['live-yaml'].steps].map(step => step.uses).filter(Boolean);
   assert.ok(uses.filter(use => use.startsWith('actions/checkout@')).every(use => /@[a-f0-9]{40}\b/.test(use)));
   assert.ok(uses.filter(use => use.startsWith('actions/setup-node@')).every(use => /@[a-f0-9]{40}\b/.test(use)));
+
+  const routine = yaml.load(fs.readFileSync(path.join(root, '.github/workflows/acceptance.yml'), 'utf8'));
+  const routineTarget = yaml.load(fs.readFileSync(path.join(root, '.github/workflows/acceptance-target.yml'), 'utf8'));
+  assert.equal(JSON.stringify(routine).includes('release-acceptance-approval'), false, 'routine acceptance must stay unattended');
+  assert.equal(JSON.stringify(routineTarget).includes('release-acceptance-approval'), false, 'routine acceptance target must not require release approval');
+  assert.equal(routine.jobs['vendor-2'].with.target, 'vendor-2');
+  assert.equal(routine.jobs['vendor-2'].environment, undefined);
+  assert.equal(routineTarget.jobs.acceptance.environment, '${{ inputs.target }}');
+  const routineProtection = routineTarget.jobs.acceptance.steps.find(step => step.id === 'protection');
+  assert.match(routineProtection.run, /environments\/pdi/);
+  assert.equal(routineProtection.run.includes('environments/vendor-2'), false, 'routine vendor-2 reads must not wait for required reviewers');
+  assert.equal(routineProtection.run.includes('environments/vendor-1'), false);
   const liveEnv = workflow.jobs['live-yaml'].steps.find(step => step.id === 'live').env;
   assert.equal(liveEnv.CANDIDATE_SHA, '${{ needs.validate.outputs.sha }}');
   assert.equal(liveEnv.JSN_VERIFY_ENABLED, '${{ vars.JSN_VERIFY_ENABLED }}');
@@ -350,7 +364,7 @@ test('reusable live workflow, release gate and PR template encode the required c
   assert.equal(cliValidation.with.ref, '${{ needs.prepare.outputs.sha }}');
   assert.equal(release.jobs.Tests, undefined);
   const evidence = release.jobs.evidence;
-  assert.equal(evidence.name, 'Record successful release validation');
+  assert.equal(evidence.name, 'Record release validation result');
   assert.deepEqual([...evidence.needs].sort(), ['cli-validation', 'live-acceptance', 'prepare']);
   assert.equal(evidence['continue-on-error'], undefined);
   assert.equal(evidence.permissions.checks, 'write');

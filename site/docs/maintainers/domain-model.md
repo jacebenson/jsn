@@ -1065,8 +1065,10 @@ does not apply.
   nearest one wins, also over a row an extending table holds itself. Both rules are from ServiceNow's
   [Define a dictionary override](https://www.servicenow.com/docs/r/platform-administration/table-administration-and-data-management/t_DefineADictionaryOverride.html).
   The verdict names the override and carries it as `override`. An override with no
-  base table is not counted, and the verdict says so: an instance saved one without
-  an error and it changed nothing, which the page does not cover.
+  base table, or with no attributes, is not counted, and the verdict says so: an
+  instance saved each without an error and it changed nothing, which the page does
+  not cover. `audit include|exclude` never suggests an empty value for that reason;
+  a non-empty one that carries neither attribute, or the opposite one, does the work.
 - **Inserts** are audited only on an audited table with
   `glide.sys.audit_inserts=true`. **Updates** follow the table tick.
 - **Deletes** go to `sys_audit_delete` whether or not the table is audited,

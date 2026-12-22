@@ -88,7 +88,7 @@ it('an audit verdict follows the dictionary override that governs the field on t
   const copied = await audit('u_supply_local', 'u_rate', { overrides, copies: [field(24, 'u_supply_local', 'u_rate')] });
   assert.deepEqual([copied.verdicts.u_rate.audited, copied.verdicts.u_rate.table, copied.verdicts.u_rate.override.table], [true, 'u_supply_local', 'u_supply']);
   // Outside whitelist mode an override can let an excluded field back in, or leave one out.
-  const all = await audit('u_supply', 'u_owner,u_rate', { supply: '', overrides: [override(33, 'u_supply', 'u_owner', 'no_audit=true'), override(34, 'u_supply', 'u_rate', '')] });
+  const all = await audit('u_supply', 'u_owner,u_rate', { supply: '', overrides: [override(33, 'u_supply', 'u_owner', 'no_audit=true'), override(34, 'u_supply', 'u_rate', 'read_only_clickthrough=true')] });
   assert.deepEqual([all.verdicts.u_owner.audited, all.verdicts.u_rate.audited], [false, true]);
   assert.equal(all.verdicts.u_owner.reason, 'The dictionary override of u_agreement.u_owner on u_supply carries the no_audit attribute.');
   assert.deepEqual(all.data.excluded_fields, [{ field: 'u_owner', table: 'u_agreement', override: 'u_supply' }]);
@@ -96,12 +96,36 @@ it('an audit verdict follows the dictionary override that governs the field on t
   const loose = await audit('u_supply', 'u_rate', { overrides: [override(35, 'u_supply', 'u_rate', 'audit=true', { base_table: '' })] });
   assert.deepEqual([loose.verdicts.u_rate.audited, loose.verdicts.u_rate.override], [false, undefined]);
   assert.match(loose.verdicts.u_rate.reason, new RegExp(`The dictionary override ${id(35)} on u_supply has no base table, so it is not counted\\.$`));
+  // Nor does one with no attributes: the next one up decides, or the column's own list, and the no_audit there still holds.
+  const blank = override(36, 'u_supply', 'u_rate', ' ');
+  const empty = await audit('u_supply', 'u_rate', { supply: '', overrides: [blank] });
+  assert.equal(empty.verdicts.u_rate.reason, `u_agreement.u_rate carries the no_audit attribute. The dictionary override ${id(36)} on u_supply has no attributes, so it is not counted.`);
+  assert.deepEqual([empty.verdicts.u_rate.audited, empty.verdicts.u_rate.override, empty.data.excluded_fields], [false, undefined, [{ field: 'u_rate', table: 'u_agreement' }]]);
+  const under = await audit('u_supply_local', 'u_rate', { overrides: [overrides[1], override(37, 'u_supply_local', 'u_rate', '')] });
+  assert.deepEqual([under.verdicts.u_rate.audited, under.verdicts.u_rate.override.table], [true, 'u_supply']);
   // The switches change the column's row, so they refuse a field an override governs, name the override and write nothing.
   const change = (verb, table, field, options) => findHandler(findCommand(tablesCmd(fn => fn), 'audit'), verb).call(null, { table, field, yes: true }, fixture(options).app);
   for (const [table, verb, attributes, copies] of [['u_supply', 'exclude', 'no_truncate=true', []], ['u_supply_local', 'exclude', 'no_truncate=true', [field(24, 'u_supply_local', 'u_owner')]]]) {
     await assert.rejects(change(verb, table, 'u_owner', { overrides, copies }), error => error.message.includes(`u_owner on ${table} follows the dictionary override ${id(30)} on u_supply`) && /No change was made\.$/.test(error.message)
       && error.hint.endsWith(`jsn records update --table sys_dictionary_override --sys-id ${id(30)} -f attributes=${attributes}`));
   }
+  // An empty one on the table that defines the column governs nothing there, so the switch plans the column's own row.
+  const own = fixture({ supply: '', overrides: [override(39, 'u_supply', 'u_terms', '')] }).app;
+  await findHandler(findCommand(tablesCmd(fn => fn), 'audit'), 'exclude')({ table: 'u_supply', field: 'u_terms' }, own);
+  assert.deepEqual([own.lastOk.data.target, own.lastOk.data.set, own.lastOk.data.dry_run], [{ table: 'sys_dictionary', sys_id: id(23), name: 'u_supply', element: 'u_terms' }, { attributes: 'audit=true,no_audit=true' }, true]);
+  // The value they hand over is never empty, which would bring the column's own attributes back, and keeps the ones an empty override would drop.
+  for (const [verb, name, supply, rows, value] of [
+    ['include', 'u_rate', '', [override(38, 'u_supply', 'u_rate', 'no_audit=true')], 'audit=true'],
+    ['exclude', 'u_rate', undefined, [override(38, 'u_supply', 'u_rate', 'audit=true')], 'no_audit=true'],
+    ['include', 'u_rate', '', [{ ...blank, sys_id: id(38) }], 'audit=true'],
+    ['include', 'u_owner', undefined, [override(38, 'u_supply', 'u_owner', '')], 'no_truncate=true,audit=true'],
+  ]) {
+    await assert.rejects(change(verb, 'u_supply', name, { supply, overrides: rows }), error => /No change was made\.$/.test(error.message)
+      && `${error.hint}\n`.includes(`jsn records update --table sys_dictionary_override --sys-id ${id(38)} -f attributes=${value}\n`), `${verb} ${name}`);
+  }
+  // Filling one that has no base table would change nothing either, nor would filling one whose field is already as asked, so neither is offered.
+  await assert.rejects(change('include', 'u_supply', 'u_owner', { supply: '', overrides: [override(38, 'u_supply', 'u_owner', '')] }), error => error.hint === 'To change it for all of them: jsn tables audit include u_agreement u_owner');
+  await assert.rejects(change('include', 'u_supply', 'u_rate', { supply: '', overrides: [{ ...blank, base_table: '' }] }), error => error.hint === 'To change it for all of them: jsn tables audit include u_agreement u_rate');
   // One that already has what the switch would give it is no error, and is named as the record that decides.
   const { app } = fixture({ overrides });
   app.output = { getFormat: () => FormatStyled };
