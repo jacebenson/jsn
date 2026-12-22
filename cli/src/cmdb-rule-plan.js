@@ -156,7 +156,7 @@ export async function readTarget(sdk, scopes, warnings) {
   try { context = await readWriteContext(sdk); } catch (error) { warnings.push(`The selected scope and update set could not be read, so where this would be saved is unknown: ${error.message}`); return null; }
   warnings.push(...selectionProblems(context), ...(needsApproval(context) ? ['The selected update set is Default in Global. Select a dedicated update set first.'] : []));
   if (scopes.length > 1) warnings.push('These rows belong to more than one application, so no selected scope can write them all. Change them in CI Class Manager.');
-  else if (scopes.some(scope => scope !== context.application_id)) warnings.push(`This rule belongs to another application than the selected scope ${context.scope}, so the write would be refused. Select the rule's application first.`);
+  else if (scopes.some(scope => scope !== context.application_id)) warnings.push(`What would change belongs to another application than the selected scope ${context.scope}, so the write would be refused. Select that application first.`);
   return { scope: context.scope, update_set: context.update_set.name };
 }
 

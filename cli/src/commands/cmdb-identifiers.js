@@ -8,9 +8,10 @@ const FAMILY = {
   exportNote: 'A class that inherits its rule gets the inherited rule written as a new one of its own, with no sys_ids.',
   planNote: 'Containment and hosting rules are not in the file. Change those in CI Class Manager.',
   async export(sdk, name) {
-    const { file, inherited_from: from } = await exportIdentifiers(sdk, name);
+    const { file, inherited_from: from, unused } = await exportIdentifiers(sdk, name);
     return { file, summary: `${file.class}: ${from ? `inherits the ${from} rule, written here as a new rule of its own` : 'own rule'}, ${plural(file.entries.length, 'entry', 'entries')}, ${plural(file.related_entries.length, 'related entry', 'related entries')}`,
-      warning: from && `${file.class} inherits its rule from ${from}. This file would give it a rule of its own.` };
+      warning: from ? `${file.class} inherits its rule from ${from}. This file would give it a rule of its own.`
+        : unused && `This is the rule ${file.class} owns, but it ${unused}. jsn cmdb identifiers show ${file.class} shows the rule in force.` };
   },
 };
 
