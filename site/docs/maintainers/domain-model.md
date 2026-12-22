@@ -377,6 +377,13 @@ unknown too, never as an empty value, so a rule without its columns is not read 
 whole-class or unfiltered and a source row without `discovery_source` is not "none
 recorded". Values are compared as stored text.
 
+`cmdb identify` is that same simulation as a command that cannot write: both run
+`runReconcile`, and `identify` refuses `--yes` and `--force` before any request. `mode`
+says what the answer covers. It reads "Identification only" unless the reply carries
+`maskedAttributes`: ServiceNow does not document whether `/query` evaluates reconciliation,
+so jsn says only what the reply reports. Both commands read a payload file on the host, so
+MCP refuses them.
+
 Each item carries `identifier_entry` (the reply's
 `identifierEntrySysId`, a `cmdb_identifier_entry` sys_id, or ServiceNow's own text
 "Unknown" when nothing matched) and `attempts`, the engine's `identificationAttempts`

@@ -515,7 +515,7 @@ export class LocalCLI {
     const rows = [];
     // The intent flags are global, but a command whose write needs them lists them with its own.
     const intent = requiresMutationContext(path) ? ['expect-scope', 'expect-update-set'].map(name => this.root.options.get(name)).filter(Boolean) : [];
-    for (const spec of [...node.options.values(), ...intent]) {
+    for (const spec of [...node.options.values(), ...intent].filter(option => !option.hidden)) {
       const aliases = names(spec.alias).map((alias) => (alias.length === 1 ? `-${alias}` : `--${alias}`));
       const type = isArrayOption(spec) ? 'array' : spec.type;
       const meta = [];

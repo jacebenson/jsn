@@ -14,6 +14,10 @@ import { AppError, errUsage } from './errors.js';
 export const MAX_RECONCILE_PAYLOAD_BYTES = 4 * 1024 * 1024; // 4 MiB
 export const IRE_QUERY_ENDPOINT = '/api/now/identifyreconcile/query';
 export const IRE_WRITE_ENDPOINT = '/api/now/identifyreconcile';
+// Brazil's query reply leaves out what reconciliation would hold back, so a simulation is labelled identification only unless the reply carries it.
+const SIMULATE_MODE = 'Identification only: the reply reports no reconciliation result, and nothing was written to the CMDB.';
+const HELD_BACK_MODE = 'Simulation: the engine reported the fields reconciliation would hold back, and nothing was written to the CMDB.';
+const WRITE_MODE = 'Identification and reconciliation: the engine was asked to write.';
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -225,6 +229,7 @@ export async function reconcileCMDB(sdk, payload, { source, yes = false } = {}) 
   return {
     dry_run: !yes,
     written: Boolean(yes),
+    mode: yes ? WRITE_MODE : items.some(item => item.held_back) ? HELD_BACK_MODE : SIMULATE_MODE,
     endpoint: `${basePath}${query}`,
     source: source ? source.trim() : null,
     has_error: hasError,
@@ -278,9 +283,8 @@ function formatIdentification(entry) {
  */
 export function formatReconcileResult(data) {
   const lines = [];
-  const mode = data.dry_run ? 'IRE Preview (dry run — nothing written)' : 'IRE Reconcile (written)';
   lines.push('');
-  lines.push(mode);
+  lines.push(`Mode: ${data.mode}`);
   if (data.source) lines.push(`Data source: ${data.source}`);
   lines.push(`Endpoint: ${data.endpoint}`);
   lines.push('─'.repeat(56));
