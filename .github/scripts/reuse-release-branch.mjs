@@ -13,7 +13,12 @@ try {
   for (const pr of prs) {
     assert.equal(pr.state, 'CLOSED', 'previous release PR must be closed, not open or merged');
     assert.equal(pr.mergedAt, null, 'merged release branches cannot be reused');
-    assert.equal(pr.author?.login, 'github-actions[bot]', 'previous PR must belong to release automation');
+    // gh CLI reports the GitHub Actions app as `app/github-actions` with
+    // is_bot=true (see closed release PR lookup); older fixtures used the
+    // REST-style bot login. Accept only these exact automation identities.
+    const automated = pr.author?.login === 'github-actions[bot]' ||
+      (pr.author?.login === 'app/github-actions' && pr.author?.is_bot === true);
+    assert.ok(automated, 'previous PR must belong to release automation');
   }
   assert.equal(git('tag', '--list', tag), '', 'release tag already exists');
   assert.equal(git('show', '-s', '--format=%ae', sha), '41898282+github-actions[bot]@users.noreply.github.com');
