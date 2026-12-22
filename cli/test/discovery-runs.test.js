@@ -27,13 +27,13 @@ async function world(t, route) {
 
 const correlator = { agent_correlator: RUN };
 const failed = step('Call API', 'FAILURE', [['Pattern exit because the API returned 401', 'ERROR']]);
-const patternRun = (n, output, row = {}) => [requestRow({ sys_id: hex(n), ...correlator, sys_created_on: `2026-01-02 00:01:${n}`, ...row }),
-  answerRow(answer(output), { sys_id: hex(n + 1), ...correlator, response_to: ref(hex(n), hex(n)), sys_created_on: `2026-01-02 00:01:${n + 1}`, ...row })];
-const entry = (n, level, message, row = {}) => ({ sys_id: hex(n), status: ref(RUN, 'DIS'), device_history: '', 'device_history.source': '', level: ref(String(level), 'x'), message, short_message: '', sensor: '', sys_created_on: `2026-01-02 00:02:${String(n).padStart(4, '0')}`, ...row });
+const patternRun = (n, output, row = {}) => [requestRow({ sys_id: hex(n), ...correlator, sys_created_on: when(`2026-01-02 00:01:${n}`), ...row }),
+  answerRow(answer(output), { sys_id: hex(n + 1), ...correlator, response_to: ref(hex(n), hex(n)), sys_created_on: when(`2026-01-02 00:01:${n + 1}`), ...row })];
+const entry = (n, level, message, row = {}) => ({ sys_id: hex(n), status: ref(RUN, 'DIS'), device_history: '', 'device_history.source': '', level: ref(String(level), 'x'), message, short_message: '', sensor: '', sys_created_on: when(`2026-01-02 00:02:${String(n).padStart(4, '0')}`), ...row });
 const about = n => ({ device_history: ref(hex(n), IP), 'device_history.source': IP });
 const evidence = {
   ecc_queue: [...patternRun(30, result(log([step('Connect')]))), ...patternRun(40, result(log([failed], 'FAILURE'), { items: [] })),
-    { sys_id: hex(50), ...correlator, queue: 'input', topic: 'SSHCommand', name: 'uname', source: IP, state: 'error', error_string: 'Timed out', sys_created_on: '2026-01-02 00:01:50' }],
+    { sys_id: hex(50), ...correlator, queue: 'input', topic: 'SSHCommand', name: 'uname', source: IP, state: 'error', error_string: 'Timed out', sys_created_on: when('2026-01-02 00:01:50') }],
   discovery_log: [entry(60, 0, 'Pattern started', { ...about(10), sensor: ref(hex(31), 'x') }), entry(61, 0, 'Pattern started', { ...about(11), sensor: ref(hex(41), 'x') }), entry(62, 1, 'No classifier matched', about(12)),
     entry(63, 2, 'Fixture range error')],
 };
@@ -110,7 +110,7 @@ Issues recorded: 2 on row 3.
   row 3, ${IP}, Active, couldn't classify, 2 issue(s)`);
   assert.deepEqual([why.data.findings.map(f => [f.code, f.evidence.length]), why.data.patterns.map(p => [p.row, p.pattern, p.status, p.failed_steps.map(s => s.name)]), why.data.ecc.length],
     [[['not_classified', 1], ['no_ci', 1], ['issues_recorded', 1], ['pattern_not_success', 1], ['log_warning', 1], ['ecc_error', 1]], [[2, PATTERN_NAME, 'FAILURE', ['Call API']], [1, PATTERN_NAME, 'SUCCESS', []]], 5]);
-  assert.match(formatWhy(why.data), /\nECC Queue:\n[^]*\n {2}2026-01-02 00:01:50 input SSHCommand uname, error: Timed out \[0+32\]$/);
+  assert.match(formatWhy(why.data), /\nECC Queue:\n[^]*\n {2}2026-01-02 00:01:50 UTC input SSHCommand uname, error: Timed out \[0+32\]$/);
   assert.doesNotMatch(why.stdout, /H4sI/);
   // A pattern run no log row ties to one history row is still a finding, but explains no row.
   tables = { ...tables, discovery_log: [] };
@@ -144,6 +144,11 @@ Issues recorded: 2 on row 3.
   assert.deepEqual((await runs('why', IP)).data.findings.map(f => f.code), ['pattern_not_success']);
   tables = { ...tables, ecc_queue: patternRun(30, result(log([step('Connect')]))) };
   assert.match(formatWhy((await runs('why', IP)).data), /\nsummary: CI fixture-lnx01 from row 1\nNothing recorded went wrong\.\nECC Queue:\n/);
+  // SUCCEED is a run that worked, whatever its steps skipped. One that ended early is told by the step that gives the reason, not by its parent.
+  tables = { ...tables, ecc_queue: patternRun(30, result(log([step('Skipped', 'NOP')]), { status: 'SUCCEED' })) };
+  assert.deepEqual((await runs('why', IP)).data.findings, []);
+  tables = { ...tables, ecc_queue: patternRun(30, result(log([step('Cluster', 'GRACEFUL_TERMINATION', [], [step('Find process', 'GRACEFUL_TERMINATION', [['Pattern exit because no process runs', 'DEBUG']])])]), { status: 'GRACEFUL_TERMINATION' })) };
+  assert.equal((await runs('why', IP)).data.findings[0].evidence[0].reason, '"Find process": Pattern exit because no process runs');
   // An address no row names, in a run whose rows are still there, was not cleaned up.
   tables = { ...TABLES, ...evidence };
   const unnamed = await runs('why', '192.0.2.11');

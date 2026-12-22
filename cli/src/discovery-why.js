@@ -17,7 +17,7 @@ const LEVELS = { 1: 'warning', 2: 'error', 3: 'fatal' };
 const list = values => values.join(', ');
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-const event = ip => row => ({ sys_id: raw(row.sys_id), created: shown(row.sys_created_on), queue: raw(row.queue), topic: raw(row.topic), name: raw(row.name), ...(ip ? {} : { ip: raw(row.source) || null }), state: raw(row.state),
+const event = ip => row => ({ sys_id: raw(row.sys_id), created: raw(row.sys_created_on), queue: raw(row.queue), topic: raw(row.topic), name: raw(row.name), ...(ip ? {} : { ip: raw(row.source) || null }), state: raw(row.state),
   ...(raw(row.error_string) ? { error: clip(raw(row.error_string)) } : {}) });
 
 /** The newest pattern runs against one address in a run, decoded; one that cannot be read is said to be unread. */
@@ -29,7 +29,7 @@ async function patternRuns(sdk, related, run, ip) {
   const requests = asked.length ? await related.rows('pattern_requests', 'ecc_queue', `sys_idIN${asked.join(',')}`, QUEUE_FIELDS, row => asked.includes(raw(row.sys_id)), { ...OPTIONAL, most: PATTERN_RUNS }) ?? [] : [];
   const runs = await Promise.all(answers.map(async answer => {
     const request = requests.find(row => raw(row.sys_id) === raw(answer.response_to)) ?? null, parameters = requestParameters(request?.payload) ?? {};
-    const about = { answer: raw(answer.sys_id), request: raw(answer.response_to) || null, pattern: parameters.pattern || parameters.patternId || null, created: shown(answer.sys_created_on) };
+    const about = { answer: raw(answer.sys_id), request: raw(answer.response_to) || null, pattern: parameters.pattern || parameters.patternId || null, created: raw(answer.sys_created_on) };
     try {
       const decoded = await decodeRow(sdk, answer), { status, message, items, failed_steps } = describeAnswer({ request, answer, decoded });
       return { ...about, status, ...(message ? { message } : {}), items, failed_steps, unread: decoded.unread };
@@ -62,7 +62,11 @@ async function tieToRows(related, run, devices, patterns) {
 
 /** The pattern runs that did not succeed, one per request: an answer split over rows is one run, told by the part that has its steps. */
 const failedRuns = patterns => [...Map.groupBy((patterns ?? []).filter(p => p.status && !succeeded(p.status)), p => p.request ?? p.answer).values()].map(parts => parts.find(p => p.failed_steps?.length) ?? parts[0]);
-const failure = p => p.failed_steps?.length ? `"${p.failed_steps[0].name}": ${p.failed_steps[0].reason ?? p.failed_steps[0].status}` : p.message || p.status;
+const failure = p => {
+  // A parent ends as its child did and gives no reason, so the step that gives one says what happened.
+  const step = p.failed_steps?.find(entry => entry.reason) ?? p.failed_steps?.[0];
+  return step ? `"${step.name}": ${step.reason ?? step.status}` : p.message || p.status;
+};
 const place = d => ({ ...(d.row ? { row: d.row } : {}), sys_id: d.sys_id, ip: d.ip, ...(d.last_state ? { last_state: d.last_state } : {}) });
 
 /** Everything the records say went wrong, a line and its evidence each. missed is every device row whose address got no CI, or every row without one when one address is asked about. */
@@ -142,7 +146,7 @@ export async function whyRun(sdk, input, { limit }) {
   const unanswered = related.cut('ecc') ? [] : (timeline ?? []).filter(row => raw(row.queue) === 'output' && raw(row.topic) === TOPIC && raw(row.state) !== 'error' && !answered.has(raw(row.sys_id))).map(event(ip));
   const patterns = ip ? await tieToRows(related, id, devices, answers) : undefined;
   const logs = logRows?.map(row => ({ ...(ip ? { row: mine.indexOf(raw(row.device_history)) + 1 } : { ip: raw(row['device_history.source']) || null }), sys_id: raw(row.sys_id), level: LEVELS[raw(row.level)] ?? raw(row.level),
-    message: clip(shown(row.message) || shown(row.short_message)), created: shown(row.sys_created_on) })) ?? null;
+    message: clip(shown(row.message) || shown(row.short_message)), created: raw(row.sys_created_on) })) ?? null;
   const missed = (devices ?? []).filter(d => !d.ci && !d.ci_on_another_row), kept = (devices ?? []).filter(d => d.ci), running = RUNNING.includes(run.state) ? ' so far' : '';
   const cut = related.cut('devices') ? 'at least ' : '';
   const summary = !devices ? 'The device history was not read.' : ip

@@ -13,8 +13,11 @@ const FAILED = 20, WARNINGS = 10, ROWS = 500, TEXT = 300, PARTS = 100;
 export const QUEUE_FIELDS = 'sys_id,queue,topic,name,source,agent,state,error_string,payload,response_to,sys_created_on';
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-export const clip = text => text.length > TEXT ? `${text.slice(0, TEXT)}…` : text;
-export const succeeded = status => /^success$/i.test(status);
+export const clip = text => { const line = text.replace(/\s+/g, ' ').trim(); return line.length > TEXT ? `${line.slice(0, TEXT)}…` : line; };
+// A run that worked is SUCCEED, and a step that did is SUCCESS.
+export const succeeded = status => /^succe(ss|ed)$/i.test(status);
+// NOP is a step its condition skipped; MIXED is a parent whose children ended differently, and the child says what failed.
+const stopped = status => !succeeded(status) && !/^(nop|mixed)$/i.test(status);
 const count = names => Object.fromEntries(Object.entries(names.reduce((sum, name) => ({ ...sum, [name]: (sum[name] || 0) + 1 }), {})).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])));
 
 /** The text of the first <name> element, its CDATA sections as they are and its entities decoded; null when it is absent or cut off. */
@@ -78,16 +81,16 @@ function reason({ messages }) {
   return clip(exit || messages.filter(({ severity, text }) => severity !== 'DEBUG' && text).at(-1)?.text || '');
 }
 
-/** What a run did, short enough to print: items by class, and only the steps that did not succeed, unless every step is asked for. */
+/** What a run did, short enough to print: items by class, and only the steps that failed or ended early, unless every step is asked for. */
 export function describeAnswer({ request, answer, decoded, parts }, { steps: every = false } = {}) {
   const { output, log, unread, probe_ms } = decoded, parameters = requestParameters(request?.payload) || {}, warnings = [];
-  const nodes = log ? walk(log) : [], steps = nodes.slice(1), bad = steps.filter(step => !succeeded(step.status));
+  const nodes = log ? walk(log) : [], steps = nodes.slice(1), bad = steps.filter(step => stopped(step.status));
   const items = Array.isArray(output.results?.items) ? output.results.items : null, relations = output.results?.relations;
   const notes = nodes.flatMap(node => node.messages.filter(({ severity, text }) => /^(WARN|WARNING|ERROR|FATAL)$/.test(severity) && !(bad.includes(node) && clip(text) === reason(node)))
     .map(({ text, severity }) => ({ step: node.depth ? node.name : null, severity, message: clip(text) })));
   if (unread) warnings.push(`Steps not shown: ${unread}.`);
   if (parts?.length) warnings.push(`The MID Server split this run's answer over ${parts.length > PARTS ? `more than ${PARTS}` : parts.length} ECC rows and only one is shown, so items, relations and steps may be missing. Read the others: jsn discovery patterns results <sys_id>, for each of answers.`);
-  if (bad.length > FAILED) warnings.push(`${bad.length} steps did not succeed; the first ${FAILED} are shown. --full --out <file> saves them all.`);
+  if (bad.length > FAILED) warnings.push(`${bad.length} steps failed or ended early; the first ${FAILED} are shown. --full --out <file> saves them all.`);
   if (notes.length > WARNINGS) warnings.push(`The log has ${notes.length} warnings and errors; the first ${WARNINGS} are shown. --full --out <file> saves them all.`);
   if (every && steps.length > ROWS) warnings.push(`The log has ${steps.length} steps; the first ${ROWS} are shown. --full --out <file> saves them all.`);
   const mid = nodes.flatMap(node => node.messages).map(({ text }) => text.match(/Task is running on MID server:?\s+(.+?)\.?$/i)?.[1]).find(Boolean);

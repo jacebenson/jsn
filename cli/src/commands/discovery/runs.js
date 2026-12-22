@@ -8,11 +8,11 @@ export const formatRuns = d => `${d.records.length ? d.records.map(line).join('\
 export const formatRun = d => [line(d), ...(d.description ? [d.description] : []), section('Devices', d.devices, device), ...notes(d)].join('\n');
 
 const outcome = d => `row ${d.row}: ${d.classified_as ? `classified ${d.classified_as}` : 'not classified'}; ${d.ci ? `CI ${named(d.ci)}` : 'no CI'}${d.cause ? ` (${d.cause.code}: ${d.cause.text})` : d.last_state ? ` (${d.last_state})` : ''}`;
-const queued = e => `${e.created} ${e.queue} ${e.topic}${e.name ? ` ${e.name}` : ''}, ${e.state || '-'}${e.error ? `: ${e.error}` : ''} [${e.sys_id}]`;
+const queued = e => `${e.created} UTC ${e.queue} ${e.topic}${e.name ? ` ${e.name}` : ''}, ${e.state || '-'}${e.error ? `: ${e.error}` : ''} [${e.sys_id}]`;
 const whole = d => !(d.warnings || d.missing_tables || d.truncated || d.not_read);
 const NO_ROWS = ['still_running', 'canceled', 'no_devices', 'ip_scan_only', 'no_ecc_rows', 'address_not_in_ecc'];
-const evidence = e => [e.row && `row ${e.row}`, e.ip, e.created, e.level, e.topic, e.topic && e.state, e.pattern, e.classified_as, e.last_state, e.issues && `${e.issues} issue(s)`, e.message ?? e.reason ?? e.error, e.answer ?? (e.topic && e.sys_id)].filter(Boolean).join(', ');
-export const formatWhy = d => [`run ${d.run.number} (${d.run.state})${d.ip ? `: ${d.devices.length} history row${d.devices.length === 1 ? '' : 's'} for ${d.ip}` : `, ${d.run.created}, ${d.run.probes_completed ?? '-'} of ${d.run.probes_started ?? '-'} probes done`}`,
+const evidence = e => [e.row && `row ${e.row}`, e.ip, e.created && `${e.created} UTC`, e.level, e.topic, e.topic && e.state, e.pattern, e.classified_as, e.last_state, e.issues && `${e.issues} issue(s)`, e.message ?? e.reason ?? e.error, e.answer ?? (e.topic && e.sys_id)].filter(Boolean).join(', ');
+export const formatWhy = d => [`run ${d.run.number} (${d.run.state})${d.ip ? `: ${d.devices.length} history row${d.devices.length === 1 ? '' : 's'} for ${d.ip}` : `, ${d.run.created} UTC, ${d.run.probes_completed ?? '-'} of ${d.run.probes_started ?? '-'} probes done`}`,
   ...(d.ip ? d.devices.map(outcome) : []), `summary: ${d.summary}`, ...(d.findings.length ? [] : [whole(d) ? 'Nothing recorded went wrong.' : 'Nothing went wrong in the records that were read.']),
   ...d.findings.flatMap(f => [f.explanation, ...(NO_ROWS.includes(f.code) ? [] : f.evidence.map(e => `  ${evidence(e)}`))]), ...(d.ip ? [section('ECC Queue', d.ecc, queued)] : []), ...notes(d), ...(d.not_read ?? [])].join('\n');
 
@@ -39,12 +39,13 @@ export const runsNouns = () => [{ noun: 'runs', aliases: ['run'], describe: 'Dis
     } },
   { command: 'why <target>', describe: 'Why a run missed a device: what its history, log, ECC Queue and pattern runs say, by run or by IP address',
     builder: y => y.positional('target', { type: 'string', describe: 'Run number or sys_id, or an IP address for the newest run that scanned it' })
-      .option('limit', { alias: 'l', type: 'number', default: 20, describe: 'Most rows to read from the devices, the log and the ECC Queue each, 1 to 100' }),
+      .option('limit', { alias: 'l', type: 'number', default: 20, describe: 'Most rows to read from the devices, the log and the ECC Queue each, 1 to 100' })
+      .epilogue('Times are UTC.'),
     handler: async (argv, app) => {
       const data = await whyRun(app.sdk, argv.target, argv), unread = data.warnings || data.missing_tables, failed = data.findings.find(f => f.code === 'pattern_not_success');
       if (unread) process.exitCode = 1;
       respond(app, data, formatWhy, `${data.run.number}${data.ip ? ` on ${data.ip}` : ''}: ${data.summary}${unread ? '; some records were not read' : ''}`,
-        failed ? [{ action: 'steps', cmd: `jsn discovery patterns results ${failed.evidence[0].answer} --steps`, description: 'Every step of the pattern run that failed' }]
+        failed ? [{ action: 'steps', cmd: `jsn discovery patterns results ${failed.evidence[0].answer} --steps`, description: 'Every step of the pattern run that did not succeed' }]
           : [{ action: 'devices', cmd: `jsn discovery runs show ${data.run.number}`, description: 'Every device the run scanned' }]);
     } },
 ] }];
