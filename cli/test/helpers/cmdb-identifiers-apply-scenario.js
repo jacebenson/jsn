@@ -166,7 +166,13 @@ export async function identifiersApply({ mock, site, reset, viewer, file, save, 
   // A tie that is stored would be refused in a new rule, so the preview says the saved answer needs a fix first.
   reset(); mock.tables.get('cmdb_identifier_entry')[3].order = '100';
   assert.match((await viewer('remove', 'cmdb_ci_laptop', '--dry-run')).data.warnings.join('\n'), /apply would refuse the saved answer until this is fixed in it: .* have the same priority 100/);
-  reset(); site.orphan = true;
+  // Columns that cannot be read leave the saved answer unchecked. They do not stop the removal.
+  reset(); site.columns = 403;
+  const unchecked = await viewer('remove', 'cmdb_ci_laptop', '--dry-run');
+  assert.deepEqual([unchecked.exit, unchecked.data?.removed.rule.sys_id], [0, LAPTOP], unchecked.stdout);
+  assert.match(unchecked.data.warnings.join('\n'), /The saved answer could not be checked, so apply may refuse it\. The columns of table \S+ could not be read: /);
+  assert.deepEqual([(await verb('remove', 'cmdb_ci_laptop', ...APPROVED)).data?.verified, writes().length], [true, 1]);
+  reset(); delete site.columns; site.orphan = true;
   const left = await verb('remove', 'cmdb_ci_laptop', ...APPROVED);
   assert.deepEqual([left.exit, left.data.verified], [1, false]);
   assert.match(left.data.error, /still there after the delete: cmdb_identifier_entry/);

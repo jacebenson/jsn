@@ -2,6 +2,7 @@
 import { boundedReads } from './bounded-reads.js';
 import { raw, read, readChains, requireFields, unique } from './cmdb-reconcile-preview.js';
 import { same, say } from './cmdb-rule-plan.js';
+import { CodeAPI } from './errors.js';
 import { quoteShellArg } from './helpers.js';
 
 const MAX_DESCENDANTS = 5000;
@@ -82,7 +83,8 @@ export async function writeChanges(sdk, specs, changes, { parent = null, suffix 
 /** A removal's saved answer goes through the same checks as any file, so say now what apply would refuse in it. */
 export async function warnOfSaved(planned, warnings) {
   try { await planned; } catch (error) {
-    if (!error.problems) throw error;
-    warnings.push(`apply would refuse the saved answer until this is fixed in it: ${error.problems.join(' ')}`);
+    // The removal does not depend on this check, so a read that fails in it is a warning too.
+    if (!error.problems && error.code !== CodeAPI) throw error;
+    warnings.push(error.problems ? `apply would refuse the saved answer until this is fixed in it: ${error.problems.join(' ')}` : `The saved answer could not be checked, so apply may refuse it. ${error.message}`);
   }
 }
