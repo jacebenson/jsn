@@ -386,7 +386,8 @@ MCP refuses them.
 
 Each item carries `identifier_entry` (the reply's
 `identifierEntrySysId`, a `cmdb_identifier_entry` sys_id, or ServiceNow's own text
-"Unknown" when nothing matched) and `attempts`, the engine's `identificationAttempts`
+"Unknown" when nothing matched, or "dynamic" for a class that Dynamic IRE identifies
+without rules, matched or not) and `attempts`, the engine's `identificationAttempts`
 in its order. Related items carry both too, but ServiceNow documents only their class and
 position for this endpoint. What the reply leaves out is null, never an empty list. An
 error on a related item fails the run as an item's does. CSV and TSV print one row per

@@ -266,11 +266,14 @@ const ATTEMPT_NOTES = { SKIPPED: 'the payload lacks an attribute it needs', MULT
 function formatIdentification(entry) {
   const attempts = entry.attempts;
   if (!entry.identifier_entry && !attempts) return entry.kind === 'item' ? ['      Identification: not reported'] : [];
-  const describe = ({ rule, attributes, hybrid_attributes, table }) => `${rule || 'no rule named'}${attributes.length ? ` by ${attributes.join(', ')}` : ''}${hybrid_attributes.length ? ` with CI attributes ${hybrid_attributes.join(', ')}` : ''}${table ? ` on ${table}` : ''}`;
+  const describe = ({ rule, attributes, hybrid_attributes, table }) => `${rule || (attributes.length ? '' : 'no rule named')}${attributes.length ? `${rule ? ' ' : ''}by ${attributes.join(', ')}` : ''}${hybrid_attributes.length ? ` with CI attributes ${hybrid_attributes.join(', ')}` : ''}${table ? ` on ${table}` : ''}`;
   const matched = attempts?.find(attempt => attempt.result === 'MATCHED');
   const known = entry.identifier_entry && entry.identifier_entry !== 'Unknown';
+  // Dynamic IRE matches a hardware class with its own algorithms. The reply says "dynamic" for it, and says so when nothing matched too.
+  const dynamic = entry.identifier_entry === 'dynamic';
+  const found = !matched ? (known && !dynamic ? '' : 'none') : dynamic ? 'Dynamic IRE, which uses no identification rule' : matched.rule ? describe(matched) : matched.info || describe(matched);
   return [
-    `      Matched entry: ${matched ? (matched.rule ? describe(matched) : matched.info || 'no rule named') : known ? '' : 'none'}${known ? `${matched ? ' ' : ''}[${entry.identifier_entry}]` : ''}`,
+    `      Matched entry: ${found}${known ? `${found ? ' ' : ''}[${entry.identifier_entry}]` : ''}`,
     ...(attempts || []).map((attempt, i) => {
       const notes = [ATTEMPT_NOTES[attempt.result], attempt.info].filter(Boolean).join('; ');
       return `      Attempt ${i + 1}: ${describe(attempt)}: ${attempt.result}${notes ? ` (${notes})` : ''}`;
