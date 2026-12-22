@@ -61,11 +61,27 @@ const fail = message => failures.push(message);
 // The published CLI package advertises its README and must ship every listed
 // path. This catches a deleted README or a stale `files` entry without running
 // npm.
+const MAX_README_LINES = 120;
+
 function checkPackagedReadme() {
   const readme = path.join(root, 'cli/README.md');
-  if (!fs.existsSync(readme) || fs.statSync(readme).size === 0) fail('cli/README.md is missing or empty');
+  if (!fs.existsSync(readme) || fs.statSync(readme).size === 0) {
+    fail('cli/README.md is missing or empty');
+  } else {
+    const cliLines = fs.readFileSync(readme, 'utf8').split('\n').length;
+    if (cliLines > MAX_README_LINES) {
+      fail(`cli/README.md is ${cliLines} lines (max ${MAX_README_LINES}); keep it a concise landing page and put command docs in --help or existing site/docs/guides/`);
+    }
+  }
   const rootReadme = path.join(root, 'README.md');
-  if (!fs.existsSync(rootReadme) || fs.statSync(rootReadme).size === 0) fail('README.md is missing or empty');
+  if (!fs.existsSync(rootReadme) || fs.statSync(rootReadme).size === 0) {
+    fail('README.md is missing or empty');
+  } else {
+    const rootLines = fs.readFileSync(rootReadme, 'utf8').split('\n').length;
+    if (rootLines > MAX_README_LINES) {
+      fail(`README.md is ${rootLines} lines (max ${MAX_README_LINES}); keep it a concise landing page and put command docs in --help or existing site/docs/guides/`);
+    }
+  }
   const manifest = path.join(root, 'cli/package.json');
   if (!fs.existsSync(manifest)) return fail('cli/package.json is missing');
   let pkg;
