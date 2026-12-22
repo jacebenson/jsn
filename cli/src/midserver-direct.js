@@ -25,7 +25,7 @@ export function buildMidZipUrl(releaseName, platform = process.platform) {
   const year = match[1] || match[6], month = match[2] || match[4], day = match[3] || match[5];
   const date = new Date(`${year}-${month}-${day}T00:00:00Z`);
   if (Number.isNaN(date.valueOf()) || date.toISOString().slice(0, 10) !== `${year}-${month}-${day}`) throw new Error('Invalid MID build date');
-  return `https://install.service-now.com/glide/distribution/builds/package/app-signed/mid/${year}/${month}/${day}/mid.${releaseName}.${native}.x86-64.zip`;
+  return `https://install.service-now.com/glide/distribution/builds/package/app-signed/mid/${year}/${month}/${day}/mid.${releaseName.replace(/^glide-/, '')}.${native}.x86-64.zip`;
 }
 
 function powershell(script, directory) {
