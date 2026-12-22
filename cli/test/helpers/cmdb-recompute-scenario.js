@@ -40,11 +40,11 @@ export async function recomputeScenario(t) {
       ...reconciliationTables({ rules: [[LIN, 'Feed A', 100, 'os,ram'], [LIN, 'Feed B', 200, 'os,ram']], dynamic: [[LIN, 'largest_value', 'comments']], properties: { [MULTISOURCE]: 'true' } }),
       [LIN]: [
         // os: the higher-ranked Feed A wins although Feed B reported later. cost: no rule, so the last report. short_description: typed by hand, and no feed reports what it says.
-        ci(1, 'host-01', { os: 'Linux 8', ram: '4096', cost: '10', short_description: 'typed by hand', comments: 'same' }),
+        ci(1, 'host-01', { last_discovered: '2026-12-01 00:00:00', os: 'Linux 8', ram: '4096', cost: '10', short_description: 'typed by hand', comments: 'same' }),
         ci(2, 'host-02', { os: 'Linux 9', ram: '2048', cost: '5', comments: 'x' }), ci(3, 'host-03', { os: 'Linux 7' }), ci(4, 'host-04', { os: 'Linux 6', cost: '1' }),
       ],
       cmdb_multisource_data: [
-        report(1, 'Feed A', 30, { os: 'Linux 9', ram: '4096.0', cost: '11', short_description: 'from feed', comments: 'same', sys_class_name: LIN }), report(1, 'Feed B', 1, { os: 'Linux 8', cost: '12', comments: 'same' }),
+        report(1, 'Feed A', 30, { os: 'Linux 9', ram: '4096.0', cost: '11', short_description: 'from feed', comments: 'same', last_discovered: '2026-12-02 00:00:00', sys_class_name: LIN }), report(1, 'Feed B', 1, { os: 'Linux 8', cost: '12', comments: 'same' }),
         report(2, 'Feed A', 3, { os: 'Linux 9', comments: 'x' }), report(2, 'Feed B', 2, { ram: '2048', comments: 'y' }),
         report(3, 'Feed A', 3, { os: 'Linux 9' }), report(3, 'Feed B', 2, { os: 'Linux 8' }, { class: 'cmdb_ci_server' }),
         report(4, 'Feed B', 2, { os: 'Linux 6', cost: '1' }),
@@ -62,9 +62,9 @@ export async function recomputeScenario(t) {
   const dry = await recompute([]);
   assert.equal(dry.exit, 0, dry.stdout + dry.stderr);
   assert.deepEqual([mock.writes().length, sent('preview'), sent('stats')], [0, [plain], [`class=${LIN}`]]);
-  assert.deepEqual([dry.data.dry_run, dry.data.cis, dry.data.sources, dry.data.limit, dry.data.over_limit, dry.data.active_task], [true, 4, [{ source: 'Feed A', cis: 3 }, { source: 'Feed B', cis: 4 }], 1000, false, null]);
+  assert.deepEqual([dry.data.dry_run, dry.data.cis, dry.data.sources, dry.data.limit, dry.data.over_limit, dry.data.active_task], [true, 4, [{ source: 'Feed A', reports: 3 }, { source: 'Feed B', reports: 4 }], 1000, false, null]);
   const { sample } = dry.data;
-  assert.deepEqual([sample.compared, sample.would_change, sample.attributes, sample.cis.map(entry => entry.name)], [3, 1, [{ attribute: 'cost', cis: 1 }, { attribute: 'os', cis: 1 }, { attribute: 'short_description', cis: 1 }], ['host-01', 'host-02']]);
+  assert.deepEqual([sample.compared, sample.would_change, sample.not_settled, sample.attributes, sample.cis.map(entry => entry.name)], [3, 1, 1, [{ attribute: 'cost', cis: 1 }, { attribute: 'os', cis: 1 }, { attribute: 'short_description', cis: 1 }], ['host-01', 'host-02']]);
   assert.deepEqual(sample.cis[0].changes, [
     { attribute: 'os', from: 'Linux 8', to: 'Linux 9', source: 'Feed A' }, { attribute: 'cost', from: '10', to: '12', source: 'Feed B', reported_by_none: true }, { attribute: 'short_description', from: 'typed by hand', to: 'from feed', source: 'Feed A', reported_by_none: true },
   ].sort((x, y) => x.attribute.localeCompare(y.attribute)));
@@ -72,7 +72,7 @@ export async function recomputeScenario(t) {
   assert.deepEqual([sample.cis[0].undecided, sample.cis[1].changes, sample.cis[1].undecided], [undefined, [], [{ attribute: 'comments', reason: 'A dynamic rule picks the largest value.', reported: [{ source: 'Feed B', value: 'y' }, { source: 'Feed A', value: 'x' }] }]]);
   assert.deepEqual(sample.not_compared, [{ sys_id: hex(3), name: 'host-03', reason: `Its sources reported it under more than one class (${LIN}, cmdb_ci_server), and ServiceNow skips such a CI.` }]);
   assert.match(dry.data.warnings.join('\n'), /2 of the values to be replaced match no source's report[^\n]*typed by hand/);
-  assert.match((await mock.run(['cmdb', 'reconciliation', 'recompute', LIN, '--styled'])).stdout, /Dry run[^\n]*nothing was changed[\s\S]*4 CI\(s\)[\s\S]*Feed A 3, Feed B 4[\s\S]*host-01[\s\S]*os: Linux 8 → Linux 9 {2}\(Feed A\)[\s\S]*Warning: /);
+  assert.match((await mock.run(['cmdb', 'reconciliation', 'recompute', LIN, '--styled'])).stdout, /Dry run[^\n]*nothing was changed[\s\S]*4 CI\(s\) would be recomputed\. Reports stored for the class: Feed A 3, Feed B 4\n[\s\S]*1 of 3 CI\(s\) would change; 1 more not settled by the rules\n[\s\S]*host-01[\s\S]*os: Linux 8 → Linux 9 {2}\(Feed A\)[\s\S]*Warning: /);
 
   // Where the rules or a report do not settle a value, the sample says why and gives none.
   const given = mock.table('cmdb_multisource_data'), os = async (order, change = {}) => {
@@ -82,6 +82,8 @@ export async function recomputeScenario(t) {
     return host ? [host.changes.find(entry => entry.attribute === 'os')?.to, host.undecided?.find(entry => entry.attribute === 'os')?.reason] : not_compared.find(entry => entry.name === 'host-01').reason;
   };
   assert.deepEqual(await os([[LIN, 'Feed A', 100, 'os', { condition: 'department=1^EQ' }], [LIN, 'Feed B', 200, 'os']]), [undefined, 'The rule for Feed A has a filter, which is not evaluated.']);
+  assert.deepEqual(await os([[LIN, 'Feed C', 100, 'os', { condition: 'department=1^EQ' }], [LIN, 'Feed A', 100, '']]), [undefined, 'The rule for Feed C has a filter, which is not evaluated.']);
+  assert.deepEqual(await os([[LIN, 'Feed C', 100, 'os', { condition: 'department=1^EQ' }]]), [undefined, 'The rule for Feed C has a filter, which is not evaluated.']);
   assert.deepEqual(await os([[LIN, 'Feed A', 100, 'os'], [LIN, 'Feed B', 100, 'os']]), [undefined, 'Feed A and Feed B share a priority.']);
   assert.deepEqual(await os([[LIN, 'Feed C', 100, 'os']]), [undefined, 'No source that the rules allow has reported it.']);
   assert.deepEqual(await os([[LIN, 'Feed A', 100, 'os']], { json: JSON.stringify({ os: '' }) }), [undefined, 'Feed A reported it empty, which a recompute may pass over.']);
@@ -90,7 +92,7 @@ export async function recomputeScenario(t) {
 
   // --query picks the CIs to sample, on every ^NQ branch, and never narrows a real run.
   const picked = await recompute(['--query', 'nameSTARTSWITHhost-01^NQname=host-04', '--sample', '2']);
-  assert.deepEqual([picked.data.sample.query, picked.data.sample.compared, picked.data.cis, picked.data.sample.cis.map(entry => entry.name)], ['nameSTARTSWITHhost-01^NQname=host-04', 2, 4, ['host-01']], picked.stdout);
+  assert.deepEqual([picked.data.sample.query, picked.data.sample.picked, picked.data.sample.compared, picked.data.cis, picked.data.sample.cis.map(entry => entry.name)], ['nameSTARTSWITHhost-01^NQname=host-04', 2, 2, 4, ['host-01']], picked.stdout);
   assert.equal(mock.requestsTo('GET', `/api/now/table/${LIN}`).some(req => req.query.startsWith(`sys_class_name=${LIN}^nameSTARTSWITHhost-01^NQsys_class_name=${LIN}^name=host-04`)), true);
 
   // Leaving a source out: CIs known only from it are deleted or given values, and the caller says which.
@@ -99,9 +101,11 @@ export async function recomputeScenario(t) {
   const drop = await recompute([...without, '--delete-cis']);
   assert.deepEqual([sent('preview'), drop.data.excluded_source, drop.data.known_only_from_excluded_source], [[{ ...plain, source_to_ignore: 'Feed B', hard_delete: true }], 'Feed B', { cis: 1, action: 'delete' }], drop.stdout);
   assert.deepEqual(drop.data.sample.cis.map(({ name, deleted, changes }) => [name, deleted ?? false, changes.map(change => [change.attribute, change.to])]), [['host-01', false, [['cost', '11'], ['os', 'Linux 9'], ['short_description', 'from feed']]], ['host-04', true, []]]);
-  const kept = await recompute([...without, '--set', 'operational_status=6', '--set', 'comments=left=alone']);
-  assert.deepEqual([sent('preview')[0].soft_delete_custom_value, kept.data.known_only_from_excluded_source.action], [[{ attribute: 'operational_status', value: '6' }, { attribute: 'comments', value: 'left=alone' }], { set: { operational_status: '6', comments: 'left=alone' } }]);
-  assert.deepEqual(kept.data.sample.cis.at(-1).changes.map(change => [change.attribute, change.to, change.source]), [['comments', 'left=alone', null]]);
+  const left = await mock.run(['cmdb', 'reconciliation', 'recompute', LIN, ...without, '--delete-cis', '--query', 'nameSTARTSWITHhost', '--styled']);
+  assert.match(left.stdout, /Reports stored for the class: Feed A 3, Feed B 4 \(left out\)\n/);
+  const kept = await recompute([...without, '--set', 'operational_status=6', '--set', 'comments=left=alone', '--set', 'name=typed over']);
+  assert.deepEqual([sent('preview')[0].soft_delete_custom_value, kept.data.known_only_from_excluded_source.action], [[{ attribute: 'operational_status', value: '6' }, { attribute: 'comments', value: 'left=alone' }, { attribute: 'name', value: 'typed over' }], { set: { operational_status: '6', comments: 'left=alone', name: 'typed over' } }]);
+  assert.deepEqual(kept.data.sample.cis.at(-1).changes.map(change => [change.attribute, change.to, change.source, change.reported_by_none]), [['comments', 'left=alone', null, undefined], ['name', 'typed over', null, undefined]]);
   platform.counts = {};
   await recompute(['--child-classes', '--related', 'cmdb_serial_number']);
   assert.deepEqual([sent('preview'), sent('stats')], [[{ ...plain, include_derived_classes: true, related_items: ['cmdb_serial_number'] }], [`classINSTANCEOF${LIN}`]]);
@@ -130,7 +134,7 @@ export async function recomputeScenario(t) {
   }
   platform = { ...start };
   // Wrong option pairs are refused before anything is read.
-  for (const [args, message] of [[without, /--delete-cis or --set/], [[...without, '--delete-cis', '--set', 'os=x'], /not both/], [['--delete-cis'], /--exclude-source/], [['--set', 'os=x'], /--exclude-source/], [['--related', 'cmdb_serial_number'], /--child-classes/], [[...without, '--set', 'os'], /name=value/], [['--sample', '51'], /--sample/]]) {
+  for (const [args, message] of [[without, /--delete-cis or --set/], [[...without, '--delete-cis', '--set', 'os=x'], /not both/], [['--delete-cis'], /--exclude-source/], [['--set', 'os=x'], /--exclude-source/], [['--related', 'cmdb_serial_number'], /--child-classes/], [[...without, '--set', 'os'], /name=value/], [['--sample', '51'], /--sample/], [['--query', ''], /--query is empty/], [['--execute', '--query', ''], /--query is empty/], [['--execute', '--exclude-source', ' '], /--exclude-source is empty/]]) {
     const run = await recompute(args);
     assert.deepEqual([run.exit, message.test(run.stdout), asked.length], [2, true, 0], `${args}\n${run.stdout}`);
   }
@@ -145,6 +149,9 @@ export async function recomputeScenario(t) {
   const unasked = await recompute(['--execute', ...without, '--delete-cis'], { profile: 'careful' });
   assert.match(unasked.envelope.hint, /^This is a destructive action/);
   assert.deepEqual([unasked.envelope.code, /overwrit[^"]*4 CI\(s\)[^"]*delete 1 CI\(s\) known only from Feed B/i.test(unasked.envelope.error), mock.writes().length], ['confirmation_required', true, 1], unasked.stdout);
+  platform.counts = { related_items: 500, total_items: 504 };
+  const items = ['--execute', '--child-classes', '--related', 'cmdb_serial_number'];
+  assert.match((await recompute(items, { profile: 'careful' })).envelope.error, /4 CI\(s\) of cmdb_ci_linux_server and its child classes and 500 related item\(s\) in cmdb_serial_number/);
   platform.counts = {};
   // Another task got in first, and a reply that names no task: neither is a started recompute.
   platform.startReply = { status: 400, body: JSON.stringify({ result: { error: `Active Recompute task(${hex(6)}) already exists for class:${LIN}.` } }), headers: { 'content-type': 'application/json' } };
@@ -160,5 +167,9 @@ export async function recomputeScenario(t) {
   // The dry run says what a real run would refuse, and reads that fail are not shown as nothing to do.
   platform.counts = { total_items: 5000, cmdb_items: 5000 }; platform.active = hex(5); platform.groups = [];
   const blocked = await recompute([]);
-  assert.deepEqual([blocked.exit, blocked.data.over_limit, blocked.data.active_task, /cannot read what each source reported/.test(blocked.data.warnings.join())], [0, true, hex(5), true], blocked.stdout);
+  assert.deepEqual([blocked.exit, blocked.data.over_limit, blocked.data.active_task, /could not be read, so the sample is empty/.test(blocked.data.warnings.join())], [0, true, hex(5), true], blocked.stdout);
+  // Counted, but with no row to be read: nothing compared is not the same as nothing to change.
+  platform = { ...start, groups: [{ stats: { count: '4' }, groupby_fields: [{ field: 'discovery_source', value: 'Feed A' }] }] };
+  mock.tables.set('cmdb_multisource_data', []);
+  assert.match((await recompute([])).data.warnings.join(), /could not be read, so the sample is empty/);
 }

@@ -63,7 +63,7 @@ export async function planRecompute(sdk, info) {
   ], work => work());
   if (!isObject(task) || typeof task.task_id !== 'string') throw errAPI(200, `ServiceNow did not say whether a recompute is already running for ${name}. ${NOTHING}`);
   const counts = countsOf(preview), groups = Array.isArray(grouped) ? grouped : grouped?.groups || [];
-  const sources = groups.map(group => ({ source: raw(group?.groupby_fields?.[0]), cis: Number(group?.stats?.count) })).filter(entry => entry.source).sort((x, y) => x.source.localeCompare(y.source));
+  const sources = groups.map(group => ({ source: raw(group?.groupby_fields?.[0]), reports: Number(group?.stats?.count) })).filter(entry => entry.source).sort((x, y) => x.source.localeCompare(y.source));
   // ServiceNow takes any text as a source to leave out and answers 0, so a wrong name has to be caught here.
   if (excluded && sources.length && !sources.some(entry => entry.source === excluded)) throw errUsage(`No CI of ${name} has a stored report from "${excluded}". The sources there are ${sources.map(entry => entry.source).join(', ')}. ${NOTHING}`);
   return { ...counts, sources, active: task.task_id || null };
@@ -81,20 +81,22 @@ export function refusal(info, plan, limit) {
 
 /** One attribute after a recompute, from the reports that name it (newest first). `reason` is why the rules do not settle it. */
 function settle(order, sent) {
-  const agree = sent.every(entry => same(entry.value, sent[0].value));
+  const agree = sent.every(entry => same(entry.value, sent[0].value)), filtered = order.find(rule => rule.condition);
   if (!order.length) return sent[0];
+  // A level after the first is reached only by a CI that the filters before it leave out.
+  const open = rule => (rule.condition || rule.level > 1) && { reason: `The ${filtered.dynamic ? 'dynamic rule' : `rule for ${filtered.source}`} has a filter, which is not evaluated.` };
   for (const rule of order) {
-    if (rule.dynamic) return agree && !rule.condition ? sent[0] : { reason: `A dynamic rule picks the ${pickOf(rule.dynamic)} value${rule.condition ? ', on CIs that match its filter' : ''}.` };
+    if (rule.dynamic) return open(rule) || (agree ? sent[0] : { reason: `A dynamic rule picks the ${pickOf(rule.dynamic)} value.` });
     const own = sent.find(entry => entry.source === rule.source);
     if (!own) continue;
-    if (rule.condition) return { reason: `The rule for ${rule.source} has a filter, which is not evaluated.` };
+    if (open(rule)) return open(rule);
     const tie = order.find(other => other !== rule && other.level === rule.level && other.rank === rule.rank && sent.some(entry => entry.source === other.source && !same(entry.value, own.value)));
     return tie ? { reason: `${rule.source} and ${tie.source} share a priority.` } : own;
   }
-  return { reason: 'No source that the rules allow has reported it.' };
+  return (order.every(rule => rule.condition) && open(filtered)) || { reason: 'No source that the rules allow has reported it.' };
 }
 
-/** One CI after a recompute. A refresh rule plays no part: ServiceNow recomputes from the top source even when it is stale. */
+/** One CI after a recompute. A refresh rule plays no part: ServiceNow recomputes from the top source even when it is stale. It leaves last_discovered alone. */
 function compareCi(row, reports, { chain, set, info }) {
   const kept = reports.filter(entry => entry.source !== info.source_to_ignore), changes = [], undecided = [], hidden = [];
   if (!kept.length && info.hard_delete) return { deleted: true, changes, undecided, hidden };
@@ -102,9 +104,9 @@ function compareCi(row, reports, { chain, set, info }) {
     const from = raw(row[attribute]), display = isObject(row[attribute]) ? raw({ value: row[attribute].display_value }) : from;
     if (same(from, to) || same(display, to)) return;
     const reported = reports.some(entry => Object.hasOwn(entry.values, attribute) && [from, display].some(value => same(value, entry.values[attribute])));
-    changes.push({ attribute, from, ...(display !== from ? { from_display: display } : {}), to, source, ...(from && !reported ? { reported_by_none: true } : {}) });
+    changes.push({ attribute, from, ...(display !== from ? { from_display: display } : {}), to, source, ...(source && from && !reported ? { reported_by_none: true } : {}) });
   };
-  const fields = kept.length ? unique(kept.flatMap(entry => Object.keys(entry.values))).filter(canHaveRule) : info.soft_delete_custom_value.map(entry => entry.attribute);
+  const fields = kept.length ? unique(kept.flatMap(entry => Object.keys(entry.values))).filter(field => canHaveRule(field) && field !== 'last_discovered') : info.soft_delete_custom_value.map(entry => entry.attribute);
   for (const field of fields.sort()) {
     if (!Object.hasOwn(row, field)) { hidden.push(field); continue; }
     if (!kept.length) { change(field, info.soft_delete_custom_value.find(entry => entry.attribute === field).value, null); continue; }
@@ -143,7 +145,7 @@ export async function sampleRecompute(sdk, info, { query = '', size = 20 } = {})
       const row = found.get(id), names = unique(of(id).map(entry => raw(entry.class))), chain = chains.get(classOf(id)), label = { sys_id: id, name: row ? raw(row.name) : null };
       const skip = reason => not_compared.push({ ...label, reason });
       if (names.length > 1) { skip(`Its sources reported it under more than one class (${names.sort().join(', ')}), and ServiceNow skips such a CI.`); continue; }
-      if (!row) { skip(`${names[0]} has no record of it that you can read.`); continue; }
+      if (!row) { skip(`${names[0]} has no record of it: it was deleted, or you cannot read it.`); continue; }
       if (!chain) { skip(`The parent classes of ${names[0]} could not be read, so its rules are not known.`); continue; }
       const columns = columnsFor(mapped, chain);
       requireFields(REPORTS, of(id), [...columns.values()]);
@@ -156,7 +158,7 @@ export async function sampleRecompute(sdk, info, { query = '', size = 20 } = {})
     }
     const changed = cis.filter(entry => entry.deleted || entry.changes.length), attributes = unique(changed.flatMap(entry => entry.changes.map(change => change.attribute)));
     return {
-      sample: { ...(query ? { query, matched: ids.length, without_reports: ids.length - picked.length } : {}), compared, would_change: changed.length,
+      sample: { ...(query ? { query, picked: ids.length, without_reports: ids.length - picked.length } : {}), compared, would_change: changed.length, not_settled: cis.length - changed.length,
         attributes: attributes.map(attribute => ({ attribute, cis: changed.filter(entry => entry.changes.some(change => change.attribute === attribute)).length })).sort((x, y) => y.cis - x.cis || x.attribute.localeCompare(y.attribute)),
         cis, ...(not_compared.length ? { not_compared } : {}) },
       hidden: [...hidden].sort(), precedence: set?.precedence || 0,
@@ -170,7 +172,7 @@ export async function previewRecompute(sdk, info, { limit, query, size }) {
   const typed = sample.cis.flatMap(entry => entry.changes).filter(change => change.reported_by_none).length;
   if (blocked) warnings.push(`A real run would be refused. ${blocked}`);
   if (typed) warnings.push(`${typed} of the values to be replaced match no source's report, so they may have been typed by hand. A recompute replaces them all the same.`);
-  if (plan.items && !plan.sources.length) warnings.push('You cannot read what each source reported (cmdb_multisource_data), so the sample is empty and the sources are not known.');
+  if (plan.items && (!plan.sources.length || (!query && !sample.compared && !sample.not_compared))) warnings.push('What each source reported (cmdb_multisource_data) could not be read, so the sample is empty.');
   if (plan.related_items) warnings.push(`${plan.related_items} related item(s) would be recomputed too. The sample does not cover them.`);
   if (hidden.length) warnings.push(`Not compared, because you cannot read them on the CI or its class does not have them: ${hidden.join(', ')}.`);
   if (precedence) warnings.push(`${precedence} active cmdb_datasource_precedence row(s) also name these classes. The sample does not take them into account.`);
@@ -194,14 +196,16 @@ export async function startRecompute(sdk, info) {
   return { table: TASKS, sys_id: id, number };
 }
 
-const sourceText = sources => sources.map(entry => `${entry.source} ${entry.cis}`).join(', ');
+/** What is overwritten, for the confirmation and the summary. */
+export const itemsText = (info, plan) => `${plan.cis} CI(s) of ${info.class_to_recompute}${info.include_derived_classes ? ' and its child classes' : ''}${plan.related_items ? ` and ${plan.related_items} related item(s)${info.related_items ? ` in ${info.related_items.join(', ')}` : ''}` : ''}`;
+export const sampleText = sample => `${sample.would_change} of ${sample.compared} CI(s) would change${sample.not_settled ? `; ${sample.not_settled} more not settled by the rules` : ''}`;
 export const knownOnly = (info, plan) => (info.hard_delete ? `delete ${plan.only} CI(s) known only from ${info.source_to_ignore}` : `set ${Object.entries(customValues(info)).map(([name, value]) => `${name}=${value}`).join(', ')} on ${plan.only} CI(s) known only from ${info.source_to_ignore}`);
 
 export function formatRecompute(data) {
   const { sample } = data, only = data.known_only_from_excluded_source, text = value => (value === '' ? '(empty)' : value), plural = data.child_classes ? ' and its child classes' : '';
-  const lines = [`Dry run for ${data.class}${plural}: nothing was changed.`, `${data.cis} CI(s) would be recomputed from their stored reports${data.sources.length ? `: ${sourceText(data.sources)}` : ''}`];
+  const lines = [`Dry run for ${data.class}${plural}: nothing was changed.`, `${data.cis} CI(s) would be recomputed.${data.sources.length ? ` Reports stored for the class: ${data.sources.map(entry => `${entry.source} ${entry.reports}${entry.source === data.excluded_source ? ' (left out)' : ''}`).join(', ')}` : ''}`];
   if (only) lines.push(`Without ${data.excluded_source}, ${only.cis} CI(s) known only from it would ${only.action === 'delete' ? 'be deleted' : `get ${Object.entries(only.action.set).map(([name, value]) => `${name}=${value}`).join(', ')}`}.`);
-  lines.push(`Sample${sample.query ? ` (${sample.query})` : ''}: ${sample.would_change} of ${sample.compared} CI(s) would change${sample.without_reports ? `; ${sample.without_reports} more matched but have no stored report` : ''}`, '');
+  lines.push(`Sample${sample.query ? ` (${sample.query})` : ''}: ${sampleText(sample)}${sample.without_reports ? `; ${sample.without_reports} more matched but have no stored report${only ? ` from ${data.excluded_source}` : ''}` : ''}`, '');
   for (const entry of sample.cis) {
     lines.push(`${entry.name || entry.sys_id}${entry.deleted ? '  DELETED' : ''}`, ...entry.changes.map(change => `  ${change.attribute}: ${text(change.from_display ?? change.from)} → ${text(change.to)}${change.source ? `  (${change.source})` : ''}${change.reported_by_none ? '  no source reports the old value' : ''}`),
       ...(entry.undecided || []).map(open => `  ${open.attribute}: not settled. ${open.reason} Reported: ${open.reported.map(({ source, value }) => `${source} ${text(value)}`).join(', ')}`), '');

@@ -1,6 +1,6 @@
 import { formatReconciliation, showReconciliation } from '../cmdb-reconciliation.js';
 import { formatReconciliationData, showReconciliationData } from '../cmdb-reconciliation-data.js';
-import { DEFAULT_LIMIT, MAX_SAMPLE, describe, formatRecompute, knownOnly, planRecompute, previewRecompute, recomputeRequest, refusal, startRecompute } from '../cmdb-reconciliation-recompute.js';
+import { DEFAULT_LIMIT, MAX_SAMPLE, describe, formatRecompute, itemsText, knownOnly, planRecompute, previewRecompute, recomputeRequest, refusal, sampleText, startRecompute } from '../cmdb-reconciliation-recompute.js';
 import { errUsage } from '../errors.js';
 import { checkWriteFields } from '../field-check.js';
 import { confirmAction, confirmDelete, confirmFlag, parseFieldPairs, quoteShellArg } from '../helpers.js';
@@ -54,7 +54,8 @@ export function cmdbReconciliationCmd(wrap, resolveCI) {
           const { sample: size, limit, query } = argv, dryRun = argv['dry-run'] === true || argv.execute !== true;
           if (!Number.isSafeInteger(limit) || limit < 1) throw errUsage('--limit must be a positive whole number. Nothing was started.');
           if (!Number.isSafeInteger(size) || size < 1 || size > MAX_SAMPLE) throw errUsage(`--sample must be a whole number from 1 to ${MAX_SAMPLE}.`);
-          if (query && !dryRun) throw errUsage('--query only picks the CIs a dry run samples. ServiceNow recomputes every CI of the class, so leave it out with --execute. Nothing was started.');
+          for (const flag of ['query', 'exclude-source']) if (argv[flag] !== undefined && !String(argv[flag]).trim()) throw errUsage(`--${flag} is empty. Nothing was started.`);
+          if (query !== undefined && !dryRun) throw errUsage('--query only picks the CIs a dry run samples. ServiceNow recomputes every CI of the class, so leave it out with --execute. Nothing was started.');
           let values;
           try { values = parseFieldPairs({ field: argv.set }, '--set', 'name'); } catch (error) { throw errUsage(error.message); }
           const info = recomputeRequest(argv.class, { childClasses: argv['child-classes'] === true, related: argv.related || [], excluded: argv['exclude-source']?.trim(), deleteCis: argv['delete-cis'] === true, values });
@@ -62,14 +63,14 @@ export function cmdbReconciliationCmd(wrap, resolveCI) {
           if (dryRun) {
             const data = await previewRecompute(app.sdk, info, { limit, query, size });
             Object.defineProperty(data, '_formatted', { value: formatRecompute(data), enumerable: false });
-            app.ok(data, { summary: `Dry run: ${data.cis} CI(s) of ${data.class} would be recomputed; ${data.sample.would_change} of ${data.sample.compared} sampled would change` });
+            app.ok(data, { summary: `Dry run: ${data.cis} CI(s) of ${data.class} would be recomputed; sample: ${sampleText(data.sample)}` });
             return;
           }
           const plan = await planRecompute(app.sdk, info), blocked = refusal(info, plan, limit);
           if (blocked) throw errUsage(`${blocked} Nothing was started.`);
-          await (info.hard_delete ? confirmDelete : confirmAction)(app, argv, `Overwrite the CMDB values of ${plan.cis} CI(s) of ${argv.class}${info.include_derived_classes ? ' and its child classes' : ''} with what their sources last reported, values typed by hand included${info.source_to_ignore ? `, and ${knownOnly(info, plan)}` : ''}? There is no undo.`);
+          await (info.hard_delete ? confirmDelete : confirmAction)(app, argv, `Overwrite the CMDB values of ${itemsText(info, plan)} with what their sources last reported, values typed by hand included${info.source_to_ignore ? `, and ${knownOnly(info, plan)}` : ''}? There is no undo.`);
           const task = await startRecompute(app.sdk, info);
-          app.ok({ ...describe(info, plan), dry_run: false, task }, { summary: `Started ${task.number || task.sys_id}: ${plan.cis} CI(s) of ${argv.class}`,
+          app.ok({ ...describe(info, plan), dry_run: false, task }, { summary: `Started ${task.number || task.sys_id}: ${itemsText(info, plan)}`,
             breadcrumbs: [{ action: 'progress', cmd: `jsn records get --table cmdb_multisource_recomp_task --sys-id ${task.sys_id} -c number,state,complete_percentage,work_notes${connectionFlag(argv)}`, description: 'How far it has got. Setting state to Closed Incomplete stops it' }] });
         }) })
       .demandCommand(1, 'Name a reconciliation verb: show, data or recompute') };

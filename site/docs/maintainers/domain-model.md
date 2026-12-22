@@ -444,8 +444,10 @@ against the stored reports.
 The sample is jsn's own comparison of stored reports with the rules, and differs from
 `reconciliation data` in one way seen live: a recompute ignores data refresh rules, so the
 top-ranked source wins even when it is stale. An attribute no source reported stays as it is,
-and one that any source reported is overwritten, whether or not a rule covers it. The
-sample gives no value where a dynamic rule, a filter or a tie decides between different reports.
+and so does `last_discovered`; anything else a source reported is overwritten, whether or not a
+rule covers it. The sample gives no value where a dynamic rule, a filter or a tie decides between
+different reports, and counts those CIs as `not_settled`. Reports of CIs deleted since stay in the
+table, so the count of reports for a source can be above the count of CIs.
 
 ## Record metadata reader
 
