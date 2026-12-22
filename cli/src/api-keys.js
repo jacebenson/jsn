@@ -1,11 +1,12 @@
 // Inbound REST API keys (api_key) and HMAC (hmac_config, hmac_secret): the shared-secret replacements for Basic Auth.
 // A key's token, its hash and an HMAC shared secret are never requested: every read names its fields. The platform
 // makes an API key's token on insert and shows it only on the key's form, so jsn never reads it. jsn makes an HMAC
-// shared secret itself and writes it only to a new 0600 file, as jsn oauthclients create does for a client secret.
+// shared secret itself and writes it only to a new file, as jsn oauthclients create does for a client secret.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AppError, CodeAPI, errNotFound, errUsage } from './errors.js';
+import { secretFileProtection, writeNewSecretFile } from './secret-file.js';
 
 export const SYS_ID = /^[0-9a-f]{32}$/;
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
@@ -178,7 +179,7 @@ export async function createHmacSecret(sdk, input = {}, { yes = false, now = Dat
   const secretName = name(input.name);
   const expires = parseExpiry(input.expires, now);
   const desc = description(input.description);
-  if (typeof input.secretFile !== 'string' || !input.secretFile.trim()) throw refuse('--secret-file is required: jsn writes the new shared secret to that file (mode 0600) and nowhere else.');
+  if (typeof input.secretFile !== 'string' || !input.secretFile.trim()) throw refuse(`--secret-file is required: jsn writes the new shared secret to that file (${secretFileProtection()}) and nowhere else.`);
   const file = path.resolve(input.secretFile);
   if (fs.existsSync(file)) throw refuse(`${file} already exists; jsn writes a secret only to a new file.`);
   if (!fs.statSync(path.dirname(file), { throwIfNoEntry: false })?.isDirectory()) throw refuse(`${path.dirname(file)} is not a directory.`);
@@ -188,7 +189,7 @@ export async function createHmacSecret(sdk, input = {}, { yes = false, now = Dat
   const plan = { action: 'create', kind: 'hmac_secret', name: secretName, user, expires: expires || null, secret_file: file, notes: expires ? [] : ['It never expires; pass --expires +90d to give it an end.'] };
   if (!yes) return { ...plan, dry_run: true, writes_performed: false };
   const secret = crypto.randomBytes(32).toString('base64url');
-  fs.writeFileSync(file, secret, { flag: 'wx', mode: 0o600 });
+  writeNewSecretFile(file, secret);
   let made;
   try { made = await insertQuiet(sdk, 'hmac_secret', { ...body, secret }, 'sys_id,key_id'); }
   catch (error) {
@@ -229,13 +230,13 @@ export function formatWrite(data) {
     if (data.expires) lines.push(`  expires: ${data.expires} UTC`);
     if (data.algorithm) lines.push(`  algorithm: ${data.algorithm}`);
     if (data.auth_scopes?.length) lines.push(`  auth scopes: ${data.auth_scopes.map(s => s.name).join(', ')}`);
-    if (data.secret_file) lines.push(`  shared secret: made by jsn and written only to ${data.secret_file} (mode 0600)`);
+    if (data.secret_file) lines.push(`  shared secret: made by jsn and written only to ${data.secret_file} (${secretFileProtection()})`);
     if (data.kind === 'api_key' && data.action === 'create') lines.push('  token: made by the platform on insert; jsn never reads it');
   } else {
     const done = data.action === 'revoke' ? 'Revoked' : 'Created';
     lines.push(data.verified ? `${done} ${what} ${data.after?.name || data.name} [${data.sys_id}]${data.key_id ? `, key ID ${data.key_id}` : ''}.` : `Wrote ${what} [${data.sys_id}], but ${data.mismatches.join(', ')} did not read back as expected.`);
     if (data.token) lines.push(`Token: ${data.token}`);
-    if (data.secret_file) lines.push(`The shared secret is in ${data.secret_file} (mode 0600); jsn has not printed it. Give it to the integration, then delete the file.`);
+    if (data.secret_file) lines.push(`The shared secret is in ${data.secret_file} (${secretFileProtection()}); jsn has not printed it. Give it to the integration, then delete the file.`);
   }
   for (const note of data.notes || []) lines.push(`Note: ${note}`);
   if (data.dry_run && data.rerun) lines.push(`Rerun with --yes to write it: ${data.rerun}`);

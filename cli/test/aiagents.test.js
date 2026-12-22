@@ -231,7 +231,11 @@ const patched = (mock, table) => mock.writes().filter(req => req.method === 'PAT
 
 test('aiagents writes preview until --yes, write what AI Agent Studio writes, refuse bad input with no write, and stop at a failed step', async t => {
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
-  const plan = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-aia-')), 'plan.md');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-aia-'));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const planDir = path.join(scratch, 'with space');
+  fs.mkdirSync(planDir);
+  const plan = path.join(planDir, 'plan.md');
   fs.writeFileSync(plan, 'Read the incident, then sort it.');
   const modes = ['copilot', 'autopilot'].map((value, n) => ({ sys_id: id(410 + n), name: 'sn_aia_agent_tool_m2m', element: 'execution_mode', value, inactive: 'false' }));
   const mock = await instance(t, { tables: { sc_cat_item: [], sys_choice: modes, sn_aia_version: [{ sys_id: id(400), target_table: 'sn_aia_agent', target_id: IDLE, version_number: '1', state: 'draft', instructions: '' }],
@@ -240,7 +244,7 @@ test('aiagents writes preview until --yes, write what AI Agent Studio writes, re
   assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
   assert.deepEqual([preview.data.dry_run, preview.data.steps.map(step => step.table), mock.writes()], [true, ['sn_aia_agent', 'sn_aia_agent_config', 'sn_aia_version'], []]);
   // The rerun is the command as typed, so it keeps the scope and update set the guard needs.
-  assert.ok(preview.data.rerun.endsWith(`aiagents create --name 'Change agent' --role 'Reviews changes' --instructions-file ${plan} ${INTENT.slice(0, 3).join(' ')} 'Fixture Set' --json --yes`), preview.data.rerun);
+  assert.ok(preview.data.rerun.endsWith(`aiagents create --name 'Change agent' --role 'Reviews changes' --instructions-file '${plan}' ${INTENT.slice(0, 3).join(' ')} 'Fixture Set' --json --yes`), preview.data.rerun);
   // An application file needs the scope and update set it lands in.
   const unguarded = await mock.run(['aiagents', 'create', '--name', 'Change agent']);
   assert.match(unguarded.stdout + unguarded.stderr, /intended scope and update set/);

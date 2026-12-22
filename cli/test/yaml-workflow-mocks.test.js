@@ -1652,7 +1652,7 @@ test('synthetic-app-acceptance scenario: shared scoped app, ATF steps/run, diagn
   // Diagnostics: rejecting include/rule, failure with zero persisted change, read-only evidence, known fix retry.
   const guardClass = `JSNGuard_${RUN_SLUG}`;
   assert.equal((await mock.run(['includes', 'list', '--query', `name=${guardClass}`, '--limit', '1'])).envelope.data.count, 0);
-  const rejectScript = fs.readFileSync(path.join(SCRIPT_DIR, 'include.yaml'), 'utf8').split('script: |\n')[1].replaceAll('${run.slug}', RUN_SLUG);
+  const rejectScript = fs.readFileSync(path.join(SCRIPT_DIR, 'include.yaml'), 'utf8').replace(/\r\n/g, '\n').split('script: |\n')[1].replaceAll('${run.slug}', RUN_SLUG);
   const include = await mock.run(['includes', 'create', '--data', JSON.stringify({ name: guardClass, api_name: `x_${RUN_SLUG}.${guardClass}`, active: 'true', sys_scope: APP_ID, script: rejectScript }), '--expect-scope', APP_ID, '--expect-update-set', `${RUN} set`]);
   assert.equal(include.exit, 0, include.stdout + include.stderr);
   assert.equal(include.envelope.data.sys_id, INCLUDE_ID);

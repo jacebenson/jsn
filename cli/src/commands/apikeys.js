@@ -1,6 +1,7 @@
 import process from 'node:process';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { buildRerunCommand, formatCommandList } from '../helpers.js';
+import { secretFileProtection } from '../secret-file.js';
 import { LIST_LIMIT, createHmacConfig, createHmacSecret, createKey, formatHmac, formatKeys, formatWrite, listHmac, listKeys, revokeKey } from '../api-keys.js';
 
 const view = (data, text) => Object.defineProperty(data, '_formatted', { value: text, enumerable: false });
@@ -52,7 +53,7 @@ export function apikeysCmd(wrap) {
           app.requireInstance();
           finish(app, argv, await revokeKey(app.sdk, argv.key, { yes: argv.yes === true }));
         }) })
-      .command({ command: 'hmac', describe: 'HMAC: list configurations and shared secrets, create a configuration, or create a shared secret written to a new 0600 file',
+      .command({ command: 'hmac', describe: `HMAC: list configurations and shared secrets, create a configuration, or create a shared secret written to a new file (${secretFileProtection()})`,
         builder: h => h
           .command({ command: 'list', describe: 'List HMAC configurations and shared secrets; secrets are never read',
             builder: p => limit(p.strict()),
@@ -72,11 +73,11 @@ export function apikeysCmd(wrap) {
               app.requireInstance();
               finish(app, argv, await createHmacConfig(app.sdk, { name: argv.name, algorithm: argv.algorithm, description: argv.description }, { yes: argv.yes === true }));
             }) })
-          .command({ command: 'secret', describe: 'Create a shared secret for a user (preview unless --yes); jsn makes it and writes it only to a new 0600 file',
+          .command({ command: 'secret', describe: `Create a shared secret for a user (preview unless --yes); jsn makes it and writes it only to a new file (${secretFileProtection()})`,
             builder: p => expires(p.strict())
               .option('name', { type: 'string', demandOption: true, describe: 'Name; the key ID is derived from it' })
               .option('user', { type: 'string', demandOption: true, describe: 'The user it authenticates as (user name or sys_id)' })
-              .option('secret-file', { type: 'string', describe: 'A new file jsn writes the shared secret to, mode 0600' })
+              .option('secret-file', { type: 'string', describe: `A new file jsn writes the shared secret to (${secretFileProtection()})` })
               .option('description', { type: 'string', describe: 'Description' })
               .option('yes', { type: 'boolean', default: false, describe: 'Write it; without --yes jsn previews' })
               .epilogue('Example: jsn apikeys hmac secret --name acme --user svc.acme --secret-file ./acme.hmac --expires +90d --yes'),

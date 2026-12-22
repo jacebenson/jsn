@@ -3,6 +3,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import { buildRerunCommand, formatCommandList } from '../helpers.js';
 import { CC_PROPERTY, DEFAULT_MAX_REFRESH_DAYS, LIST_LIMIT, auditRegistries, formatAudit, formatList, formatShow, listRegistries, showRegistry } from '../oauth-clients.js';
 import { createClient, formatWrite, updateClient } from '../oauth-clients-write.js';
+import { secretFileProtection } from '../secret-file.js';
 
 const view = (data, text) => Object.defineProperty(data, '_formatted', { value: text, enumerable: false });
 const GUARD = 'A registry is an application file: a write is captured in the selected update set, so it needs --expect-scope and --expect-update-set like any customization.';
@@ -56,7 +57,7 @@ export function oauthclientsCmd(wrap) {
           const data = await auditRegistries(app.sdk, { maxRefreshDays: argv.maxRefreshDays });
           app.ok(view(data, formatAudit(data)), { summary: `${data.count} finding(s)${data.complete ? '' : ', not every registry read'}` });
         }) })
-      .command({ command: 'create', describe: 'Create an inbound OAuth client for an integration (preview unless --yes); jsn writes its secret to a new 0600 file',
+      .command({ command: 'create', describe: `Create an inbound OAuth client for an integration (preview unless --yes); jsn writes its secret to a new file (${secretFileProtection()})`,
         builder: p => lifespans(p.strict())
           .option('name', { type: 'string', demandOption: true, describe: 'Registry name' })
           .option('grant', { type: 'string', choices: ['client_credentials', 'authorization_code'], default: 'client_credentials', describe: 'How the integration gets tokens' })
@@ -64,7 +65,7 @@ export function oauthclientsCmd(wrap) {
           .option('redirect-url', { type: 'string', describe: 'https redirect URLs, comma-separated (authorization code)' })
           .option('auth-scopes', { type: 'string', describe: 'Auth scope names, comma-separated; sets the scope restriction to restricted unless --scope-restriction says otherwise' })
           .option('comments', { type: 'string', describe: 'Comments on the registry' })
-          .option('secret-file', { type: 'string', describe: 'New file jsn writes the client secret to (mode 0600); required' })
+          .option('secret-file', { type: 'string', describe: `New file jsn writes the client secret to (${secretFileProtection()}); required` })
           .option('yes', { type: 'boolean', default: false, describe: 'Create it; without --yes, preview only' })
           .epilogue([GUARD, `jsn makes a 43-character secret, writes it only to --secret-file and sends it in the request body; it is never printed. The insert asks for sys_id and client ID back, and the registry is read back after. Client credentials also needs ${CC_PROPERTY} set to true; the preview says when it is not.`,
             'Example: jsn oauthclients create --name "Acme sync" --user acme.integration --auth-scopes acme_api --access-lifespan 900 --refresh-lifespan 0 --secret-file ./acme.secret --expect-scope global --expect-update-set "My set" --yes'].join('\n')),

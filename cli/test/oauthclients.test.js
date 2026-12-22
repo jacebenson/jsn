@@ -82,7 +82,7 @@ test('oauthclients list, show and audit give grants, lifespans, scopes and users
   assert.match(stray.stdout + stray.stderr, /names a registry that was not asked for/);
 });
 
-test('oauthclients create refuses bad input before any request, previews without a file, then writes the secret only to a new 0600 file', async t => {
+test('oauthclients create refuses bad input before any request, previews without a file, then writes the secret only to a new file with the platform permission contract', async t => {
   const { s, mock, dir, run, writes } = await world(t, { property: null });
   const file = path.join(dir, 'acme.secret');
   fs.writeFileSync(path.join(dir, 'taken.secret'), 'x');
@@ -115,7 +115,13 @@ test('oauthclients create refuses bad input before any request, previews without
   const done = await run(...args, '--yes');
   assert.equal(done.exit, 0, done.stdout + done.stderr);
   const secret = fs.readFileSync(file, 'utf8');
-  assert.deepEqual([secret.length, fs.statSync(file).mode & 0o777, done.data.verified], [43, 0o600, true]);
+  // POSIX creates the new file 0600. Windows ignores POSIX mode bits: Node reports the
+  // writable default (0666) and protection comes from the directory ACL.
+  assert.deepEqual([secret.length, fs.statSync(file).mode & 0o777, done.data.verified], [43, process.platform === 'win32' ? 0o666 : 0o600, true]);
+  const protection = process.platform === 'win32' ? /Windows inherits directory ACLs/ : /POSIX mode 0600/;
+  assert.match(formatWrite(preview.data), protection);
+  assert.match(formatWrite(done.data), protection);
+  if (process.platform === 'win32') assert.doesNotMatch(formatWrite(preview.data) + formatWrite(done.data), /0600/);
   assert.ok(!done.stdout.includes(secret) && !done.stderr.includes(secret));
   const insert = writes().find(w => w.method === 'POST' && w.pathname.endsWith('/oauth_entity'));
   assert.deepEqual([insert.urlObject.searchParams.get('sysparm_fields'), insert.json().client_secret, insert.json().user, insert.json().type], ['sys_id,client_id', secret, USER, 'client']);
