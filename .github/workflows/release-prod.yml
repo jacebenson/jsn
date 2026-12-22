@@ -61,10 +61,27 @@ jobs:
             echo '::error::main advanced after this workflow started; rerun Release: Prepare production release'
             exit 1
           }
-          open=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
-            --json number,headRefName \
-            --jq '[.[] | select(.headRefName | startswith("release/"))] | length')
-          if [ "$open" != "0" ]; then
+          open_prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
+            --json number,headRefName,headRefOid \
+            --jq '[.[] | select(.headRefName | startswith("release/"))]')
+          remaining=0
+          for row in $(printf '%s' "$open_prs" | node -e '
+            const prs = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            for (const pr of prs) console.log(`${pr.number}:${pr.headRefOid}`);
+          '); do
+            pr_num=${row%%:*}
+            pr_sha=${row##*:}
+            conclusion=$(gh api "repos/$GITHUB_REPOSITORY/commits/$pr_sha/check-runs" \
+              --jq '[.check_runs[] | select(.name == "Release validation" and .status == "completed") | .conclusion] | last // ""')
+            if [ "$conclusion" = "failure" ] || [ "$conclusion" = "cancelled" ] || [ "$conclusion" = "timed_out" ]; then
+              echo "Auto-closing failed release PR #$pr_num (Release validation: $conclusion)"
+              gh pr close "$pr_num" --repo "$GITHUB_REPOSITORY" --delete-branch \
+                --comment "Automatically closed because Release validation ended with \`$conclusion\` and a new \`Release: Prepare production release\` run was dispatched."
+            else
+              remaining=$((remaining + 1))
+            fi
+          done
+          if [ "$remaining" != "0" ]; then
             echo '::error::An open release pull request already exists; close it before preparing another'
             exit 1
           fi
