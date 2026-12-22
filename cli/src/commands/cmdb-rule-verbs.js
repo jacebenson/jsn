@@ -33,7 +33,7 @@ export function ruleVerbs(wrap, family) {
         app.requireInstance();
         const { scopes, ...plan } = await planFile(argv, app), none = plan.action === 'none';
         const target = await readTarget(app.sdk, scopes, plan.warnings);
-        send(app, { ...plan, target }, none ? `Nothing to change: the file already matches the ${plan.class} ${noun}` : `Would ${plan.action === 'create' ? 'create' : 'change'} the ${plan.class} ${noun}: ${countsOf(plan)}; nothing written`);
+        send(app, { ...plan, target }, none ? `Nothing to change: ${plan.kept.length ? `every row in the file already matches the ${plan.class} ${noun}, and ${plural(plan.kept.length, 'stored row')} missing from it ${plan.kept.length === 1 ? 'is' : 'are'} kept` : `the file already matches the ${plan.class} ${noun}`}` : `Would ${plan.action === 'create' ? 'create' : 'change'} the ${plan.class} ${noun}: ${countsOf(plan)}; nothing written`);
       }) },
   };
 }

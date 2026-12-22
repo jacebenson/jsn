@@ -2,7 +2,7 @@
 // rules are read for the checks; the file does not hold them.
 import { boundedReads } from './bounded-reads.js';
 import { shapeRule, showIdentifiers } from './cmdb-identifiers.js';
-import { NAME, readChains, readOrFail, unique } from './cmdb-reconcile-preview.js';
+import { NAME, raw, read, readChains, readOrFail, requireFields, unique } from './cmdb-reconcile-preview.js';
 import { columnChecks, compareRows, fileClass, fileRow, fileRows, refuseProblems, storedRows, toFileRow } from './cmdb-rule-plan.js';
 import { AppError, CodeAmbiguous, errNotFoundHint, errUsage } from './errors.js';
 
@@ -18,6 +18,12 @@ const RELATED = { kind: 'related entry', table: 'cmdb_related_entry', parent: 'i
   defaults: { order: '100', attributes: '', condition: '', active: 'true', allow_null_attribute: 'false' },
   required: ['order', 'table', 'referenced_field'], title: values => `${values.order}: ${values.table}.${values.referenced_field} ${values.attributes}` };
 const KEYS = ['rule', 'entries', 'related_entries'];
+
+// The class a copied file was exported from: its rule is still stored, on another class.
+async function readOrigin(sdk, sys_id) {
+  const [row] = /^[0-9a-f]{32}$/i.test(sys_id) ? requireFields(RULE.table, await read(sdk, RULE.table, `sys_id=${sys_id}`, ['sys_id', 'applies_to'], 1), ['applies_to']) : [];
+  return row ? raw(row.applies_to) : null;
+}
 
 async function readOwnRule(sdk, name) {
   const found = await storedRows(sdk, RULE, `applies_to=${name}`);
@@ -46,14 +52,14 @@ export function exportIdentifiers(sdk, given) {
     if (own) return { file: toFile(name, own), inherited_from: null };
     const from = (await showIdentifiers(sdk, name)).rule?.class;
     const inherited = from && await readOwnRule(sdk, from);
-    if (!inherited) throw errNotFoundHint('identification rule for', name, 'Neither the class nor any class it extends has a rule in force that you can read.');
+    if (!inherited) throw errNotFoundHint('Identification rule', name, 'Neither the class nor any class it extends has a rule in force that you can read.');
     // An entry on the inherited class's own table is a regular entry, so it moves to this class; a lookup table stays.
     const file = toFile(name, { ...inherited, values: { ...inherited.values, name: `${name} rule`.slice(0, RULE.max.name) }, entries: inherited.entries.map(row => ({ ...row, values: { ...row.values, table: row.values.table === from ? name : row.values.table } })) }, { ids: false });
     return { file, inherited_from: from };
   });
 }
 
-function checkRule({ name, rule, entries, related, touched, chain, problems, warnings }, sdk) {
+function checkRule({ name, origin, rule, entries, related, touched, chain, problems, warnings }, sdk) {
   const active = entries.filter(row => row.values.active === 'true'), ranked = active.filter(row => !row.invalid.includes('order'));
   const independent = rule.values.independent === 'true';
   for (const order of unique(ranked.map(row => Number(row.values.order)))) {
@@ -69,7 +75,7 @@ function checkRule({ name, rule, entries, related, touched, chain, problems, war
       const { where, values } = row, table = await check.table(where, values.table);
       if (table) {
         check.columns(where, 'attributes', table, list(values.attributes || ''));
-        if (values.table !== name && !Object.values(table.fields).some(columns => Object.values(columns).some(column => chain.includes(column.reference)))) problems.push(`${where}: ${values.table} has no reference column to ${name} or a class it extends, so ServiceNow cannot look the CI up there.`);
+        if (values.table !== name && values.table !== origin && !Object.values(table.fields).some(columns => Object.values(columns).some(column => chain.includes(column.reference)))) problems.push(`${where}: ${values.table} has no reference column to ${name} or a class it extends, so ServiceNow cannot look the CI up there.`);
         await check.condition(where, values.table, values.condition);
       }
       if (values.main_attributes && !values.main_table) problems.push(`${where}: main_attributes needs main_table.`);
@@ -85,7 +91,12 @@ function checkRule({ name, rule, entries, related, touched, chain, problems, war
       if (list(values.attributes).includes(values.referenced_field)) problems.push(`${where}: attributes may not include the referenced field ${values.referenced_field}.`);
       const target = values.referenced_field && Object.values(table.fields).map(columns => columns[values.referenced_field]).find(Boolean);
       if (values.referenced_field && !target) check.columns(where, 'referenced_field', table, [values.referenced_field]);
-      else if (target && !chain.includes(target.reference)) problems.push(`${where}: ${values.table}.${values.referenced_field} ${target.reference ? `points at ${target.reference}` : 'is not a reference'}; it must point at ${name} or a class it extends.`);
+      else if (target && !chain.includes(target.reference)) {
+        const other = target.reference && (await readChains(sdk, [target.reference])).get(target.reference), points = `${where}: ${values.table}.${values.referenced_field} ${target.reference ? `points at ${target.reference}` : 'is not a reference'}`;
+        // A rule may hold related entries that only a class below it uses, and a class that takes over the rule keeps them unused.
+        if (!other?.includes('cmdb_ci')) problems.push(`${points}; it must point at ${name} or a class it extends.`);
+        else if (!other.includes(name)) warnings.push(`${points}, which no ${name} CI is, so IRE would never use this entry for the class.`);
+      }
       await check.condition(where, values.table, values.condition);
     }
   });
@@ -101,15 +112,17 @@ export async function planIdentifiers(sdk, file, { deleteMissing = false } = {})
     const chain = chains.get(name);
     if (!chain) problems.push(`${name} is not a class whose table and parents you can read.`);
     if (stored && rule.sys_id !== stored.sys_id) problems.push(`${name} already has the identification rule ${stored.sys_id}${rule.sys_id ? `, not ${rule.sys_id}` : ''}. Export it and edit that file.`);
+    const origin = !stored && rule.sys_id && await readOrigin(sdk, rule.sys_id);
     if (!stored) {
-      if (rule.sys_id) warnings.push(`The rule this file was exported from (${rule.sys_id}) no longer exists, so a new one would be created, with new sys_ids.`);
+      if (rule.sys_id) warnings.push(origin ? `This file was exported from the ${origin} rule, which stays as it is. A new rule would be created for ${name}, with new sys_ids.` : `The rule this file was exported from (${rule.sys_id}) no longer exists, so a new one would be created, with new sys_ids.`);
+      if (origin) for (const row of wanted.entries) if (row.values.table === origin) problems.push(`${row.where}: table is still ${origin}, the class this file was exported from. Set it to ${name}.`);
       for (const row of [rule, ...wanted.entries, ...wanted.related]) row.sys_id = null;
     }
     const compared = compareRows(RULE, stored ? [stored] : [], [{ ...rule, sys_id: stored ? stored.sys_id : null }], { problems });
     const entries = compareRows(ENTRY, stored?.entries || [], wanted.entries, { deleteMissing: deleteMissing && file.entries !== undefined, problems });
     const related = compareRows(RELATED, stored?.related || [], wanted.related, { deleteMissing: deleteMissing && file.related_entries !== undefined, problems });
     const [after] = compared.rows;
-    await checkRule({ name, rule: after, entries: entries.rows, related: related.rows, touched: [compared, entries, related].some(item => item.changes.length), chain: chain || [name], problems, warnings }, sdk);
+    await checkRule({ name, origin, rule: after, entries: entries.rows, related: related.rows, touched: [compared, entries, related].some(item => item.changes.length), chain: chain || [name], problems, warnings }, sdk);
     const view = chain && await showIdentifiers(sdk, name, { planned: { class: name, rule: viewOf(name, after, entries.rows, related.rows) } });
     const dependent = after.values.independent !== 'true' && (!stored || stored.values.independent === 'true');
     if (dependent && view?.rule?.sys_id === (after.sys_id || NEW) && !view.parents.length) problems.push(`The rule is dependent, but no containment or hosting rule that you can read covers ${name} or a class it extends. Add one in CI Class Manager first, or make the rule independent.`);

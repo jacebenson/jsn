@@ -4,7 +4,7 @@ import { connectionOf, plural, ruleVerbs } from './cmdb-rule-verbs.js';
 
 const FAMILY = {
   noun: 'identification rule', rows: 'entries', keys: '"class", "rule", "entries" and "related_entries"',
-  format: formatIdentifiers, plan: planIdentifiers,
+  format: view => formatIdentifiers(view, { planned: true }), plan: planIdentifiers,
   exportNote: 'A class that inherits its rule gets the inherited rule written as a new one of its own, with no sys_ids.',
   planNote: 'Containment and hosting rules are not in the file. Change those in CI Class Manager.',
   async export(sdk, name) {

@@ -19,7 +19,7 @@ const CI = ['cmdb_ci', 'cmdb'];
 const TABLES = {
   sys_db_object: [['cmdb'], CI, ['cmdb_ci_hardware', ...CI], ['cmdb_ci_laptop', 'cmdb_ci_hardware', ...CI], ['cmdb_ci_tablet', 'cmdb_ci_laptop', 'cmdb_ci_hardware', ...CI], ['cmdb_ci_appl', ...CI], ['cmdb_ci_widget', ...CI], ['cmdb_serial_number'], ['cmdb_key_value'], ['u_parts']].map(names => classRow(...names)),
   sys_dictionary: [...columns('cmdb_ci', ['name'], ['serial_number'], ['ip_address'], ['mac_address'], ['install_status', 'integer']), ...columns('cmdb_serial_number', ['serial_number'], ['valid', 'boolean'], ['cmdb_ci', 'reference', 'cmdb_ci']),
-    ...columns('cmdb_key_value', ['key'], ['value'], ['configuration_item', 'reference', 'cmdb_ci'], ['owner', 'reference', 'sys_user']), ...columns('u_parts', ['name'])],
+    ...columns('cmdb_key_value', ['key'], ['value'], ['configuration_item', 'reference', 'cmdb_ci'], ['owner', 'reference', 'sys_user'], ['tablet', 'reference', 'cmdb_ci_tablet'], ['widget', 'reference', 'cmdb_ci_widget']), ...columns('u_parts', ['name'])],
   cmdb_identifier: [rule(HARDWARE, 'cmdb_ci_hardware', 'true'), rule(LAPTOP, 'cmdb_ci_laptop', 'true'), rule(APPL, 'cmdb_ci_appl', 'false')],
   cmdb_identifier_entry: [entry(10, HARDWARE, 100, 'cmdb_ci_hardware', 'serial_number', { condition: 'install_status!=100^EQ' }), entry(11, HARDWARE, 200, 'cmdb_ci_hardware', 'name'),
     entry(20, LAPTOP, 100, 'cmdb_serial_number', 'serial_number', { condition: 'valid=true^EQ', exact_count_match: 'true' }), entry(21, LAPTOP, 200, 'cmdb_ci_laptop', 'serial_number'), entry(22, LAPTOP, 900, 'cmdb_ci_laptop', 'name', { active: 'false' }), entry(30, APPL, 100, 'cmdb_ci_appl', 'name')],
@@ -76,6 +76,13 @@ export async function identifiersFile(t) {
   assert.deepEqual([blind.data.counts.added, blind.data.target], [1, null]);
   assert.match(blind.data.warnings.join('\n'), /where this would be saved is unknown/);
   delete site.lost;
+
+  // A row left out of the file, with nothing else edited, is reported as kept and not as a match.
+  assert.match((await viewer('plan', save({ ...laptop, entries: [serial, own] }), '--styled')).stdout, /^Nothing to change: every row in the file already matches .*, and 1 stored row missing from it is kept\n[\s\S]*Not in the file, and kept.*entry 900[\s\S]*Inactive and not shown: 1 entry\(ies\)\.\n/);
+  // A related entry may point at a class below the rule's own. One that points at another CI class is unused, not wrong.
+  const parts = (...fields) => ({ ...laptop, related_entries: fields.map((referenced_field, i) => ({ order: 200 + i, table: 'cmdb_key_value', referenced_field, attributes: ['key'] })) });
+  const unused = await viewer('plan', save(parts('tablet', 'widget')));
+  assert.deepEqual([unused.exit, unused.data?.counts.added, unused.data?.warnings], [0, 2, ['related_entries[1] (order 201): cmdb_key_value.widget points at cmdb_ci_widget, which no cmdb_ci_laptop CI is, so IRE would never use this entry for the class.']], unused.stdout);
 
   // Every problem comes back at once, each with its table.
   const add = (row, extra = {}) => ({ ...laptop, ...extra, entries: [serial, own, old, ...row] });
@@ -143,6 +150,14 @@ export async function identifiersFile(t) {
   assert.match(fresh.data.warnings.join('\n'), /inherits the cmdb_ci_laptop rule now/);
   // The new rule starts inactive and is switched on last, so the class keeps its inherited rule until every entry is in.
   assert.deepEqual([fresh.data.changes[0].fields.applies_to, fresh.data.changes[0].fields.active, fresh.data.changes.at(-1).fields], ['cmdb_ci_tablet', 'false', { active: 'true' }]);
+  // Another class's file with only the class renamed: its entries still name the old class. Once they are moved, the plan says the old rule stays.
+  const renamed = await viewer('plan', save({ ...laptop, class: 'cmdb_ci_tablet' }));
+  assert.equal(renamed.exit, 2, renamed.stdout);
+  assert.match(renamed.envelope.error, /^2 problem.*\n- entries\[1\] \(order 200\): table is still cmdb_ci_laptop, the class this file was exported from\. Set it to cmdb_ci_tablet\.\n- entries\[2\]/);
+  const moved = await viewer('plan', save({ ...laptop, class: 'cmdb_ci_tablet', entries: laptop.entries.map(row => ({ ...row, table: row.table === 'cmdb_ci_laptop' ? 'cmdb_ci_tablet' : row.table })) }));
+  assert.match(moved.data?.warnings.join('\n'), /exported from the cmdb_ci_laptop rule, which stays as it is/);
+  assert.doesNotMatch(moved.stdout, /no longer exists/);
+  assert.match((await viewer('export', 'cmdb_ci_widget')).envelope.error, /^Identification rule not found: cmdb_ci_widget$/);
   mock.tables.set('cmdb_identifier', mock.tables.get('cmdb_identifier').filter(item => item.sys_id !== LAPTOP));
   const gone = await viewer('plan', save(laptop));
   assert.deepEqual([gone.data?.action, gone.data?.counts.added], ['create', 4], gone.stdout);

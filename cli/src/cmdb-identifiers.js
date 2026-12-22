@@ -229,7 +229,7 @@ function ruleLines(title, rule) {
     ...(rule.related.length ? ['  Related items (never used to identify the CI)', ...rule.related.map(relatedLine)] : [])];
 }
 
-export function formatIdentifiers(data) {
+export function formatIdentifiers(data, { planned = false } = {}) {
   const lines = [...data.explanation];
   if (data.rule) lines.push('', ...ruleLines(data.rule.inherited ? 'Rule, inherited' : 'Rule', data.rule));
   for (const rule of data.fallback_rules) lines.push('', ...ruleLines('Fallback rule', rule));
@@ -238,7 +238,7 @@ export function formatIdentifiers(data) {
   for (const rule of data.parent_fallback_rules) lines.push('', ...ruleLines('Fallback rule of a parent', rule));
   for (const rule of data.inactive_rules || []) lines.push('', ...ruleLines('Inactive rule', rule));
   const hidden = Object.entries(data.hidden).filter(([, count]) => count).map(([kind, count]) => `${count} ${kind === 'rules' ? 'rule(s)' : kind === 'entries' ? 'entry(ies)' : 'related entry(ies)'}`);
-  if (hidden.length) lines.push('', `Inactive and not shown: ${hidden.join(', ')}. Add --all to see them.`);
+  if (hidden.length) lines.push('', `Inactive and not shown: ${hidden.join(', ')}.${planned ? '' : ' Add --all to see them.'}`);
   if (data.warnings) lines.push('', ...data.warnings.map(warning => `Warning: ${warning}`));
   return lines.join('\n').replace(/^\n+/, '');
 }

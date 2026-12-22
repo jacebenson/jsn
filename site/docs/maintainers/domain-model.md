@@ -438,7 +438,10 @@ as a delete, but only for a list the file holds: a file with no `related_entries
 
 The checks cover the rows the file adds or changes: columns against `sys_dictionary`, conditions
 as encoded queries, the reference column a lookup or related table needs, tied priorities, and a
-dependent rule with no containment or hosting rule. The platform also excludes some attributes
+dependent rule with no containment or hosting rule. A related entry may point at a class below
+the rule's own, as the shipped hardware rule does. One that points at any other CI class is a
+warning, because IRE never uses it. A file exported from one class and renamed to another is
+refused while an entry still names the first class. The platform also excludes some attributes
 from identification. That list is not readable, so a plan cannot find one. Containment and
 hosting rules are read for the checks and are not in the file.
 
