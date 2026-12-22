@@ -11,7 +11,7 @@ import { errTimeout } from '../src/errors.js';
 const JSN = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
 const [LIBRARY, UNRUN, MID, OTHER] = ['5', '6', '7', '8'].map(id);
 const template = parameters({ pattern: 'Another pattern', patternId: OTHER, source_probe: id('9'), credential_id: 'a'.repeat(32), port: '22', note: 'a &lt; b' });
-const sent = (character, ip, day, row = {}) => requestRow({ sys_id: id(character), source: ip, sys_created_on: `2026-01-0${day} 00:00:00`, payload: parameters({ pattern: PATTERN_NAME, patternId: PATTERN, port: '22' }), ...row });
+const sent = (character, ip, day, row = {}) => requestRow({ sys_id: id(character), source: ip, sys_created_on: { value: `2026-01-0${day} 00:00:00`, display_value: 'the user\'s own zone' }, payload: parameters({ pattern: PATTERN_NAME, patternId: PATTERN, port: '22' }), ...row });
 // The request that was copied matches the same query, so the hint leaves it out.
 const LOOK = new RegExp(`Look before running it again.*\\^source=192\\.0\\.2\\.10\\^sys_id!=${id('e')}\\^.*--fields sys_created_on`);
 const ci = (character, name, ip, row) => ({ sys_id: id(character), name, ip_address: ip, environment: '', ...row });
@@ -65,7 +65,8 @@ test('discovery patterns test ranks hosts, previews one request, and queues exac
   assert.deepEqual([preview.plan.parameters, preview.plan.mid_server, preview.plan.copied_from.sys_id], [changed, 'mid1', id('e')]);
   assert.doesNotMatch(JSON.stringify(preview), /a{32}|9{32}/);
   assert.match((await mock.run([...command, PATTERN, '--target', '192.0.2.20'])).data.warnings.join(' '), /192\.0\.2\.20 is a production CI: prd-lnx01 environment=Production/);
-  assert.equal(formatTest(listed.data).split('\n')[1], '192.0.2.11 dev-lnx02 used_for=Development last run 2026-01-07 00:00:00 mid1');
+  assert.equal(formatTest(listed.data).split('\n')[1], '192.0.2.11 dev-lnx02 used_for=Development last run 2026-01-07 00:00:00 UTC mid1');
+  assert.equal(listed.data.plan.copied_from.sent, '2026-01-07 00:00:00');
   assert.match(formatTest(listed.data), /add --target 192\.0\.2\.11 --yes to queue one request\.$/);
   assert.equal(formatTest(preview), 'plan for 192.0.2.10 (test-lnx01 environment=Test) via mid1: keep port, note; replace pattern, patternId; remove source_probe, credential_id; add skip_sensor=true. Nothing queued; add --yes to queue one request.');
   assert.deepEqual(mock.writes(), []);

@@ -65,7 +65,7 @@ async function candidates(sdk, pattern, limit) {
   const hosts = await describeHosts(sdk, ips);
   const rows = ips.map(ip => {
     const last = requests.find(row => raw(row.source) === ip);
-    return { ...hosts.of(ip), last_run: shown(last.sys_created_on), mid_server: midNameFromAgent(raw(last.agent)) || raw(last.agent) || null };
+    return { ...hosts.of(ip), last_run: raw(last.sys_created_on), mid_server: midNameFromAgent(raw(last.agent)) || raw(last.agent) || null };
   }).sort((a, b) => RANK[a.tier] - RANK[b.tier]);
   return { basis, rows: rows.slice(0, limit), total: rows.length, cut: requests.length > REQUESTS || ips.length === HOSTS || rows.length > limit, unread: hosts.cut };
 }
@@ -89,7 +89,7 @@ async function plan(sdk, pattern, ip) {
   const host = await describeHosts(sdk, [ip]);
   return {
     unread: host.cut, blocked,
-    shown: { target: host.of(ip), mid_server: mid, copied_from: { sys_id: id, sent: shown(sent.sys_created_on) }, parameters: { kept: names.filter(name => !(name in set) && !removed.includes(name)), replaced: names.filter(name => name in set), removed, added: Object.keys(set).filter(name => !names.includes(name)) } },
+    shown: { target: host.of(ip), mid_server: mid, copied_from: { sys_id: id, sent: raw(sent.sys_created_on) }, parameters: { kept: names.filter(name => !(name in set) && !removed.includes(name)), replaced: names.filter(name => name in set), removed, added: Object.keys(set).filter(name => !names.includes(name)) } },
     row: { agent: raw(sent.agent), topic: TOPIC, queue: 'output', name: raw(sent.name), source: ip,
       payload: buildCommandPayload('', { ...Object.fromEntries(Object.entries(before).filter(([name]) => !removed.includes(name))), ...set }) },
   };

@@ -13,7 +13,7 @@ const changes = ({ kept, replaced, removed, added }) => [['keep', kept], ['repla
 export function formatTest(d) {
   const lines = [];
   if (d.candidates) lines.push(`candidates for ${d.pattern.name}${d.basis === 'ci_type' ? ' (it has no run of its own; these are hosts of its CI type)' : ''}, non-production first:`,
-    ...d.candidates.map(host => `${host.ip} ${labelled(host)} last run ${host.last_run} ${host.mid_server ?? '-'}`), '');
+    ...d.candidates.map(host => `${host.ip} ${labelled(host)} last run ${host.last_run} UTC ${host.mid_server ?? '-'}`), '');
   if (d.plan) lines.push(`plan for ${d.plan.target.ip} (${labelled(d.plan.target)}) via ${d.plan.mid_server}: ${changes(d.plan.parameters)}. ${d.request ? `Queued one request: ${d.request}` : `Nothing queued; add ${d.candidates ? `--target ${d.plan.target.ip} ` : ''}--yes to queue one request.`}`);
   else lines.push(`${d.candidates[0].tier === 'non-production' ? '' : 'No candidate is known to be non-production. '}Choose one with --target <ip>. Nothing queued.`);
   if (d.collect) lines.push(`Read the answer: ${d.collect}`);
@@ -32,7 +32,7 @@ export const patternsTestNouns = () => [{ noun: 'patterns', subcommands: [
         'The preview names the request it would copy (the newest HorizontalDiscoveryProbe row sent to the host), its MID Server, and the parameters kept, replaced and removed.',
         'With --yes one ECC Queue row is inserted: the chosen pattern, skip_sensor=true so the answer is not processed into CIs, and no source probe or credential, so the MID Server picks a credential itself.',
         'The pattern\'s own steps do run on the host. A production CI is named in the preview, by its environment, or by used_for when environment is empty.',
-        'With --wait, exit 0 means the pattern succeeded; a pattern that failed, or whose answer could not be read in full, exits 1.',
+        'With --wait, exit 0 means the pattern succeeded; a pattern that failed, or whose answer could not be read in full, exits 1. Times are UTC.',
         'Example: jsn discovery patterns test "Linux Server" --target 192.0.2.10 --yes --wait 120',
       ].join('\n')),
     handler: async (argv, app) => {
