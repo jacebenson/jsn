@@ -8,7 +8,7 @@ import { confirm } from './prompts.js';
 import { AppError, CodeConfirmationRequired, approvable, errUsage, errUsageHint, unknownTableHint } from './errors.js';
 import { CONTEXT_HINT, contextFailure, exactContextRecord, intendedContext, readWriteContext, sendRead } from './intended-context.js';
 import { mcpContextApproved } from './mcp/pin.js';
-import { readEffectiveUpdateSet, requestSessionPicker, refreshSharedSession, setCurrentApplication, setCurrentUpdateSet } from './context.js';
+import { ensureCurrentUpdateSet, requestSessionPicker, refreshSharedSession, setCurrentApplication } from './context.js';
 
 const raw = (row, key) => row?.[key]?.value ?? row?.[key];
 
@@ -308,7 +308,7 @@ async function selectNamedPair(app, { context: current, effectiveSet }, { sentSc
   const previous = { name: getStringField(await app.sdk.get('sys_update_set', effectiveSet.sysId).catch(() => null), 'name') || effectiveSet.name || effectiveSet.sysId, sys_id: effectiveSet.sysId };
   try {
     await setCurrentApplication(app.sdk, current.user.sys_id, pair.scopeId);
-    if ((await readEffectiveUpdateSet(app.sdk)).sys_id !== pair.setId) await setCurrentUpdateSet(app.sdk, current.user.sys_id, pair.setId);
+    await ensureCurrentUpdateSet(app.sdk, current.user.sys_id, pair.setId);
   } catch (error) {
     throw contextFailure(`Could not select scope ${pair.scope} and update set "${pair.name}" for this write: ${error.message}`, 'Nothing was written, but the selection may have changed: check it with jsn updatesets current, then select the pair with jsn updatesets set and retry.');
   }
