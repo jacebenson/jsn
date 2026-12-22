@@ -27,6 +27,7 @@ export const KINDS = {
   customparsers: { table: 'sa_custom_parsing_strategy', what: 'custom parsing strategy' },
   functions: { table: 'discovery_function_def', what: 'Discovery function' },
   behaviors: { table: 'discovery_behavior', what: 'Discovery behavior' },
+  runs: { table: 'discovery_status', what: 'Discovery run' },
 };
 
 const notInstalled = (table, cause) => new AppError(CodeNotFound, `This instance has no ${table} table, so there is nothing to read.`,

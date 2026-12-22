@@ -173,7 +173,7 @@ const DATA_COMMANDS = [
   { name: 'choices', desc: "A field's choices (sys_choice) and their update names" },
   { name: 'relationships', alias: 'rel', desc: 'Table relationships' },
   { name: 'cmdb', desc: 'CMDB: CI lookup and relationship traversal (read-only)' },
-  { name: 'discovery', desc: 'ITOM Discovery: patterns, classifiers, port probes, behaviors, and what each connects to (read-only)' },
+  { name: 'discovery', desc: 'ITOM Discovery: runs, patterns, classifiers, port probes, behaviors, and what each connects to (read-only)' },
   { name: 'cleanup', desc: 'Table cleaner rules: what each deletes, preview, update' },
 
   { divider: '── Shared Code, Transforms, Logs ──' },

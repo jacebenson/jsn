@@ -127,9 +127,8 @@ test('SIGINT/SIGTERM console interruption resolves prepared only after verified 
     assert.equal(result.interrupted, signal);
     assert.equal(JSON.parse(contents(m)).state, 'prepared');
   }
-});
 
-test('console exit with a live child or failed census persists uncertain and retains files', async t => {
+  // A live child, or a census that fails, leaves the state uncertain and keeps the files.
   for (const unreadable of [false, true]) {
     const m = installation(t), transport = fixture([]);
     await assert.rejects(runDirectInstallation(m, 'start', undefined, {
