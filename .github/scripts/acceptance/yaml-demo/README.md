@@ -45,10 +45,16 @@ node .github/scripts/acceptance/yaml-demo/run-all.mjs \
 Real non-admin Basic-auth profiles for scenarios that name actors (`profile:
 requester|approver|fulfiller`) come from a private 0600 actors file mapping each
 symbolic name to `{ profile, config_dir }`; `config_dir` is an isolated private
-0700 `XDG_CONFIG_HOME` root. The catalog helper provisions run-owned users,
-grants minimal roles, creates isolated Basic profiles, runs the scenario with
-`--actors-file`, and cleans users, role links, profiles and temp files in
-`finally` without printing passwords:
+0700 `XDG_CONFIG_HOME` root. The catalog helper provisions run-owned human users
+without a direct `web_service_access_only` override, grants the declared minimal
+roles, reads back exact raw identity/`web_service_access_only` plus direct and
+effective role evidence before any Basic login, creates isolated Basic profiles,
+runs the scenario with `--actors-file`, and cleans users, role links, profiles
+and temp files in `finally` without printing passwords. Provisioning failures
+before the callback retain structured allowlisted provisioning/cleanup evidence
+(including the cleanup result) and scrub generated secrets; `run-all.mjs`
+records that evidence as `actor_provisioning`/`actor_cleanup` in the failure
+aggregate.
 
 ```sh
 node .github/scripts/acceptance/yaml-demo/catalog-actors.mjs \
@@ -282,7 +288,8 @@ picker values and `context_user` unchanged after cleanup.
 
 ```sh
 node --test .github/scripts/acceptance/yaml-demo/runner.test.mjs \
-  .github/scripts/acceptance/yaml-demo/preflight.test.mjs
+  .github/scripts/acceptance/yaml-demo/preflight.test.mjs \
+  .github/scripts/acceptance/yaml-demo/catalog-actors.test.mjs
 ```
 
 The fixture fake CLI returns two profiles with the selected runtime profile
@@ -292,7 +299,11 @@ CLI call, live user mismatch refusal, missing visible admin role refusal, shared
 setup/cases/cleanup call counts and timings, cleanup after a failed case, actor
 profile/env isolation, private actors-file/config-dir permission refusals, and
 expected-denial `expect.ok:false`/`code` behavior including missing-envelope and
-unexpected-success failures. `JSN_YAML_DEMO_CLI` is the test-only CLI path seam.
+unexpected-success failures. Catalog actor tests cover human create payload
+without a direct WSAO override, pre-login identity/WSAO and direct/effective role
+readback evidence, clear mismatch refusal, partial-provisioning failure cleanup
+retention, and scrubbed secrets. `JSN_YAML_DEMO_CLI` is the test-only CLI path
+seam.
 
 
 ## Catalog approval lifecycle scenario
