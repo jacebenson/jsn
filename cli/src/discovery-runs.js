@@ -8,10 +8,10 @@ export const DEVICE_FIELDS = 'status,source,cmdb_ci,classified_as,last_state,cur
 export const STATES = ['Starting', 'Active', 'Completed', 'Canceled'];
 
 export const describeRun = row => ({ sys_id: raw(row.sys_id), number: raw(row.number), state: raw(row.state), source: shown(row.source), description: shown(row.description), discover: raw(row.discover),
-  schedule: ref(row.dscheduler), probes_started: int(row.started), probes_completed: int(row.completed), created: shown(row.sys_created_on) });
+  schedule: ref(row.dscheduler), probes_started: int(row.started), probes_completed: int(row.completed), created: raw(row.sys_created_on) });
 /** One device history row. An empty classified_as means not classified and an empty cmdb_ci means no CI. */
 export const describeDevice = row => ({ sys_id: raw(row.sys_id), ip: raw(row.source), classified_as: raw(row.classified_as) || null, ci: ref(row.cmdb_ci),
-  last_state: shown(row.last_state) || null, ...(shown(row.current_state) ? { current_state: shown(row.current_state) } : {}), issues: int(row.issues) || 0, created: shown(row.sys_created_on) });
+  last_state: shown(row.last_state) || null, ...(shown(row.current_state) ? { current_state: shown(row.current_state) } : {}), issues: int(row.issues) || 0, created: raw(row.sys_created_on) });
 
 export async function listRuns(sdk, { state, query, limit, offset }) {
   const page = pageArgs({ limit, offset });

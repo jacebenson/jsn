@@ -8,8 +8,10 @@ const hex = n => n.toString(16).padStart(32, '0');
 const ref = (value, display_value) => ({ value, display_value });
 const [RUN, ACTIVE, EMPTY, STOPPED] = [hex(1), hex(2), hex(3), hex(4)], IP = '192.0.2.10';
 const PROFILES = { fixture: { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', read_only: true } };
-const run = (sys_id, number, state, row = {}) => ({ sys_id, number, state, source: ref('Schedule_Discovery', 'Discovery Schedule'), description: '', discover: 'CIs', dscheduler: '', started: '3', completed: '3', sys_created_on: '2026-01-02 00:00:00', ...row });
-const device = (n, status, source, row = {}) => ({ sys_id: hex(n), status: ref(status, 'DIS'), source, cmdb_ci: '', classified_as: '', last_state: '', current_state: '', issues: '0', sys_created_on: `2026-01-02 00:00:${n}`, ...row });
+const when = utc => ref(utc, 'the user\'s own zone');
+const run = (sys_id, number, state, row = {}) => ({ sys_id, number, state, source: ref('Schedule_Discovery', 'Discovery Schedule'), description: '', discover: 'CIs', dscheduler: '', started: '3', completed: '3', sys_created_on: when('2026-01-02 00:00:00'), ...row });
+// The Table API gives both the UTC value and the one in the signed-in user's own zone; only UTC may be shown.
+const device = (n, status, source, row = {}) => ({ sys_id: hex(n), status: ref(status, 'DIS'), source, cmdb_ci: '', classified_as: '', last_state: '', current_state: '', issues: '0', sys_created_on: when(`2026-01-02 00:00:${n}`), ...row });
 const linux = { classified_as: ref('cmdb_ci_linux_server', 'Linux Server') };
 const TABLES = {
   discovery_status: [run(RUN, 'DIS0012345', 'Completed', { dscheduler: ref(hex(9), 'Fixture Schedule'), description: 'Fixture range' }), run(ACTIVE, 'DIS0012346', 'Active', { completed: '1', sys_created_on: '2026-01-01 00:00:00' }), run(EMPTY, 'DIS0012347', 'Completed', { started: '0', completed: '0', sys_created_on: '2025-12-31 00:00:00' }),
@@ -62,13 +64,15 @@ test('discovery runs list, show and why read every device row of a run, and neve
   assert.equal(page.exit, 0, page.stdout + page.stderr);
   assert.deepEqual([page.data.records.map(r => [r.number, r.state]), page.data.pagination], [[['DIS0012345', 'Completed'], ['DIS0012346', 'Active']], { limit: 2, offset: 0, has_more: true, next_offset: 2 }]);
   assert.match(mock.requestsTo('GET', '/table/discovery_status')[0].query, /ORDERBYDESCsys_created_on/);
-  assert.match(formatRuns(page.data), /^DIS0012345 \[0+1\] Completed, Discovery Schedule, 2026-01-02 00:00:00, 3 of 3 probes done, schedule Fixture Schedule\n.*1 of 3 probes done\n\(more: --offset 2\)$/);
+  assert.match(formatRuns(page.data), /^DIS0012345 \[0+1\] Completed, Discovery Schedule, 2026-01-02 00:00:00 UTC, 3 of 3 probes done, schedule Fixture Schedule\n.*1 of 3 probes done\n\(more: --offset 2\)$/);
   assert.deepEqual((await runs('list', '--state', 'Active')).data.records.map(r => r.number), ['DIS0012346']);
 
   const shown = await runs('show', 'DIS0012345');
   assert.equal(shown.exit, 0, shown.stdout + shown.stderr);
   assert.deepEqual([shown.data.schedule, shown.data.probes_started, shown.data.devices.map(d => [d.ip, d.classified_as, d.ci?.name ?? null, d.issues])], [{ sys_id: hex(9), name: 'Fixture Schedule' }, 3,
     [[IP, 'cmdb_ci_linux_server', 'fixture-lnx01', 0], [IP, 'cmdb_ci_linux_server', null, 0], [IP, null, null, 2], ['192.0.2.11', 'cmdb_ci_linux_server', null, 0]]]);
+  assert.deepEqual([shown.data.created, shown.data.devices[0].created], ['2026-01-02 00:00:00', '2026-01-02 00:00:10']);
+  assert.match(formatRun(shown.data), /, 2026-01-02 00:00:00 UTC, 3 of 3 probes done/);
   assert.match(formatRun(shown.data), /Fixture range\nDevices:\n +192\.0\.2\.10 cmdb_ci_linux_server, CI fixture-lnx01 \(Updated CI\)\n.* no CI\n +192\.0\.2\.10 not classified, no CI \(Active, couldn't classify\), 2 issue\(s\)\n/);
   const some = await runs('show', RUN, '--limit', '3', '--verbose');
   assert.deepEqual([some.data.truncated, some.envelope.breadcrumbs.map(b => b.cmd)], [['devices'], [`jsn records list --table discovery_device_history --query "status=${RUN}" --limit 1000`]]);
