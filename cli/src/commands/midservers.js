@@ -17,7 +17,7 @@ import { buildInputErrorQuery, buildWaitingQuery, formatQueueReport, midNameFrom
 import { errUsage } from '../errors.js';
 
 import { diagnoseMidAccount, validateMidInstallDirectory } from '../midserver-setup.js';
-import { assertMidInstallationLocationAvailable, registerMidInstallationDirectory, resolveMidInstallationDirectory, forgetMidInstallationDirectory } from '../midserver-locations.js';
+import { assertMidInstallationLocationAvailable, registerMidInstallationDirectory, resolveMidInstallationDirectory, forgetMidInstallationDirectory, retireMidReceipt } from '../midserver-locations.js';
 const AGENT_TABLE = 'ecc_agent';
 const QUEUE_TABLE = 'ecc_queue';
 const LIST_FIELDS = ['sys_id', 'name', 'status', 'host_name', 'ip_address', 'version', 'validated', 'last_heartbeat', 'sys_updated_on'];
@@ -477,7 +477,7 @@ function removeLocalMidServer(instanceURL, name, directory) {
   return true;
 }
 
-function remoteDirectory(app, argv, name) {
+function remoteReceipt(app, argv, name) {
   const directory = resolveMidInstallationDirectory(app.getEffectiveInstance(), name, { directory: argv.directory, target: argv.ssh || '' });
   const file = ['.jsn-mid-windows-remote.json', '.jsn-mid-linux-remote.json', '.jsn-mid-remote.json'].find(name => fs.existsSync(path.join(directory, name)));
   if (!file) throw new Error('No owned remote MID metadata found');
@@ -485,8 +485,9 @@ function remoteDirectory(app, argv, name) {
   if (metadata.target !== argv.ssh || metadata.instanceURL !== app.getEffectiveInstance().replace(/\/$/, '') || metadata.name !== name) {
     throw new Error('Remote MID target, instance or name does not match owned local metadata');
   }
-  return directory;
+  return { directory, metadata };
 }
+const remoteDirectory = (app, argv, name) => remoteReceipt(app, argv, name).directory;
 
 function nativeRemote(directory) {
   if (fs.existsSync(path.join(directory, '.jsn-mid-windows-remote.json'))) return { start: startWindowsRemoteMidServer, stop: stopWindowsRemoteMidServer, logs: logsWindowsRemoteMidServer, remove: removeWindowsRemoteMidServer };
@@ -1001,15 +1002,17 @@ export function midserversCmd(wrap) {
         handler: wrap(async (argv, app) => {
           if (argv.ssh) {
             if (!argv.identifier) throw new Error('Remote removal requires the owned MID name');
-            const directory = remoteDirectory(app, argv, argv.identifier);
+            const { directory, metadata } = remoteReceipt(app, argv, argv.identifier);
             await confirmDelete(app, argv, `Remove owned MID '${argv.identifier}' from SSH target '${argv.ssh}' and delete its MID record`);
-            const removed = (nativeRemote(directory)?.remove || removeRemoteMidServer)({ directory });
+            // A receipt says removed only after a verified teardown, so a run whose record delete failed picks up from there.
+            const removed = metadata.state === 'removed' ? metadata : (nativeRemote(directory)?.remove || removeRemoteMidServer)({ directory });
             if (removed.state !== 'removed') throw new Error('Remote teardown unverified; record and location mapping retained');
-            forgetMidInstallationDirectory(app.getEffectiveInstance(), argv.identifier, { target: argv.ssh, directory });
             const records = await app.sdk.list(AGENT_TABLE, new URLSearchParams({ sysparm_query: `name=${argv.identifier}`, sysparm_limit: '2', sysparm_fields: 'sys_id,name' }));
             if (records.length > 1) throw new Error('Remote runtime removed; multiple MID records match. Inspect records before deleting any.');
             if (records.length) await app.sdk.delete(AGENT_TABLE, unwrapSysId(records[0]));
-            return app.ok({ name: argv.identifier, target: argv.ssh, remote_runtime_removed: removed.state === 'removed', record_deleted: records.length === 1, metadata_directory: directory }, { summary: 'Owned remote MID runtime removed; nonsecret ownership receipt retained' });
+            forgetMidInstallationDirectory(app.getEffectiveInstance(), argv.identifier, { target: argv.ssh, directory });
+            const receipt = retireMidReceipt(directory, removed.owner);
+            return app.ok({ name: argv.identifier, target: argv.ssh, remote_runtime_removed: removed.state === 'removed', record_deleted: records.length === 1, metadata_directory: receipt }, { summary: 'Owned remote MID runtime removed; nonsecret ownership receipt retained' });
           }
           let record;
           if (argv.identifier) {

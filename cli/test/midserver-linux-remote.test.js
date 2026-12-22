@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createYamlWorkflowMock, failure } from './helpers/yaml-workflow-mock.js';
+import { midInstallDirectory } from '../src/midserver-install.js';
 import { prepareLinuxRemoteMidServer, installLinuxRemoteMidServer, inspectLinuxRemoteMidServer,
   startLinuxRemoteMidServer, stopLinuxRemoteMidServer, logsLinuxRemoteMidServer, removeLinuxRemoteMidServer } from '../src/midserver-linux-remote.js';
 
@@ -145,7 +147,7 @@ with zipfile.ZipFile(sys.argv[1],'w') as z:
 });
 
 
-test('CLI-facing Linux remove stops before deleting and stop failure blocks removal', { skip: process.platform === 'win32' }, t => {
+test('CLI-facing Linux remove stops before deleting and stop failure blocks removal; a removed name can be added again', { skip: process.platform === 'win32' }, async t => {
   const f = fake(t);
   removeLinuxRemoteMidServer({ directory: f.directory, run: f.run });
   assert.deepEqual(f.calls.slice(-2).map(call => call.p.action), ['stop', 'remove']);
@@ -155,8 +157,35 @@ test('CLI-facing Linux remove stops before deleting and stop failure blocks remo
   } }), /operation failed/);
   assert.deepEqual(actions, ['stop']);
   assert.ok(fs.existsSync(f.directory));
-});
 
+  // The command keeps the receipt beside the directory, so the same name can be added again.
+  let denied = true;
+  const mock = await createYamlWorkflowMock(t, { tables: { ecc_agent: [{ sys_id: 'a'.repeat(32), name: 'native1' }] }, route: req => denied && req.method === 'DELETE' ? failure(403) : undefined });
+  const instanceURL = 'https://fixture.invalid', directory = midInstallDirectory(instanceURL, 'native1'), file = path.join(directory, '.jsn-mid-linux-remote.json');
+  const run = (_command, _args, options) => `JSN_RESULT:${JSON.stringify({ remoteDirectory: `/home/test/${JSON.parse(options.input).owner}`, platform: 'linux-x64', requiresElevation: false, freeBytes: 4 * 1024 ** 3 })}\n`;
+  const prepare = () => prepareLinuxRemoteMidServer({ target: 'fixture-host', instanceURL, name: 'native1', directory, run });
+  const { owner } = prepare();
+  // The host answers through an ssh stand-in; the first answer to a removal fails.
+  const bin = path.join(mock.directory, 'bin'), ok = path.join(mock.directory, 'ok'); fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'ssh'), `#!/bin/sh\ncase "$(cat)" in *'"action":"stop"'*) echo 'JSN_RESULT:{"status":"stopped"}' ;; *) [ -e '${ok}' ] && echo 'JSN_RESULT:{"removed":true}' ;; esac\n`, { mode: 0o700 });
+  const saved = process.env.PATH; process.env.PATH = `${bin}${path.delimiter}${saved}`; t.after(() => { process.env.PATH = saved; });
+  const remove = () => mock.run(['midservers', 'remove', 'native1', '--ssh', 'fixture-host', '--yes']);
+  assert.notEqual((await remove()).exit, 0);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).state, 'uncertain');
+  assert.equal(mock.table('ecc_agent').length, 1);
+  assert.throws(prepare, /already exists/);
+  fs.writeFileSync(ok, '');
+  assert.notEqual((await remove()).exit, 0);
+  assert.deepEqual([JSON.parse(fs.readFileSync(file, 'utf8')).state, mock.table('ecc_agent').length], ['removed', 1]);
+  // The teardown is done, so the same command only deletes the record; the host would refuse a second one.
+  fs.rmSync(ok); denied = false;
+  const { data } = (await remove()).envelope;
+  assert.equal(mock.table('ecc_agent').length, 0);
+  assert.deepEqual(data, { name: 'native1', target: 'fixture-host', remote_runtime_removed: true, record_deleted: true, metadata_directory: `${directory}.removed-${owner.slice(0, 8)}` });
+  const receipt = JSON.parse(fs.readFileSync(path.join(data.metadata_directory, path.basename(file)), 'utf8'));
+  assert.deepEqual([receipt.owner, receipt.state], [owner, 'removed']);
+  assert.notEqual(prepare().owner, owner);
+});
 
 test('native Linux refuses Windows controllers before remote probes or local writes', t => {
   const f = fixture(t);
