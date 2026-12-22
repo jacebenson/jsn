@@ -143,7 +143,7 @@ export async function planIdentifiers(sdk, file, { deleteMissing = false } = {})
     refuseProblems(problems);
 
     const rows = [...entries.changes, ...related.changes].sort((x, y) => ['insert', 'update', 'delete'].indexOf(x.op) - ['insert', 'update', 'delete'].indexOf(y.op));
-    if (after.values.active === 'true' && stored?.values.active !== 'true') {
+    if (!unusedReason({ values: after.values, entries: entries.rows }) && (!stored || unusedReason(stored))) {
       const inherited = (await showIdentifiers(sdk, name)).rule;
       if (inherited) warnings.push(`${name} inherits the ${inherited.class} rule now. A rule of its own replaces it whole: none of those entries would apply.`);
     }

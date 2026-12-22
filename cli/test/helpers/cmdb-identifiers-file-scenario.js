@@ -94,7 +94,7 @@ export async function identifiersFile(t) {
     site.columns = status;
     const unread = await viewer('plan', save(edited));
     assert.deepEqual([unread.exit, unread.envelope.code], [1, 'api_error'], unread.stdout);
-    assert.match(unread.envelope.error, /^The columns of table cmdb_ci_laptop could not be read, so the file cannot be checked/);
+    assert.match(unread.envelope.error, /^The columns of table cmdb_ci_laptop could not be read: /);
   }
   delete site.columns;
 
@@ -187,6 +187,12 @@ export async function identifiersFile(t) {
   assert.deepEqual([live.data?.action, live.data?.after.rule.class], ['update', 'cmdb_ci_tablet'], live.stdout);
   assert.match(live.data.warnings.join('\n'), /inherits the cmdb_ci_laptop rule now/);
   assert.deepEqual((await viewer('plan', save({ ...parked, rule: { ...parked.rule, description: 'Parked' } }))).data?.warnings, []);
+  // An active rule with no active entry is passed over as well, until an entry is switched on.
+  mock.tables.get('cmdb_identifier').at(-1).active = 'true';
+  mock.tables.get('cmdb_identifier_entry').at(-1).active = 'false';
+  const woken = await viewer('plan', save({ ...parked, rule: { ...parked.rule, active: true }, entries: [{ ...parked.entries[0], active: true }] }));
+  assert.deepEqual([woken.data?.counts.changed, woken.data?.after.rule.class], [1, 'cmdb_ci_tablet'], woken.stdout);
+  assert.match(woken.data.warnings.join('\n'), /inherits the cmdb_ci_laptop rule now/);
   mock.tables.get('cmdb_identifier').pop();
   mock.tables.get('cmdb_identifier_entry').pop();
   // The new rule starts inactive and is switched on last, so the class keeps its inherited rule until every entry is in.
