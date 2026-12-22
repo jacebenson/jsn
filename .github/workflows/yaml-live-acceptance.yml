@@ -1,5 +1,8 @@
 name: "Live YAML Acceptance: Protected vendor-2"
 
+# Only the manual "Release: Prepare production release" dispatch calls this
+# workflow. That dispatch is the authorization for full YAML suite writes to
+# disposable vendor-2 test resources, which each scenario cleans up.
 on:
   workflow_call:
     inputs:
@@ -12,12 +15,6 @@ on:
         required: false
       JSN_OAUTH_REFRESH_TOKEN:
         required: false
-  workflow_dispatch:
-    inputs:
-      sha:
-        description: Exact full 40-character candidate commit SHA to test on the protected vendor-2
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -78,17 +75,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
           if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
             echo '::error::Candidate checkout is not a clean worktree'
-            exit 1
-          fi
-
-      - name: Reverify protected vendor-2 environment reviewers
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          protected=$(gh api repos/jacebenson/jsn/environments/vendor-2 --jq 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)')
-          if [ "$protected" != true ]; then
-            echo '::error::YAML live acceptance requires a protected vendor-2 environment with required reviewers'
             exit 1
           fi
 

@@ -79,6 +79,8 @@ test('usage lines name the confirmation each write takes, and complete says when
   assert.match(complete, /a noninteractive run needs this or\s+--notes-file/);
   assert.match(complete, /--notes-file +Read the notes from a file, or - for stdin/);
   assert.match(complete, /When someone wrote that Description, a noninteractive run confirms adding to it with --yes .*copies from the name asks for nothing/);
+  // Completing a named set selects nothing, so its page does not say that a write does.
+  assert.match(complete, /Usage: .*\n\n.*\n\nNoninteractive customization writes need --expect-scope and --expect-update-set\.\n--force does not replace either flag\.\n\nOptions:\n/);
 });
 
 test('dry-run works with no configured profile and does not contact an invalid instance', t => {

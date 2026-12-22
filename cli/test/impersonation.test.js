@@ -8,7 +8,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import '../src/cli.js';
+import { cli as jsn } from '../src/cli.js';
+import { yargs } from '../src/cli-adapter.js';
+import { evalCmd } from '../src/commands/eval.js';
+import { recordsCmd } from '../src/commands/records.js';
 import { impersonationRefusal, confirmImpersonatedWrite, runImpersonated } from '../src/impersonation.js';
 import { SDKClient } from '../src/sdk.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
@@ -211,7 +214,19 @@ test('refused commands send nothing to the instance', async () => {
 
 const create = ['records', 'create', '--table', 'incident', '--data', '{"short_description":"x"}', '--yes', '--json', '--impersonate', 'abel.tuter'];
 
-test('a write as another user needs --impersonate-writes, and without it nothing is sent', async () => {
+test('a write as another user needs --impersonate-writes, which the help read before testing access names, and without it nothing is sent', async t => {
+  let page = '';
+  const stdout = t.mock.method(process.stdout, 'write', text => { page += text; return true; });
+  try {
+    for (const words of [['records', 'list'], ['records', 'create'], ['records', 'update'], ['records', 'delete'], ['eval']]) {
+      page = '';
+      await yargs([...words, '--help']).command(recordsCmd(fn => fn)).command(evalCmd(fn => fn)).parse();
+      assert.match(page, /^To test what another user can see or do, no script is needed: add --impersonate <user_name> to jsn records list, .*--impersonate-writes once your user approves/m, words.join(' '));
+      assert.equal(page.split('customization writes need').length - 1, words[1] === 'list' ? 0 : 1, `${words.join(' ')}: only a write names its scope and update set flags, once`);
+    }
+    assert.match(page, /Usage: .*\n\n.*\n\nNoninteractive customization writes need --expect-scope and --expect-update-set\.\njsn selects both first and leaves them selected\.\n--force does not replace either flag\.\n\nCommands:\n(?: .*\n)+\nOptions:\n(?: .*\n)+\nTo test what /, 'on eval what a write needs is above the options, and this note straight after them');
+  } finally { stdout.mock.restore(); }
+  assert.match(jsn.rootHelpRenderer(), /\nFLAGS\n(?: .*\n)* +--impersonate +Run this command as another user/, 'the front page lists it');
   await withInstance({}, async ({ fail, calls }) => {
     for (const rest of [create, ['records', 'delete', '--table', 'incident', '--sys-id', id(9), '--force', '--json', '--impersonate', 'abel.tuter']]) {
       const error = await fail(rest);
