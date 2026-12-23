@@ -952,12 +952,20 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       sys_ui_policy: [sdkRow('sys_ui_policy', id('ac').slice(32), { short_description: 'Hide', script_true: 'g_form.setDisplay(1);' })],
     });
 
+    // Demo data stays demo data when its script is the file.
+    const DEMO = id('ae').slice(32);
+    fs.mkdirSync(path.join(project.sdk, 'dist', 'app', 'unload.demo'));
+    fs.writeFileSync(path.join(project.sdk, 'dist', 'app', 'unload.demo', 'demo.xml'),
+      `<record_update>${sdkRow('sys_script_client', DEMO, { name: 'Demo', script: 'function onLoad() {}' })}</record_update>`);
+
     const converted = runApp(project, ['convert', project.sdk, '--out', project.out]);
     assert.equal(converted.status, 0, converted.stderr);
+    assert.deepEqual(readAppProject(project.out).records.filter(record => record.install).map(record => [record.table, record.install]), [['sys_script_client', 'demo']]);
     const scripts = readAppProject(project.out).records.flatMap(({ table, slug, code }) => (
       Object.entries(code).map(([field, script]) => [`${table}.${field}`, script.path.replace(`records/${table}/${slug}`, '<record>'), script.text])));
     assert.deepEqual(scripts, [
       ['sys_module.content', '<record>.js', OFFERS],
+      ['sys_script_client.script', '<record>.js', 'function onLoad() {}'],
       ['sys_ui_policy.script_true', './script_true.js', 'g_form.setDisplay(1);'],
       ['sys_variable_value.value', './value.js', 'stepResult.setOutputMessage(1);'],
     ]);
@@ -1003,6 +1011,7 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       `sys_hub_step_ext_input/${OTHER}`,
       `sys_hub_step_instance/${STEP}`,
       `sys_module/${id('ab').slice(32)}`,
+      `sys_script_client/${DEMO}`,
       `sys_ui_policy/${id('ac').slice(32)}`,
       `sys_variable_value/${id('0')}`,
       `sys_variable_value/${id('ad').slice(32)}`,

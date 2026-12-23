@@ -58,6 +58,8 @@ export default {
 };
 ```
 
+A script column with another name goes under `code`, bound the same way: a `sys_module` record ends `code: { content: Offers }`.
+
 2. **JSON record (`<slug>.json`)** — data-only records or records with lifted script files under `code/`:
 
 ```json

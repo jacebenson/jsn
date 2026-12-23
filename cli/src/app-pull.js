@@ -1960,6 +1960,7 @@ export function planProjectFiles(model, {
           const document = {
             sys_id: record.sys_id,
             table: record.table,
+            ...(record.install ? { install: record.install } : {}),
             fields: sortedObject(fields),
             ...claimedCode(claim),
             ...(children.length ? { children } : {}),
