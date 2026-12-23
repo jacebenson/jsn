@@ -205,7 +205,8 @@ function contentTerms(record) {
   return [
     record.table,
     record.sys_id,
-    Object.entries(record.fields ?? {}).map(([name, value]) => [name, String(value)]),
+    // A reference written by name is a different payload from the same text written as a value.
+    Object.entries(record.fields ?? {}).map(([name, value]) => [name, String(value), ...(referencedName(record.table, name, value) ? ['name'] : [])]),
     Object.entries(record.code ?? {}).map(([name, entry]) => [name, entry.text]),
     // A child is content too: grouping changes the payload, so a project that
     // only edits a child must not reuse the set id of the previous build

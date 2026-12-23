@@ -27,7 +27,7 @@
 import { validatePackageTarget, packageAppSysId, packagedDeletes, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
 import { checkRecordsAgainstSchema, readInstanceSchema } from './app-schema.js';
-import { fieldDifference, rawText, readbackColumn, readInstalledRowStrict } from './app-deploy.js';
+import { fieldDifference, rawText, readbackColumn, readInstalledRowStrict, unreadReason } from './app-deploy.js';
 import { projectRecords } from './app-install-unit.js';
 
 // One page of Table API rows. The unmanaged scan asks only for sys_id, so this
@@ -281,7 +281,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     // silently drop it, and never call it a change.
     for (const field of fields) {
       if (field.verify !== false && !read.present.has(readbackColumn(field))) {
-        unverified.push(`${record.table}/${record.sys_id} ${field.name}: not a column on this table`);
+        unverified.push(`${record.table}/${record.sys_id} ${field.name}: ${unreadReason(field)}`);
       }
     }
     // A packaged id that already belongs to another application is not a

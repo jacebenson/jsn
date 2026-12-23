@@ -227,13 +227,19 @@ test('the payload describes the record, its fields, and its script as escaped te
     assert.ok(write(table(SYS_ID_B)).includes(`<super_class>${SYS_ID_B}</super_class>`));
   }
   // The instance answers with its own sys_id for that parent, so the readback compares the name.
-  const readback = parent => verifyInstall({
+  const readback = (parent, hidden = []) => verifyInstall({
     project: { app: project.app, records: [table('task')], tombstones: [] },
-    sdk: { list: async (name, query) => (name === 'sys_app' ? [] : [Object.fromEntries(query.get('sysparm_fields').split(',')
+    sdk: { list: async (name, query) => (name === 'sys_app' ? [] : [Object.fromEntries(query.get('sysparm_fields').split(',').filter(field => !hidden.includes(field))
       .map(field => [field, { sys_id: SYS_ID_A, sys_scope: APP_SYS_ID, name: 'x_1_demo_loan', super_class: SYS_ID_B, 'super_class.name': parent }[field] ?? '']))]) },
   });
   assert.equal((await readback('task')).verified, 1);
   assert.match((await readback('cmdb_ci')).mismatches.at(-1), /super_class/);
+  // A parent the instance does not show leaves the table unverified, with the reason.
+  const unread = await readback('task', ['super_class.name']);
+  assert.equal(unread.verified, 0);
+  assert.deepEqual(unread.skipped, [`sys_db_object/${SYS_ID_A} super_class: the instance did not show super_class.name`]);
+  // jsn 6.0.0 wrote this record without the name, so its set must not be taken for this one.
+  assert.notEqual(contentFingerprint([table('task')]), '5073d120919a3b30');
 });
 
 test('a re-serialized envelope is byte-identical and still inspects, and script text round-trips through the parsed payload', (t) => {

@@ -282,6 +282,9 @@ export function rawText(value) {
 /** The column that answers this field: a reference held by name is read as its target's name. */
 export const readbackColumn = field => field.readAs ?? field.name;
 
+/** Why the instance's row did not answer for this field. */
+export const unreadReason = field => (field.readAs ? `the instance did not show ${field.readAs}` : 'not a column on this table');
+
 /**
  * How one field the package carries differs from what the instance stored.
  *
@@ -594,6 +597,7 @@ export async function verifyInstall({ sdk, project, before = null }) {
       continue;
     }
     const differences = [];
+    let unread = false;
     for (const field of fields) {
       // A field the payload never expected to read back, or one this table does
       // not expose at all, is not a disagreement - it is unverifiable and is
@@ -602,7 +606,9 @@ export async function verifyInstall({ sdk, project, before = null }) {
       // Found by its key, the row carries the platform's sys_id, not the package's.
       if (read.key && field.name === 'sys_id') continue;
       if (!read.present.has(readbackColumn(field))) {
-        skipped.push(`${record.table}/${record.sys_id} ${field.name}: not a column on this table`);
+        skipped.push(`${record.table}/${record.sys_id} ${field.name}: ${unreadReason(field)}`);
+        // The column is there and what it refers to was not shown, so this record is not verified.
+        if (field.readAs) unread = true;
         continue;
       }
       const difference = compareField({
@@ -611,7 +617,7 @@ export async function verifyInstall({ sdk, project, before = null }) {
       if (difference) differences.push(difference);
     }
     if (differences.length) mismatches.push(...differences);
-    else {
+    else if (!unread) {
       verified += 1;
       if (read.key) matchedByKey.push(`${record.table}/${record.sys_id} is ${record.table}/${read.sysId} (${read.key})`);
     }
