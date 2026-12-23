@@ -13,7 +13,7 @@ const CIS = {
 };
 const ci = sysId => ref(sysId, CIS[sysId][0]);
 
-/** A CMDB of links [service or parent, CI]; associations may be a response instead. */
+/** A CMDB of links [service or parent, CI, relationship type]; associations may be a response instead. */
 async function cmdb(t, { relationships, associations }) {
   return createYamlWorkflowMock(t, { route: req => {
     if (req.method !== 'GET') return undefined;
@@ -25,7 +25,7 @@ async function cmdb(t, { relationships, associations }) {
       return json({ result: [{ sys_id: all ? ref(sysId, sysId) : sysId, name: all ? ref(name, name) : name, sys_class_name: all ? ref('cmdb_ci', label) : label, operational_status: status }] });
     }
     if (table === 'cmdb_rel_ci' && !Array.isArray(relationships)) return relationships;
-    if (table === 'cmdb_rel_ci') return json({ result: relationships.filter(link => link.some(end => req.query.includes(end))).map(([parent, child]) => ({ parent: ci(parent), child: ci(child), type: ref(id('9'), 'Depends on::Used by') })) });
+    if (table === 'cmdb_rel_ci') return json({ result: relationships.filter(link => link.some(end => req.query.includes(end))).map(([parent, child, type = 'Depends on::Used by']) => ({ parent: ci(parent), child: ci(child), type: ref(id('9'), type) })) });
     if (table === 'svc_ci_assoc') {
       if (!Array.isArray(associations)) return associations;
       return json({ result: associations.filter(([, on]) => req.query.startsWith(`ci_id=${on}`)).slice(0, Number(req.searchParams.get('sysparm_limit'))).map(([service, on]) => ({ ci_id: ci(on), service_id: ci(service) })) });
@@ -35,7 +35,7 @@ async function cmdb(t, { relationships, associations }) {
 }
 const links = result => result.data.records.map(row => [row.name, row.operational_status, row.source, row.depth]);
 
-test('cmdb relationships --impact lists services linked only through svc_ci_assoc, with where each link came from and its operational status', async t => {
+test('cmdb relationships --impact lists services linked only through svc_ci_assoc, with where each link came from and its operational status, and says what it could not include', async t => {
   // tomcat runs on web01. Payroll is associated with both and also related to tomcat; Old Portal is only associated; Intranet depends on Old Portal.
   const mock = await cmdb(t, { relationships: [[APP, SERVER], [PAYROLL, APP], [INTRANET, OLD]], associations: [[OLD, SERVER], [OLD, APP], [PAYROLL, APP]] });
   const impact = await mock.run(['cmdb', 'relationships', '--ci', 'web01', '--impact']);
@@ -48,7 +48,7 @@ test('cmdb relationships --impact lists services linked only through svc_ci_asso
   assert.deepEqual(impact.data.columns, ['name', 'class', 'operational_status', 'type', 'source', 'direction', 'sys_id', 'depth']);
   assert.deepEqual(impact.data.meta.service_associations, { included: true, count: 1 });
   assert.equal(impact.data.warnings, undefined);
-  const tree = formatCMDBGraph(impact.data.root, impact.data.records);
+  const tree = formatCMDBGraph(impact.data.root, impact.data.records, [], true);
   assert.match(tree, /↑ Old Portal \(Application Service, Retired\) — Service association \(svc_ci_assoc\)/);
   assert.match(tree, /↑ Payroll \(Application Service, Operational\) — Depends on::Used by \(also svc_ci_assoc\)/);
 
@@ -69,6 +69,20 @@ test('cmdb relationships --impact lists services linked only through svc_ci_asso
     .run(['cmdb', 'relationships', '--ci', SERVER, '--impact']);
   assert.deepEqual(links(near).map(([name, , , depth]) => `${name}@${depth}`), ['tomcat@1', 'Old Portal@1', 'Old Portal@2', 'Intranet@2', 'Finance@3']);
 
+  // Where the parent supplies the child, the child is what the walk goes to: Payroll uses web01, and web01 uses Old Portal. --direction still goes by parent and child.
+  for (const type of ['Used by::Uses', 'Consumed by::Consumes', 'Provides::Provided by', 'Provides storage for::Stored on', 'Powers::Powered by', 'Feeds::Fed By', 'Cools::Cooled By', 'Impacts::Impacted By']) {
+    const supplied = await cmdb(t, { relationships: [[SERVER, PAYROLL, type], [INTRANET, PAYROLL], [OLD, SERVER, type], [GROUP, OLD], [APP, SERVER, 'Uses::Used by']], associations: [] });
+    const walk = async (...flags) => (await supplied.run(['cmdb', 'relationships', '--ci', SERVER, ...flags])).data.records.map(row => `${row.name} ${row.direction} ${row.depth}`);
+    assert.deepEqual(await walk('--impact'), ['Payroll downstream 1', 'tomcat upstream 1', 'Intranet upstream 2'], type);
+    assert.deepEqual(await walk('--direction', 'upstream'), ['Old Portal upstream 1', 'Finance upstream 2', 'tomcat upstream 1'], type);
+  }
+  // The tree shows a child that relies on the CI among the rest, and a CI linked both ways round is listed once.
+  const both = await (await cmdb(t, { relationships: [[SERVER, PAYROLL, 'Used by::Uses'], [PAYROLL, SERVER], [INTRANET, PAYROLL]], associations: [] })).run(['cmdb', 'relationships', '--ci', SERVER, '--impact']);
+  assert.deepEqual([links(both).map(([name]) => name), both.data.meta.direction], [['Payroll', 'Intranet'], 'impact']);
+  const drawn = formatCMDBGraph(both.data.root, both.data.records, [], true);
+  assert.match(drawn, /▶ RELIES ON THIS CI\n└─ ↓ Payroll .*Used by::Uses\n {3}└─ ↑ Intranet /);
+  assert.doesNotMatch(drawn, /PARENTS|CHILDREN/);
+
   // --via reads one table alone; without it, both. It picks how an impact walk finds services, and nothing else.
   const linked = { relationships: [[APP, SERVER], [PAYROLL, APP]], associations: [[OLD, SERVER], [PAYROLL, APP]] };
   for (const [via, names, unread] of [['relationships', ['tomcat', 'Payroll'], 'svc_ci_assoc'], ['associations', ['Old Portal'], 'cmdb_rel_ci'], ['both', ['tomcat', 'Old Portal', 'Payroll'], null]]) {
@@ -84,9 +98,8 @@ test('cmdb relationships --impact lists services linked only through svc_ci_asso
     assert.notEqual(refused.exit, 0, message);
     assert.deepEqual(none.requests, [], message);
   }
-});
 
-test('cmdb relationships --impact says when service associations are not included, or not all of them', async t => {
+  // It says when service associations are not included, or not all of them.
   const cases = [
     ['denied', failure(403, 'User Not Authorized'), [], /^Service associations \(svc_ci_assoc\) are not included: .*(403|Not Authorized)/, false],
     ['malformed', json({ result: {} }), [], /^Service associations \(svc_ci_assoc\) are not included: Malformed table response/, false],
@@ -109,10 +122,10 @@ test('cmdb relationships --impact says when service associations are not include
   }
 
   // Relationships that cannot be read are said to be missing, and the associations are still read.
-  const mock = await cmdb(t, { relationships: failure(403, 'User Not Authorized'), associations: [[OLD, SERVER]] });
-  const impact = await mock.run(['cmdb', 'relationships', '--ci', SERVER, '--impact']);
-  assert.deepEqual(links(impact), [['Old Portal', 'Retired', 'svc_ci_assoc', 1]]);
-  assert.match(impact.data.warnings[0], /^Relationships \(cmdb_rel_ci\) of 2 CI\(s\) could not be read, so CIs and services above them may be missing: .*403/);
+  const unread = await cmdb(t, { relationships: failure(403, 'User Not Authorized'), associations: [[OLD, SERVER]] });
+  const partial = await unread.run(['cmdb', 'relationships', '--ci', SERVER, '--impact']);
+  assert.deepEqual(links(partial), [['Old Portal', 'Retired', 'svc_ci_assoc', 1]]);
+  assert.match(partial.data.warnings[0], /^Relationships \(cmdb_rel_ci\) of 2 CI\(s\) could not be read, so CIs and services above them may be missing: .*403/);
 
   // With nothing read from any source asked for, the walk fails rather than answering that nothing is affected.
   const denied = failure(403, 'User Not Authorized');

@@ -1,29 +1,56 @@
 // What an IRE preview would do to each matched CI, field by field. Reads only, and bounded: at most MAX_PREVIEW_CIS CIs, one
-// request per payload class, then one each for class ancestry, static reconciliation rules and recorded sources. A read that
-// fails is reported as unknown; it is never shown as "no rule" or "no recorded source".
+// request per payload class, then one each for class ancestry, static reconciliation rules and recorded sources, and one for
+// column types when a sent number is written another way. A read that fails is reported as unknown; it is never shown as "no rule"
+// or "no recorded source".
+import { AppError, CodeAPI } from './errors.js';
 
 export const MAX_PREVIEW_CIS = 50;
-const MAX_RULES = 500;
+export const MAX_RULES = 500;
 const MAX_SOURCES = 2000;
 const CHAIN = Array.from({ length: 12 }, (_, level) => 'super_class.'.repeat(level));
 const SYS_ID = /^[0-9a-f]{32}$/i;
-const NAME = /^[a-z][a-z0-9_]*$/i;
+export const NAME = /^[a-z][a-z0-9_]*$/i;
 
-const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const raw = value => String((isObject(value) && Object.hasOwn(value, 'value') ? value.value : value) ?? '');
+export const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+export const raw = value => String((isObject(value) && Object.hasOwn(value, 'value') ? value.value : value) ?? '');
 const shown = value => (isObject(value) && value.display_value != null ? String(value.display_value) : raw(value));
 const sentText = value => (value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''));
-const unique = values => [...new Set(values)];
+export const unique = values => [...new Set(values)];
 // Rules cannot be created for system fields or for the engine's own discovery_source.
-const canHaveRule = field => !field.startsWith('sys_') && field !== 'discovery_source';
+export const canHaveRule = field => !field.startsWith('sys_') && field !== 'discovery_source';
 
-async function read(sdk, table, query, fields, limit, display = 'false') {
+const NUMBER = /^-?\d+(\.\d+)?$/;
+const NUMBER_TYPES = ['integer', 'int', 'long', 'longint', 'decimal', 'float', 'percent_complete'];
+const plainNumber = text => text.replace(/^(-?)0+(?=\d)/, '$1').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+// The engine looks a reference up by the name sent, so this is the same record only while no other one has that name.
+const byName = (cell, sent) => SYS_ID.test(raw(cell)) && sent !== '' && sent !== raw(cell) && sent === shown(cell);
+// A sent value that is the stored one written another way: a reference by its display value, or a date-time with zero fractions of a second.
+function sameValue(cell, sent) {
+  const current = raw(cell);
+  if (current === sent) return true;
+  if (SYS_ID.test(current)) return byName(cell, sent);
+  return /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.0+$/.test(sent) && sent.replace(/\.0+$/, '') === current;
+}
+// 1960 and 1960.0 are one number, but only in a number column: a version "9" is not "9.0".
+const sameNumber = (cell, sent) => NUMBER.test(raw(cell)) && NUMBER.test(sent) && plainNumber(raw(cell)) === plainNumber(sent);
+
+export async function read(sdk, table, query, fields, limit, display = 'false') {
   const rows = await sdk.listStrict(table, new URLSearchParams({
     sysparm_query: query, sysparm_fields: fields.join(','), sysparm_limit: String(limit + 1), sysparm_display_value: display, sysparm_exclude_reference_link: 'true',
   }));
   if (rows.some(row => !isObject(row))) throw new Error(`Malformed table response for ${table}`);
   if (rows.length > limit) throw new Error(`${table} returned more than ${limit} rows`);
   return rows;
+}
+
+// For a command that must not answer from a partial read: the same failure, as an API error with a next step.
+export async function readOrFail(work) {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError(CodeAPI, `CMDB rules could not be read in full: ${error?.message || error}`, 'Nothing is reported from a partial read. A hidden table or column usually means the user lacks a CMDB role (sn_cmdb_editor or itil can read the rules).');
+  }
 }
 
 async function attempt(work) {
@@ -40,7 +67,7 @@ function sentValues(item, index, payloadItems) {
 }
 
 // Class to its ancestors, itself first. A class whose ancestry could not be read to the top is left out.
-async function readChains(sdk, classes) {
+export async function readChains(sdk, classes) {
   const chains = new Map();
   for (const row of await read(sdk, 'sys_db_object', `nameIN${classes.join(',')}`, CHAIN.flatMap(prefix => [`${prefix}name`, `${prefix}super_class`]), classes.length)) {
     const names = [];
@@ -63,7 +90,7 @@ const SOURCE_KEY_FIELDS = ['record', 'attribute', 'discovery_source'];
 
 // The Table API leaves out a column the caller may not read. A row missing a field we asked for
 // cannot be read as if that field were empty; callers turn the thrown error into an unknown result.
-function requireFields(table, rows, fields) {
+export function requireFields(table, rows, fields) {
   for (const row of rows) {
     const missing = fields.filter(field => !Object.hasOwn(row, field));
     if (missing.length) throw new Error(`${table} omitted ${missing.join(', ')}`);
@@ -71,18 +98,25 @@ function requireFields(table, rows, fields) {
   return rows;
 }
 
-async function readRules(sdk, classes) {
+async function readTypes(sdk, classes, fields) {
+  const rows = requireFields('sys_dictionary', await read(sdk, 'sys_dictionary', `nameIN${classes.join(',')}^elementIN${fields.join(',')}`, ['name', 'element', 'internal_type'], MAX_RULES), ['name', 'element', 'internal_type']);
+  return new Map(rows.map(row => [`${raw(row.name)}.${raw(row.element)}`, raw(row.internal_type)]));
+}
+
+export async function readRules(sdk, classes, extra = []) {
+  const fields = [...RULE_FIELDS, ...extra];
   const rows = requireFields('cmdb_reconciliation_definition',
-    await read(sdk, 'cmdb_reconciliation_definition', `active=true^applies_toIN${classes.join(',')}`, RULE_FIELDS, MAX_RULES),
-    RULE_FIELDS);
+    await read(sdk, 'cmdb_reconciliation_definition', `active=true^applies_toIN${classes.join(',')}`, fields, MAX_RULES),
+    fields);
   return rows.map(row => ({
+    ...Object.fromEntries(extra.map(field => [field, raw(row[field])])),
     sys_id: raw(row.sys_id), class: raw(row.applies_to), source: raw(row.discovery_source), priority: raw(row.priority), condition: raw(row.condition) || null,
     attributes: raw(row.attributes).split(',').map(name => name.trim()).filter(Boolean),
   }));
 }
 
-async function readSources(sdk, ids, attributes) {
-  const rows = await read(sdk, 'cmdb_datasource_last_update', `recordIN${ids.join(',')}^attributeIN${attributes.join(',')}^ORDERBYDESCupdated_on`, SOURCE_FIELDS, MAX_SOURCES);
+export async function readSources(sdk, ids, attributes = null) {
+  const rows = await read(sdk, 'cmdb_datasource_last_update', `recordIN${ids.join(',')}${attributes ? `^attributeIN${attributes.join(',')}` : ''}^ORDERBYDESCupdated_on`, SOURCE_FIELDS, MAX_SOURCES);
   // updated_on only adds a time; record, attribute and discovery_source decide the state.
   return requireFields('cmdb_datasource_last_update', rows, SOURCE_KEY_FIELDS);
 }
@@ -91,7 +125,7 @@ async function readSources(sdk, ids, attributes) {
 // is not evaluated, so where every rule at one level has a filter, the next level is listed too. Only sources ranked at the level
 // that applies may write the field; the engine holds back every other source, recorded source or not. So a value with no recorded
 // source is open to a lower-priority source only where that level ranks two or more: `ranked` is true, false, or null when a filter decides.
-function rulesFor(field, chain, rules) {
+export function rulesFor(field, chain, rules) {
   const found = [], several = level => new Set(level.map(rule => rule.source)).size > 1;
   let ranked = false;
   if (!canHaveRule(field)) return { found, ranked };
@@ -155,6 +189,18 @@ export async function addFieldPreview(sdk, items, responseItems, payloadItems) {
     if (unread.length) warnings.push(`Reconciliation rules are unknown for ${unread.join(', ')}: the parent classes could not be read.`);
   }
 
+  const sentAs = check => compared.flatMap(target => target.names.filter(name => NAME.test(name) && Object.hasOwn(target.row, name) && Object.hasOwn(target.sent, name)
+    && check(target.row[name], sentText(target.sent[name]))).map(name => ({ target, name })));
+  const names = found => unique(found.map(({ name }) => name));
+  const rewritten = sentAs((cell, sent) => raw(cell) !== sent && sameNumber(cell, sent));
+  const types = rewritten.length && tables.length ? await attempt(() => readTypes(sdk, tables, names(rewritten))) : {};
+  // One field name can have another type in another class, so the type comes from the record's own class or one it extends.
+  const typeOf = (target, name) => (chains.value?.get(target.class) || []).map(table => types.value?.get(`${table}.${name}`)).find(Boolean);
+  const untyped = names(rewritten.filter(({ target, name }) => !typeOf(target, name)));
+  if (untyped.length) warnings.push(`The column type of ${untyped.join(', ')} could not be read, so an equal number written another way, such as 1960 and 1960.0, is shown as different.`);
+  const named = names(sentAs(byName));
+  if (named.length) warnings.push(`Matched by display name only: ${named.join(', ')}. If another record has the same name, the engine may choose that one, and this preview does not show it.`);
+
   for (const target of compared) {
     const chain = rules.error ? undefined : chains.value.get(target.class);
     target.item.fields = target.names.map(field => {
@@ -165,7 +211,7 @@ export async function addFieldPreview(sdk, items, responseItems, payloadItems) {
       const { found = null, ranked = null } = chain ? rulesFor(field, chain, rules.value) : {};
       return {
         field, current, current_display: readable ? shown(target.row[field]) : null, sent,
-        differs: readable && wasSent ? current !== sent : null,
+        differs: readable && wasSent ? !sameValue(target.row[field], sent) && !(NUMBER_TYPES.includes(typeOf(target, field)) && sameNumber(target.row[field], sent)) : null,
         held_back: target.item.held_back ? target.item.held_back.includes(field) : null,
         source: null, rules: found, unprotected: ranked,
       };
@@ -218,7 +264,7 @@ export function formatFieldPreview(item) {
     return reason && !item.hasError && reason !== 'new record' ? [...held, `      Fields not compared: ${reason}`] : held;
   }
   const lines = item.fields.map(entry => {
-    const now = entry.current === null ? '(not readable)' : clip(entry.current) + (entry.current_display && entry.current_display !== entry.current ? ` (${clip(entry.current_display)})` : '');
+    const now = entry.current === null ? '(not on this record, or hidden from you)' : clip(entry.current) + (entry.current_display && entry.current_display !== entry.current ? ` (${clip(entry.current_display)})` : '');
     const change = entry.differs === false ? `${now} (already matches)` : entry.sent === null ? `${now} (not in the payload)` : `${now} → ${clip(entry.sent)}${entry.sent === '' && entry.rules?.length ? " (by default a rule's source cannot clear a value)" : ''}`;
     const state = entry.held_back ? ['held back by a reconciliation rule'] : [];
     const source = entry.source.state === 'recorded' ? `source: ${entry.source.name}${entry.source.updated_on ? ` at ${entry.source.updated_on} UTC` : ''}`

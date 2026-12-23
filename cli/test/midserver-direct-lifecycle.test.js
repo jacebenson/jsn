@@ -65,14 +65,13 @@ test('stop and restart terminate only exact install-root executables, never simi
   assert.deepEqual(transport.list(), external);
   runDirectInstallation(m, 'start', () => {}, { transport });
   assert.equal(m.state, 'prepared');
-});
 
-test('Windows exact ownership is case-insensitive, but not a suffix or path-prefix match', () => {
-  const m = { platform: 'windows', installDir: 'C:\\MID' };
+  // Windows ownership is case-insensitive, but not a suffix or path-prefix match.
+  const w = { platform: 'windows', installDir: 'C:\\MID' };
   const p = { pid: 42, identity: 'birth', executable: 'c:\\mid\\AGENT\\BIN\\WRAPPER.EXE' };
-  assert.equal(ownedDirectProcesses(m, [p]).length, 1);
-  assert.equal(ownedDirectProcesses(m, [{ ...p, executable: 'C:\\MID2\\agent\\bin\\wrapper.exe' }]).length, 0);
-  assert.throws(() => ownedDirectProcesses(m, [{ ...p, executable: 'C:\\MID\\agent\\bin\\other.exe' }]), /Unknown executable/);
+  assert.equal(ownedDirectProcesses(w, [p]).length, 1);
+  assert.equal(ownedDirectProcesses(w, [{ ...p, executable: 'C:\\MID2\\agent\\bin\\wrapper.exe' }]).length, 0);
+  assert.throws(() => ownedDirectProcesses(w, [{ ...p, executable: 'C:\\MID\\agent\\bin\\other.exe' }]), /Unknown executable/);
 });
 
 test('PID identity changes fail closed without a kill, metadata write or deletion', t => {
@@ -105,9 +104,8 @@ test('a denied census or stop, a process still running, an unknown path or a mis
     assert.equal(contents(m), before, kind);
     assert.equal(fs.existsSync(path.join(m.installDir, 'keep')), true, kind);
   }
-});
 
-test('a process that exits before identity recheck needs no kill; respawn during stop preserves files', t => {
+  // A process that exits before the identity recheck needs no kill; one that comes back during the stop keeps its files.
   const m = installation(t), p = owned(m);
   let calls = 0;
   const transport = { list: () => ++calls === 1 ? [p] : [], get: () => null, terminate: () => assert.fail('already exited') };
@@ -127,9 +125,8 @@ test('SIGINT/SIGTERM console interruption resolves prepared only after verified 
     assert.equal(result.interrupted, signal);
     assert.equal(JSON.parse(contents(m)).state, 'prepared');
   }
-});
 
-test('console exit with a live child or failed census persists uncertain and retains files', async t => {
+  // A live child, or a census that fails, leaves the state uncertain and keeps the files.
   for (const unreadable of [false, true]) {
     const m = installation(t), transport = fixture([]);
     await assert.rejects(runDirectInstallation(m, 'start', undefined, {

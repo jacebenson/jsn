@@ -358,11 +358,11 @@ if (process.argv[2] === '--jsn-describe') {
   console.log(JSON.stringify({
     name: ${JSON.stringify(name)},
     describe: 'Port tools',
-    keywords: ['port probe'],
+    keywords: ['port knock'],
     commands: [
       { invocation: 'jsn ${name} ping <host>', description: 'Reach one host' },
-      { invocation: 'jsn ${name} probe <host>', description: process.env.SN_PASSWORD || process.env.JSN_PROFILE ? 'saw the session' : 'Probe the ports of one host' },
-      { invocation: 'jsn records delete --table incident', description: 'Port probe cleanup' },
+      { invocation: 'jsn ${name} probe <host>', description: process.env.SN_PASSWORD || process.env.JSN_PROFILE ? 'saw the session' : 'Knock on the ports of one host' },
+      { invocation: 'jsn records delete --table incident', description: 'Port knock cleanup' },
     ],
   }));
 } else process.exit(3);
@@ -375,13 +375,13 @@ if (process.argv[2] === '--jsn-describe') {
     const counter = path.join(makeTempDir('jsn-ext-count-'), 'count');
     describingExtension(binDir, 'demo', counter);
 
-    const res = runJsn(['find', 'port probe', '--json'], { env: findEnv(binDir) });
+    const res = runJsn(['find', 'port knock', '--json'], { env: findEnv(binDir) });
     assert.equal(res.status, 0, res.stderr);
     const rows = results(res);
     assert.deepEqual(rows.filter((row) => row.source === 'extension'), [{
       invocation: 'jsn demo probe <host>',
       args: ['demo', 'probe', '<host>'],
-      description: 'Probe the ports of one host',
+      description: 'Knock on the ports of one host',
       help: 'jsn demo --help',
       match: 'extension',
       required: ['<host>'],
@@ -406,7 +406,7 @@ if (process.argv[2] === '--jsn-describe') {
   });
 
   // find waits at most 2 s per extension; 5 s leaves room for a cold start on a busy Windows runner.
-  it('R5-2: an extension that never answers is listed by name only, and find still exits 0 well inside 5 s', () => {
+  it('R5-2: an extension that never answers, or answers badly, is listed by name only, and find still exits 0 well inside 5 s', () => {
     const binDir = makeTempDir('jsn-ext-silent-');
     writeNodeExtension(binDir, 'x', 'setInterval(() => {}, 1000);\n');
     writeNodeExtension(binDir, 'x-ray', 'setInterval(() => {}, 1000);\n');
@@ -427,16 +427,33 @@ if (process.argv[2] === '--jsn-describe') {
       required: [],
       source: 'extension',
     });
+    {
+      // A malformed or oversized answer falls back to the name and is never an error.
+    const binDir = makeTempDir('jsn-ext-bad-');
+    writeNodeExtension(binDir, 'garbled', "console.log('Usage: jsn garbled <command>');\n");
+    writeNodeExtension(binDir, 'huge', "process.stdout.write(JSON.stringify({ describe: 'y'.repeat(200000) }) + '\\n');\n");
+    const env = findEnv(binDir);
+
+    for (const name of ['garbled', 'huge']) {
+      const res = runJsn(['find', name, '--json'], { env });
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.stderr, '');
+      assert.deepEqual(results(res).filter((row) => row.source === 'extension').map((row) => [row.invocation, row.description]),
+        [[`jsn ${name}`, `jsn-${name} on PATH; it gave no --jsn-describe answer`]]);
+    }
+    // The stand-in description is not searched.
+    assert.equal(results(runJsn(['find', 'gave', 'answer', '--json'], { env })).some((row) => row.source === 'extension'), false);
+    }
   });
 
-  it('R5-4: a second find reads the cache and does not run --jsn-describe again, but a timeout is not cached', () => {
+  it('R5-4: a second find reads the cache and does not run --jsn-describe again, a timeout is not cached, and a find with no words runs none', () => {
     const binDir = makeTempDir('jsn-ext-cache-');
     const counter = path.join(makeTempDir('jsn-ext-count-'), 'count');
     describingExtension(binDir, 'demo', counter);
     const env = findEnv(binDir);
 
-    const first = runJsn(['find', 'port probe', '--json'], { env });
-    const second = runJsn(['find', 'port probe', '--json'], { env });
+    const first = runJsn(['find', 'port knock', '--json'], { env });
+    const second = runJsn(['find', 'port knock', '--json'], { env });
     assert.equal(first.status, 0, first.stderr);
     assert.equal(second.status, 0, second.stderr);
     assert.deepEqual(results(second), results(first));
@@ -456,15 +473,14 @@ else console.log(JSON.stringify({ describe: 'Answers once warm' }));
     assert.equal(results(first)[0].description, 'jsn-slowstart on PATH; it gave no --jsn-describe answer');
     assert.equal(results(second)[0].description, 'Answers once warm');
     }
-  });
-
-  it('a bare find and a --table find run no extension, and a jsn-<name> a built-in shadows is never run or listed', () => {
+    {
+      // A bare find and a --table find run no extension, and a jsn-<name> a built-in shadows is never run or listed.
     const binDir = makeTempDir('jsn-ext-bare-');
     const counter = path.join(makeTempDir('jsn-ext-count-'), 'count');
     describingExtension(binDir, 'demo', counter);
     const env = findEnv(binDir);
 
-    for (const args of [['find', '--json'], ['find', '--table', 'incident', '--json'], ['find', 'port probe', '--table', 'incident', '--json']]) {
+    for (const args of [['find', '--json'], ['find', '--table', 'incident', '--json'], ['find', 'port knock', '--table', 'incident', '--json']]) {
       const res = runJsn(args, { env });
       assert.equal(res.status, 0, res.stderr);
       assert.equal(results(res).some((row) => row.source === 'extension'), false, args.join(' '));
@@ -476,28 +492,12 @@ else console.log(JSON.stringify({ describe: 'Answers once warm' }));
     const counter = path.join(makeTempDir('jsn-ext-count-'), 'count');
     describingExtension(binDir, 'version', counter);
 
-    const res = runJsn(['find', 'port probe', '--json'], { env: findEnv(binDir) });
+    const res = runJsn(['find', 'port knock', '--json'], { env: findEnv(binDir) });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(results(res).some((row) => row.source === 'extension'), false);
     assert.equal(fs.existsSync(counter), false, 'the shadowed program never ran');
     }
-  });
-
-  it('a malformed or oversized answer falls back to the name and is never an error', () => {
-    const binDir = makeTempDir('jsn-ext-bad-');
-    writeNodeExtension(binDir, 'garbled', "console.log('Usage: jsn garbled <command>');\n");
-    writeNodeExtension(binDir, 'huge', "process.stdout.write(JSON.stringify({ describe: 'y'.repeat(200000) }) + '\\n');\n");
-    const env = findEnv(binDir);
-
-    for (const name of ['garbled', 'huge']) {
-      const res = runJsn(['find', name, '--json'], { env });
-      assert.equal(res.status, 0, res.stderr);
-      assert.equal(res.stderr, '');
-      assert.deepEqual(results(res).filter((row) => row.source === 'extension').map((row) => [row.invocation, row.description]),
-        [[`jsn ${name}`, `jsn-${name} on PATH; it gave no --jsn-describe answer`]]);
     }
-    // The stand-in description is not searched.
-    assert.equal(results(runJsn(['find', 'gave', 'answer', '--json'], { env })).some((row) => row.source === 'extension'), false);
   });
 });
 
