@@ -122,6 +122,10 @@ SSH-user process. Credentials travel on stdin, never in local receipts or SSH
 arguments. Runtime start, instance registration Up and trust validation are
 separate facts. Teardown must stop and verify the owned runtime before deleting
 its files/resources or instance MID record; failure retains an uncertain receipt.
+Once the record is deleted too, the receipt's directory is renamed to
+`<directory>.removed-` and the first eight characters of the owner ID, so the same
+name can be added again. If the record delete fails, the same command picks up from
+there.
 
 ## Customization capture
 
