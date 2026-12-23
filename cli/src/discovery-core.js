@@ -12,12 +12,21 @@ export const bool = value => raw(value) === '' ? null : ['true', '1'].includes(r
 export const int = value => /^-?\d+$/.test(raw(value)) ? Number(raw(value)) : null;
 /** A glide_list value: comma-separated sys_ids, duplicates dropped. */
 export const listIds = value => [...new Set(raw(value).split(',').map(id => id.trim()).filter(id => SYS_ID.test(id)))];
+/** The same, or null when the reply has no such field: the Table API leaves out one that is hidden or not on the table. */
+export const sentIds = value => value === undefined ? null : listIds(value);
+export const sentText = value => value === undefined ? null : raw(value);
 export const absent = error => error?.status === 400 && /Invalid table/i.test(error?.message || '');
 
 /** What each noun reads: its table, what one record is called and the words a person uses for it. */
 export const KINDS = {
   classifiers: { table: 'discovery_classy', what: 'Discovery classifier' },
   portprobes: { table: 'discovery_port_probe', what: 'Discovery port probe' },
+  patterns: { table: 'sa_pattern', what: 'Discovery pattern' },
+  prepost: { table: 'sa_pattern_prepost_script', what: 'pattern pre or post script' },
+  customops: { table: 'sa_custom_operation', what: 'custom pattern operation' },
+  customparsers: { table: 'sa_custom_parsing_strategy', what: 'custom parsing strategy' },
+  functions: { table: 'discovery_function_def', what: 'Discovery function' },
+  behaviors: { table: 'discovery_behavior', what: 'Discovery behavior' },
 };
 
 const notInstalled = (table, cause) => new AppError(CodeNotFound, `This instance has no ${table} table, so there is nothing to read.`,
@@ -60,28 +69,30 @@ export async function listed(sdk, noun, fields, { name, query, limit, offset, wh
 /**
  * The related rows of one record. rows() returns null, never [], for a list it could not read, and notes() says why. It
  * refuses a reply holding a row the query did not ask for: the Table API drops a condition on a column it does not know.
- * slow marks a table that can be too large to sort in time: that one list is then left out, and the rest still answer.
+ * slow marks a table that can be too large to sort in time, and denied one the role that reads the record may not see:
+ * that one list is then left out, and the rest still answer.
  */
 export function relatedRows(sdk, limit) {
   const page = pageArgs({ limit });
   const missing = new Set(), cut = new Set(), unreadable = {}, warnings = [];
   return {
     limit: page.limit,
-    async rows(key, table, query, fields, belongs, { slow = false } = {}) {
+    async rows(key, table, query, fields, belongs, { slow = false, denied = false, most = page.limit } = {}) {
       let rows;
-      try { rows = await sdk.listStrict(table, params(`${query}${/ORDERBY/.test(query) ? '' : '^ORDERBYname'}^ORDERBYsys_id`, `sys_id,${fields}`, page.limit + 1)); } catch (error) {
+      try { rows = await sdk.listStrict(table, params(`${query}${/ORDERBY/.test(query) ? '' : '^ORDERBYname'}^ORDERBYsys_id`, `sys_id,${fields}`, most + 1)); } catch (error) {
         if (absent(error)) missing.add(table);
-        else if (slow && (error.timedOut || error.status >= 500)) warnings.push(`${table} was not read: ${error.message}`);
+        else if ((slow && (error.timedOut || error.status >= 500)) || (denied && error.status === 403)) warnings.push(`${table} was not read: ${error.message}`);
         else throw error;
         return null;
       }
       checked(table, rows);
       if (!rows.every(belongs)) throw malformed(`a ${table} row is not one that was asked for`);
-      if (rows.length > page.limit) cut.add(key);
-      return rows.slice(0, page.limit);
+      if (rows.length > most) cut.add(key);
+      return rows.slice(0, most);
     },
-    /** Rows by sys_id, such as a list field's. Ids past the limit are not read; an id with no row is named in unreadable. */
+    /** Rows by sys_id, such as a list field's (null when it was not sent). Ids past the limit are not read; an id with no row is named in unreadable. */
     async byId(key, table, ids, fields) {
+      if (!ids) { warnings.push(`${key} was not read: the instance did not send the field that lists them.`); return null; }
       if (ids.length > page.limit) cut.add(key);
       const wanted = ids.slice(0, page.limit);
       if (!wanted.length) return [];
@@ -92,6 +103,7 @@ export function relatedRows(sdk, limit) {
     },
     cut: key => cut.has(key),
     mark: key => cut.add(key),
+    warn: text => warnings.push(text),
     notes: () => ({ ...(cut.size ? { truncated: [...cut] } : {}), ...(missing.size ? { missing_tables: [...missing] } : {}),
       ...(Object.keys(unreadable).length ? { unreadable } : {}), ...(warnings.length ? { warnings } : {}) }),
   };

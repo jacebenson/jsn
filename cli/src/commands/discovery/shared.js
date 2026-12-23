@@ -29,10 +29,12 @@ const notes = data => [...(data.truncated ? [`Cut at --limit: ${data.truncated.j
   ...Object.entries(data.unreadable ?? {}).map(([key, ids]) => `In ${key} but not readable or gone: ${ids.join(', ')}.`), ...(data.warnings ?? [])];
 
 /** `show` for one noun: read(sdk, input, options) returns the record; lines(data) is its human text, a line or section each. */
-export function showCommand(noun, what, describe, read, lines, breadcrumbs = () => []) {
+export function showCommand(noun, what, describe, read, lines, breadcrumbs = () => [], related = true) {
   return { command: 'show <identifier>', aliases: ['get'], describe,
-    builder: y => y.positional('identifier', { type: 'string', describe: `Name or sys_id of the ${what}` })
-      .option('limit', { alias: 'l', type: 'number', default: 10, describe: 'Most rows to read for each related list, 1 to 100' }),
+    builder: y => {
+      y.positional('identifier', { type: 'string', describe: `Name or sys_id of the ${what}` });
+      return related ? y.option('limit', { alias: 'l', type: 'number', default: 10, describe: 'Most rows to read for each related list, 1 to 100' }) : y;
+    },
     handler: async (argv, app) => {
       const data = await read(app.sdk, argv.identifier, argv);
       respond(app, data, d => [...lines(d), ...notes(d)].join('\n'), `${what} ${data.name}${data.missing_tables || data.unreadable || data.warnings ? ', some related records were not read' : ''}`, breadcrumbs(data));
