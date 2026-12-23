@@ -252,7 +252,7 @@ export async function readTriggerOutputDefinitions(sdk, definitionId) {
         label: displayValue(row.label) || displayValue(row.column_label) || name,
         type: flowOutputType(row.internal_type),
         maxsize: numeric(row.max_length),
-        reference: text(row.reference) ? displayValue(row.reference) : '',
+        reference: text(row.reference),
       };
       return { id: parameter.id, name, label: parameter.label, type: parameter.type, order: numeric(row.order), reference: parameter.reference, parameter };
     })
