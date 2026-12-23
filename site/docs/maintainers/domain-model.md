@@ -1027,8 +1027,10 @@ does not apply.
   nearest one wins, also over a row an extending table holds itself. Both rules are from ServiceNow's
   [Define a dictionary override](https://www.servicenow.com/docs/r/platform-administration/table-administration-and-data-management/t_DefineADictionaryOverride.html).
   The verdict names the override and carries it as `override`. An override with no
-  base table is not counted, and the verdict says so: an instance saved one without
-  an error and it changed nothing, which the page does not cover.
+  base table, or with no attributes, is not counted, and the verdict says so: an
+  instance saved each without an error and it changed nothing, which the page does
+  not cover. `audit include|exclude` never suggests an empty value for that reason;
+  a non-empty one that carries neither attribute, or the opposite one, does the work.
 - **Inserts** are audited only on an audited table with
   `glide.sys.audit_inserts=true`. **Updates** follow the table tick.
 - **Deletes** go to `sys_audit_delete` whether or not the table is audited,
@@ -2028,7 +2030,8 @@ its progress tracker; retrieval never converts the set to a local set or changes
 its state. Preview problems (`sys_update_preview_problem`, keyed by
 `remote_update_set`) are decisions for a human: jsn reports them read-only, records
 one only through `resolve` with a named problem, an explicit `--skip` or `--accept`
-and `--yes` or `--force`, and refuses to commit while any is unresolved. Skip leaves
+and `--yes` or `--force`, and refuses to commit while any is unresolved or reads
+skipped without its update being left out of the preview. Skip leaves
 the update out of the commit; accept commits it despite the problem. Preview and
 commit verify `previewed`/`committed` by readback and report an unverified result
 as an error. Neither selects an update set or changes scope, and the proposed

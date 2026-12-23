@@ -33,9 +33,7 @@ definitions or claim to exhaust them.
 
 ### Catalog and instance configuration
 
-`cli/src/codesearch-catalog.js` is the explicit table and field catalog. Its historical
-baseline is [Jace Benson's public issue #91](https://github.com/arnoudkooi/SN-Utils/issues/91),
-not the SN Utils extension's maintained index. It covers scripts, dictionary
+`cli/src/codesearch-catalog.js` is the explicit table and field catalog. It covers scripts, dictionary
 qualifiers and defaults, UI XML/HTML, portal widgets, email, transforms, variables,
 legacy workflow definitions, workspace and UI Builder code (client scripts, script
 includes, data broker transforms, scriptlets and GraphQL brokers, screen and route
@@ -49,11 +47,9 @@ The four UI Builder page tables (`sys_ux_macroponent`, `sys_ux_screen`,
 `sys_ux_component_preset`, `sys_ux_controller_preset`) hold large JSON columns
 that are slow to scan, so a whole-catalog search leaves them out unless
 `--include-ux` is given, and says so in one line and in `data.skipped`.
-`--table` with one of them searches it on its own. The historical `programmitc_content` typo is
-corrected to `programmatic_content`. Script includes include `description`, and
-widgets include CSS. jsn deliberately does not copy the historical active-only
-filters: inactive source can still be relevant. jsn makes no universal table-schema
-claim; plugins, releases, and permissions vary.
+`--table` with one of them searches it on its own. Script includes include `description`, and
+widgets include CSS. Inactive source is included; jsn makes no universal table-schema
+claim because plugins, releases, and permissions vary.
 
 jsn checks fields as it reads them. An explicit `Cannot query field` validation
 error lets the search continue with the remaining
@@ -164,29 +160,3 @@ field names must be identifiers. Terms are literal, not regex or encoded queries
 jsn rejects carets, newlines, NUL, and `javascript:` before transport because
 encoded queries have no reliable literal escape for those controls. jsn
 JSON-escapes quotes and backslashes inside the GraphQL query string.
-
-### Verification
-
-Offline injected-transport tests and a local authenticated HTTP fixture cover
-paging, budgets, schema and access failures, configured custom fields and filters,
-read-only profiles, literal safety, occurrence counts, and every format and extraction:
-
-```sh
-cd cli
-node --test test/codesearch.test.js
-cd ..
-npm test
-npm run lint
-```
-
-The following image shows verbatim stdout from that authenticated offline
-fixture test. It is not live-instance evidence.
-
-![Offline fixture terminal output](../../static/images/codesearch-graphql-offline-fixture.png)
-
-The implementation worker does not run instance probes. Live acceptance should
-compare the same fields, term, and scope against independently paginated Table API
-reads, including the final empty GraphQL window. The operator's existing evidence
-shows why short pages cannot end paging and why `description` must be
-included when comparing script includes. Those earlier probes are protocol
-evidence, not proof that every table or this final revision passed live.
