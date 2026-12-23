@@ -41,7 +41,7 @@
 // unchanged.
 
 import { createHash } from 'node:crypto';
-import { escapeXmlText, escapeXmlAttribute, derivedSysId } from './app-build-update-set.js';
+import { escapeXmlText, escapeXmlAttribute, derivedSysId, listWrapper } from './app-build-update-set.js';
 import {
   METADATA, WRAPPED, buildMetadataLinkXml, decisionFor, defaultWrappedWarning, metadataLinkXmlPath,
 } from './app-metadata-link.js';
@@ -326,6 +326,8 @@ export function recordVerificationFields(record, app) {
     if (name === 'sys_id' || RESERVED_RECORD_FIELDS.includes(name)) continue; // emitted once, from the identity
     fields.push({ name, value: String(value) });
   }
+  // The installer drops a list that does not say which domain it is in.
+  if (record.table === 'sys_ui_list' && !record.fields?.sys_domain) fields.push({ name: 'sys_domain', value: 'global' });
   for (const [name, entry] of Object.entries(record.code ?? {})) {
     fields.push({ name, value: String(entry.text), code: true });
   }
@@ -380,9 +382,10 @@ export function buildRecordXml(record, app, { packageFields = true, placement = 
   const fields = packageFields
     ? recordVerificationFields(record, app)
     : recordVerificationFields(record, app).filter(field => field.name !== 'sys_scope' && field.name !== 'sys_update_name');
+  const list = listWrapper(record);
   const lines = [
     '<?xml version="1.0"?>',
-    `<record_update table="${escapeXmlAttribute(table)}">`,
+    ...(list ? ['<record_update>', `<${list}>`] : [`<record_update table="${escapeXmlAttribute(table)}">`]),
     ...recordElementLines(record, app, fields),
   ];
   for (const child of record.children ?? []) {
@@ -393,6 +396,7 @@ export function buildRecordXml(record, app, { packageFields = true, placement = 
       lines.push(...recordElementLines(child, app));
     }
   }
+  if (list) lines.push('</sys_ui_list>');
   lines.push('</record_update>', '');
   return lines.join('\n');
 }

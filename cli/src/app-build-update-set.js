@@ -118,9 +118,24 @@ export function escapeXmlAttribute(value) {
 export function buildRecordPayload(record, cleanups = []) {
   // Instructions first: a record's own payload may nest children of the table
   // the cleanup clears, and the platform applies the document in order.
-  const instructions = cleanups.map(buildCleanupElement).join('');
-  return `<record_update table="${escapeXmlAttribute(record.table)}">`
-    + `${instructions}${recordPayloadElements(record)}</record_update>`;
+  const body = cleanups.map(buildCleanupElement).join('') + recordPayloadElements(record);
+  const list = listWrapper(record);
+  if (list) return `<record_update><${list}>${body}</sys_ui_list></record_update>`;
+  return `<record_update table="${escapeXmlAttribute(record.table)}">${body}</record_update>`;
+}
+
+/**
+ * The element the platform wraps a list layout in, or null for any other record.
+ *
+ * A list is loaded by the table named on this element, not by its row: without
+ * it a commit writes the columns, drops the list they belong to and still
+ * reports success. The view is read from the row, so it stays blank here.
+ */
+export function listWrapper(record) {
+  if (record.table !== 'sys_ui_list') return null;
+  const attribute = name => `${name}="${escapeXmlAttribute(record.fields?.[name] ?? '')}"`;
+  return `sys_ui_list table="${escapeXmlAttribute(record.fields?.name ?? '')}" ${attribute('parent')} `
+    + `${attribute('relationship')} sys_domain="${escapeXmlAttribute(record.fields?.sys_domain || 'global')}" view=""`;
 }
 
 /**
@@ -128,10 +143,15 @@ export function buildRecordPayload(record, cleanups = []) {
  * elements in the same document (issue #764): the payload is the install unit,
  * so a nested child must not also become its own update member. Standalone
  * children never reach this function; the builder emits them separately.
+ *
+ * `apply_defaults` asks the platform to give a column the record leaves out its
+ * own default, as the package build and `now-sdk build` do. A payload the
+ * platform captures carries every column and has no need of it; without it a
+ * commit leaves those columns blank and those switches off.
  */
 function recordPayloadElements(record) {
   const table = record.table;
-  const openAttrs = ['action="INSERT_OR_UPDATE"'];
+  const openAttrs = ['action="INSERT_OR_UPDATE"', 'apply_defaults="true"'];
   if (table === 'sys_dictionary' && record.fields?.name) {
     openAttrs.push(`element="${escapeXmlAttribute(record.fields.element ?? '')}"`);
     openAttrs.push(`table="${escapeXmlAttribute(record.fields.name)}"`);
@@ -144,6 +164,8 @@ function recordPayloadElements(record) {
     if (name === 'sys_id') continue; // emitted once, from the record identity
     parts.push(`<${name}>${escapeXmlText(value)}</${name}>`);
   }
+  // A commit drops a list that does not say which domain it is in.
+  if (table === 'sys_ui_list' && !record.fields.sys_domain) parts.push('<sys_domain>global</sys_domain>');
   for (const [name, entry] of Object.entries(record.code ?? {})) {
     parts.push(`<${name}>${escapeXmlText(entry.text)}</${name}>`);
   }
@@ -220,7 +242,12 @@ function contentTerms(record) {
  * Tombstones are part of the fingerprint for the same reason a changed field
  * is: adding a delete to a project otherwise rebuilt the same set id, and the
  * target answered "already loaded" with the pre-delete payload.
+ *
+ * So is the way a record is written: a set built before `apply_defaults` and
+ * the list wrapper is repaired by building the same project again, which the
+ * target must not mistake for the set it holds.
  */
+const PAYLOAD_SHAPE = 'apply_defaults';
 export function contentFingerprint(records, tombstones = [], cleanups = []) {
   const canonical = records.map(contentTerms);
   const deletes = tombstones.map(tombstone => [tombstone.table, tombstone.sys_id, 'DELETE']);
@@ -230,7 +257,7 @@ export function contentFingerprint(records, tombstones = [], cleanups = []) {
     cleanup.table, cleanup.query, cleanup.anchor_table, cleanup.anchor_sys_id, 'delete_multiple',
   ]);
   return createHash('sha256')
-    .update(JSON.stringify([...canonical, ...deletes, ...cleanupTerms]))
+    .update(JSON.stringify([PAYLOAD_SHAPE, ...canonical, ...deletes, ...cleanupTerms]))
     .digest('hex').slice(0, 16);
 }
 

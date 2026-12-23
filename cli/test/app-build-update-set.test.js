@@ -25,6 +25,7 @@ import {
   buildAppUpdateSet, buildUpdateSetDocument, serializeUpdateSetDocument,
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
+import { buildRecordXml } from '../src/app-build-package.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { planFluentConversion } from '../src/app-convert.js';
@@ -196,7 +197,8 @@ test('builds one envelope the importer accepts, with one member per record', (t)
 test('the payload describes the record, its fields, and its script as escaped text', (t) => {
   const project = buildFixtureProject(t);
   const payload = buildRecordPayload(project.records[0]);
-  assert.match(payload, /^<record_update table="sys_script"><sys_script action="INSERT_OR_UPDATE">/);
+  // `apply_defaults`: without it a commit leaves every column the record omits blank and its switches off.
+  assert.match(payload, /^<record_update table="sys_script"><sys_script action="INSERT_OR_UPDATE" apply_defaults="true">/);
   assert.ok(payload.includes(`<sys_id>${SYS_ID_A}</sys_id>`));
   assert.ok(payload.includes('<name>Before Query</name>'));
   assert.ok(payload.includes('<active>true</active>'));
@@ -217,6 +219,15 @@ test('the payload describes the record, its fields, and its script as escaped te
   assert.equal(xml.includes('CDATA'), false, 'no CDATA in the envelope either');
   // Two levels of escaping: the payload's own `&#13;` is text in the envelope.
   assert.ok(xml.includes('&amp;#13;'), 'CR survives as a reference inside the escaped payload');
+
+  // A list is loaded by the table named on its wrapper, and dropped without a domain (dev516729).
+  const list = { sys_id: SYS_ID_A, table: 'sys_ui_list', fields: { name: 'x_1_demo_loan', view: 'Default view' } };
+  const wrapper = '<sys_ui_list table="x_1_demo_loan" parent="" relationship="" sys_domain="global" view="">';
+  const inline = document => document.replace(/^<\?xml[^>]*>/, '').replace(/>\s+</g, '><').trim();
+  for (const document of [buildRecordPayload(list), inline(buildRecordXml(list, project.app))]) {
+    assert.ok(document.startsWith(`<record_update>${wrapper}<sys_ui_list action="INSERT_OR_UPDATE" apply_defaults="true">`), document);
+    assert.ok(document.endsWith('<sys_domain>global</sys_domain></sys_ui_list></sys_ui_list></record_update>'), document);
+  }
 });
 
 test('a re-serialized envelope is byte-identical and still inspects, and script text round-trips through the parsed payload', (t) => {
