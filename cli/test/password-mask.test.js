@@ -141,11 +141,11 @@ async function savedPasswords() {
     assert.doesNotMatch(stderr, /not persisted/, args.join(' '));
     assert.notEqual(data.verified, false, args.join(' '));
   }
-  // The instance answers and keeps the old password: said, without the XML import, which would store readable text.
-  for (const args of [['update', '--sys-id', ID], ['create']]) {
+  // The instance answers and keeps the old password, or none on a create: said, without the XML import, which would store readable text.
+  for (const [args, message] of [[['update', '--sys-id', ID], /field "pass_phrase_text" was not persisted \(.*\): the instance left the password as it was/], [['create'], /field "pass_phrase_text" is a password field and reads back empty/]]) {
     const { run } = instance({ keeps: false });
     const { error, stderr } = await run('records', args[0], '--table', TABLE, ...args.slice(1), ...secret, '--strict');
-    assert.match(stderr, /field "pass_phrase_text" was not persisted \(.*\): the instance left the password as it was/);
+    assert.match(stderr, message);
     assert.doesNotMatch(stderr, /write-mode metadata/);
     assert.match(error.message, /^Strict mode: 1 field/);
   }
