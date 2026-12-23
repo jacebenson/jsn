@@ -5,7 +5,7 @@ import { boundedReads } from './bounded-reads.js';
 import { MAX_RULES, NAME, raw, read, readChains, readOrFail, readRules, requireFields, rulesFor, unique } from './cmdb-reconcile-preview.js';
 import { errAPI, errNotFoundHint, errUsage, unknownTableHint } from './errors.js';
 
-const MULTISOURCE = 'glide.identification_engine.multisource_enabled';
+export const MULTISOURCE = 'glide.identification_engine.multisource_enabled';
 const FILL_EMPTY = 'glide.reconciliation.override.null';
 const DYNAMIC_FIELDS = ['sys_id', 'applies_to', 'attributes', 'rule_type', 'condition'];
 const REFRESH_FIELDS = ['sys_id', 'applies_to', 'discovery_source', 'duration'];
@@ -14,7 +14,7 @@ const DAY = 86400;
 const list = value => raw(value).split(',').map(name => name.trim()).filter(Boolean);
 
 /** A Duration column holds its length as a date counted from 1970-01-01. */
-function secondsOf(value) {
+export function secondsOf(value) {
   const at = Date.parse(`${raw(value).trim().replace(' ', 'T')}Z`);
   return Number.isFinite(at) && at >= 0 ? at / 1000 : null;
 }
@@ -76,6 +76,8 @@ export const leavesOpen = (order, multisource) => !order.some(rule => settles(ru
 export const refreshFor = (source, chain, { refresh }) => refresh.filter(rule => rule.source === source && chain.includes(rule.class)).sort((x, y) => chain.indexOf(x.class) - chain.indexOf(y.class))[0] || null;
 
 export const pickOf = type => type.replace(/_value$/, '').replaceAll('_', ' ');
+export const inheritedRefreshNote = name => `ServiceNow does not document whether a data refresh rule on a parent class covers ${name}. This view takes it that the nearest one does.`;
+
 const levelsOf = order => unique(order.map(rule => rule.level)).map(at => order.filter(rule => rule.level === at));
 const sourcesOf = level => unique(level.filter(rule => rule.source).map(rule => rule.source)).map(source => level.find(rule => rule.source === source));
 
@@ -148,7 +150,7 @@ export function viewRules(name, chain, set, { source = null, choices = [], byAtt
   if (set.dynamic.length && set.multisource === null) warnings.push(`Dynamic rules need CMDB 360, and ${MULTISOURCE} is not set or you cannot read it, so they may do nothing here.`);
   if (set.precedence) warnings.push(`${set.precedence} active cmdb_datasource_precedence row(s) also name this class or one it extends. ServiceNow does not document how they combine with reconciliation rules, so they are not in this order.`);
 
-  if (refresh_rules.some(rule => rule.in_effect && rule.class !== name)) warnings.push(`ServiceNow does not document whether a data refresh rule on a parent class covers ${name}. This view takes it that the nearest one does.`);
+  if (refresh_rules.some(rule => rule.in_effect && rule.class !== name)) warnings.push(inheritedRefreshNote(name));
 
   let filter;
   if (source) {

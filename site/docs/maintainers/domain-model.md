@@ -440,6 +440,18 @@ warning goes with one that is used that way. It does not settle one other case e
 rule that names an attribute on a parent class, against a static rule for the whole child class.
 There the rule that names the attribute is listed as the winner.
 
+`cmdb reconciliation data <ci>` holds that order against one CI. The source that set a value is
+the latest `cmdb_datasource_last_update` row for the attribute, and each source's own value comes
+from its `cmdb_multisource_data` row: the `json` column, then the `colN` columns that
+`cmdb_multisource_column_metadata` maps to attributes. ServiceNow does not document the shape of
+that JSON, so anything but an object that names an attribute of the CI is reported as not
+readable in full. `not_from_top_source` is true or false only where the rules settle it. It is
+null where no rule covers the attribute, and null with a note where the rules do not settle it: a
+filter, a dynamic rule, no recorded update or report from a source they allow, or a refresh rule
+with no recorded update to measure. With no recorded source, the reported values decide it. A
+value from a source that ranked first and has since gone stale is not flagged, because a refresh
+rule only opens the attribute to the next update.
+
 ## CI identification rules
 
 `cmdb identifiers show <class>` reports the identification rule in force: the nearest active

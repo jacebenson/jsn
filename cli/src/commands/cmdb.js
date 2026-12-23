@@ -509,7 +509,7 @@ export function cmdbCmd(wrap) {
     builder: (yargs) => {
       return yargs
         .command(cmdbSearchCmd(wrap))
-        .command(cmdbReconciliationCmd(wrap))
+        .command(cmdbReconciliationCmd(wrap, resolveCI))
         .command(cmdbIdentifiersCmd(wrap))
         .command({
           command: 'list',
