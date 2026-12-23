@@ -494,7 +494,7 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
     const updateName = `sys_choice_${tableName}_${element}`;
     const choiceSetId = uniqueSysId(`choice-set:${updateName}`, used);
     used.add(choiceSetId);
-    const memberId = uniqueSysId(`member:sys_choice:${updateName}`, used);
+    const memberId = uniqueSysId(`jsn-app-member:${fingerprint}:sys_choice:${updateName}`, used);
     used.add(memberId);
     const setXml = `<sys_choice_set action="INSERT_OR_UPDATE">`
       + `<element>${escapeXmlText(element)}</element>`

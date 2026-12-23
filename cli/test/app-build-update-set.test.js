@@ -1308,15 +1308,16 @@ test('jsn app build ships the sys_app record whole, names the version it carries
     },
     'sys_script_include/authored': { sys_id: id(7), table: 'sys_script_include', fields: { name: 'Authored', sys_package: id(8) } },
   };
-  const rows = (spec) => {
+  const members = (spec) => {
     const root = writeAppProject(t, spec);
     const out = path.join(root, 'app.xml');
     const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', out, '--json'], {
       encoding: 'utf8', timeout: 30000, env: cliEnv(root),
     });
     assert.equal(run.status, 0, run.stdout + run.stderr);
-    return readEnvelope(fs.readFileSync(out, 'utf8')).members.flatMap(member => recordRows(member.fields.payload));
+    return readEnvelope(fs.readFileSync(out, 'utf8')).members;
   };
+  const rows = spec => members(spec).flatMap(member => recordRows(member.fields.payload));
   const owners = list => Object.fromEntries(list.map(row => [row.sys_id[0], [row.table, row.sys_package, row.sys_scope]]));
 
   const scoped = rows({ appYaml: versionedAppJs('1.1.0'), records, code: {} }).filter(row => row.table !== 'sys_choice_set');
@@ -1330,6 +1331,12 @@ test('jsn app build ships the sys_app record whole, names the version it carries
     6: ['sys_ui_element', [APP_SYS_ID], [APP_SYS_ID]],
     7: ['sys_script_include', [id(8)], [APP_SYS_ID]], // a value in the record file is the author's
   });
+
+  // The import refuses a set holding any member the target already has, so a changed build shares none with the last one.
+  const ids = version => members({ appYaml: versionedAppJs(version), records: { ...records, 'sys_app/demo-app': { ...APP_ROW, fields: { ...APP_ROW.fields, version } } }, code: {} }).map(member => member.fields.sys_id);
+  const [first, second] = [ids('1.1.0'), ids('1.2.0')];
+  assert.equal(first.length, second.length);
+  assert.deepEqual(second.filter(member => first.includes(member)), []);
 
   const { 'sys_app/demo-app': _app, 'sys_script_include/authored': _authored, ...plain } = records;
   const appYaml = DEFAULT_APP_JS.replace('"x_1_demo"', '"global"').replace(/,\s*"sys_id": "[^"]+"/, '');
