@@ -8,12 +8,12 @@ import { confirmFlag, isConfirmed, isGeneratedDescription, formatRecordForDispla
 import { getActiveProfile } from '../config.js';
 import { resolveRuntimePreferences, renderUpdateSetName, currentTestingGuidance } from '../preferences.js';
 import { FormatAuto } from '../output.js';
-import { getCurrentApplication, getCurrentUpdateSet, readEffectiveUpdateSet, requireCurrentUserSysId, setCurrentApplication, setCurrentUpdateSet } from '../context.js';
-import { errAPI, errUsage, errUsageHint, errConfirmationRequired } from '../errors.js';
+import { ensureCurrentUpdateSet, getCurrentApplication, getCurrentUpdateSet, readEffectiveUpdateSet, requireCurrentUserSysId, setCurrentApplication, setCurrentUpdateSet } from '../context.js';
+import { CodeUsage, errAPI, errUsage, errUsageHint, errConfirmationRequired } from '../errors.js';
 import { resolveScope } from './scopes.js';
 import { unwrapSysId } from '../resolve-record.js';
 import { assertNoUnresolvedProblems, DEFAULT_OPERATION_TIMEOUT_MS, problemLines } from '../update-set-apply.js';
-import { planProblemDecision, readDecision, recordProblemDecision } from '../update-set-resolve.js';
+import { assertSkipsHold, planProblemDecision, readDecision, recordProblemDecision } from '../update-set-resolve.js';
 import { currentSelectionCommand } from '../current-selection.js';
 import { commandWith } from '../mutation-context.js';
 import { recallPreviousSet, rememberPreviousSet } from '../previous-update-set.js';
@@ -312,7 +312,9 @@ async function commitOrderedUpdateSets(argv, app, identifiers) {
     const previewProblems = await app.sdk.listUpdateSetPreviewProblems(sysID);
     try {
       assertNoUnresolvedProblems(previewProblems);
+      await assertSkipsHold(app.sdk, previewProblems);
     } catch (error) {
+      if (error.code !== CodeUsage) throw error;
       throw errUsage(`Refusing the ordered commit: "${name}" has not previewed clean.\n${error.message}`);
     }
     targets.push({ sys_id: sysID, name, preview_problems: previewProblems.count });
@@ -420,20 +422,17 @@ async function fetchUpdateSetById(app, sysID) {
 async function previousUpdateSet(app, effective) {
   const record = await fetchUpdateSetById(app, effective.sys_id);
   const previous = { name: record ? getStringField(record, 'name') : effective.name, sys_id: effective.sys_id };
-  const goBack = Boolean(effective.sys_id) && !['complete', 'ignore'].includes(rawState(record)) && String(record?.is_default?.value ?? record?.is_default) !== 'true';
+  const goBack = Boolean(record) && !['complete', 'ignore'].includes(rawState(record)) && String(record?.is_default?.value ?? record?.is_default) !== 'true';
   return { previous, goBack };
 }
 /** Whether the session still has this set selected; a selection that cannot be read only leaves the note out. */
 const stillCurrent = (app, sysID) => readEffectiveUpdateSet(app.sdk).then(effective => effective.sys_id === sysID, () => false);
 const NEXT_SET = 'Select the set to work in next: jsn updatesets set <set>. create and set report the one that was current before as previous_update_set.';
-/**
- * Select a set and, first, its application: selecting a scope can reset the capture set, and can also bring this
- * set back, in which case the picker refuses a PUT naming it.
- */
+/** Select a set and, first, its application: selecting a scope can reset the capture set, and can also bring this set back. */
 async function selectUpdateSet(app, scopeSysId, sysID) {
   const userSysID = await requireCurrentUserSysId(app.sdk);
   if (scopeSysId) await setCurrentApplication(app.sdk, userSysID, scopeSysId);
-  if (!scopeSysId || (await readEffectiveUpdateSet(app.sdk)).sys_id !== sysID) await setCurrentUpdateSet(app.sdk, userSysID, sysID);
+  await ensureCurrentUpdateSet(app.sdk, userSysID, sysID);
 }
 /**
  * After completing the selected set, go back to the one that was current before `create`, when jsn created this set
@@ -1358,7 +1357,8 @@ export function updateSetsCmd(wrap) {
             .positional('name', { type: 'string', array: true, describe: 'Retrieved update set name or sys_id; several with --ordered' })
             .option('ordered', { type: 'boolean', describe: 'Commit every set in the given order with one CICD commitMultiple request' })
             .option('yes', { type: 'boolean', describe: 'Confirm applying the update set(s) to the selected target' })
-            .option('timeout', { type: 'number', describe: 'Seconds to wait for the commit tracker (default 600)' }),
+            .option('timeout', { type: 'number', describe: 'Seconds to wait for the commit tracker (default 600)' })
+            .epilogue('ServiceNow commits by the proposed action on each previewed update, not by the status of its problem. A problem marked skipped whose update would still be committed stops the commit before anything is sent.'),
           handler: wrap(async (argv, app) => {
             const identifiers = (Array.isArray(argv.name) ? argv.name : [argv.name])
               .map((value) => String(value ?? '').trim())
@@ -1385,6 +1385,7 @@ export function updateSetsCmd(wrap) {
             }
             const previewProblems = await app.sdk.listUpdateSetPreviewProblems(sysID);
             assertNoUnresolvedProblems(previewProblems);
+            await assertSkipsHold(app.sdk, previewProblems);
             const question = `Commit retrieved update set "${name}" (${previewProblems.count} preview problem(s), none unresolved) to ${app.getEffectiveInstance()}? This applies its changes to the instance.`;
             if (!await confirmUpdateSetMutation(argv, app, question, ['updatesets', 'commit', sysID, '--yes'])) return;
             const progress = await app.sdk.commitUpdateSet(sysID, { timeoutMs: timeoutFrom(argv) });
@@ -1560,14 +1561,16 @@ export function updateSetsCmd(wrap) {
               throw errUsage(`Cannot set "${name}" as current — update set is ${stateRaw === 'ignore' ? 'ignored' : 'complete'}.\nView it instead: jsn updatesets show "${name}"`);
             }
             // The picker refuses a PUT naming the set it already has selected
-            // (400 "Cannot set update set as current"), so that case is a no-op. It names no
+            // (400 "Cannot set update set as current"), so that case is a no-op when the saved
+            // preference, where the next session starts, names it too. It names no
             // previous set: that one is unknown here, and this set would hide the one create named.
-            const effective = await readEffectiveUpdateSet(app.sdk);
-            if (effective.sys_id === sysID) {
+            let before = await readEffectiveUpdateSet(app.sdk);
+            if (before.sys_id === sysID) before = await getCurrentUpdateSet(app.sdk, await requireCurrentUserSysId(app.sdk));
+            if (before?.sys_id === sysID) {
               app.ok({ update_set: name, sys_id: sysID, already_current: true, note: UPDATE_SET_SESSION_NOTE }, { summary: `Update set "${name}" is already current; nothing changed.\n${UPDATE_SET_SESSION_NOTE}` });
               return;
             }
-            const { previous, goBack } = await previousUpdateSet(app, effective);
+            const { previous, goBack } = before?.sys_id ? await previousUpdateSet(app, before) : {};
             const scopeSysId = updateSetApp?.value || (typeof updateSetApp === 'string' ? updateSetApp : '');
             let scopeNote = '', scope;
             if (scopeSysId) {
@@ -1577,8 +1580,8 @@ export function updateSetsCmd(wrap) {
             }
             await selectUpdateSet(app, scopeSysId, sysID);
 
-            app.ok({ update_set: name, sys_id: sysID, already_current: false, ...(scope ? { scope } : {}), previous_update_set: previous, ...(goBack ? { switch_back: switchBack(previous).cmd } : {}), note: `${goBack ? `${switchBackNote(previous)} ` : ''}${UPDATE_SET_SESSION_NOTE}` }, {
-              summary: `Current update set: ${name}${scopeNote} (was "${previous.name}")\n${UPDATE_SET_SESSION_NOTE}`,
+            app.ok({ update_set: name, sys_id: sysID, already_current: false, ...(scope ? { scope } : {}), ...(previous ? { previous_update_set: previous } : {}), ...(goBack ? { switch_back: switchBack(previous).cmd } : {}), note: `${goBack ? `${switchBackNote(previous)} ` : ''}${UPDATE_SET_SESSION_NOTE}` }, {
+              summary: `Current update set: ${name}${scopeNote}${previous ? ` (was "${previous.name}")` : ''}\n${UPDATE_SET_SESSION_NOTE}`,
               breadcrumbs: goBack ? [switchBack(previous)] : [],
             });
           }),

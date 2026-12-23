@@ -18,7 +18,8 @@
 //
 // Nothing here resolves, ignores, or skips a preview problem. A human decides
 // those, in ServiceNow or one at a time through update-set-resolve.js; jsn
-// reports them and refuses to commit while unresolved problems remain.
+// reports them and refuses to commit while unresolved problems remain, or while a
+// skipped one's update would still be committed.
 import { AppError, CodeAPI, CodeUsage, errUsage } from './errors.js';
 
 // sn_cicd progress statuses (same vocabulary as commands/atf.js).
