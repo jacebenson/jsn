@@ -8,9 +8,14 @@ import { validateMidInstallDirectory } from './midserver-setup.js';
 import { buildMidZipUrl } from './midserver-direct.js';
 
 const FILE = '.jsn-mid-linux-remote.json';
+const PHASES = new Set(['initialization', 'account', 'validate', 'reserve-directory', 'download', 'inspect-archive', 'extract', 'vendor-contract', 'configure', 'verify-ownership', 'start-process', 'stop-process', 'remove-files', 'read-logs']);
 // Static program only in argv; all deployment data and credentials travel on stdin.
+// A failure prints its phase and any HTTP status to stderr, never the exception text, which could hold a path or a value.
 const PROGRAM = String.raw`
-import os,sys,json,stat,platform,shutil,subprocess,time,zipfile,urllib.request,hashlib,re,xml.etree.ElementTree as ET
+import os,sys,json,stat,platform,shutil,subprocess,time,zipfile,urllib.request,urllib.error,hashlib,re,xml.etree.ElementTree as ET
+phase='initialization'
+def failed(kind,error,trace): sys.stderr.write('JSN_PHASE_FAILED:'+phase+(':'+str(error.code) if isinstance(error,urllib.error.HTTPError) else '')+'\n')
+sys.excepthook=failed
 p=json.load(sys.stdin)
 def fail(): raise RuntimeError('Remote native MID safety check failed')
 def result(v): print('JSN_RESULT:'+json.dumps(v))
@@ -53,8 +58,9 @@ def launcher(action):
   value=open(pidfile).read().strip()
   if not re.fullmatch('[1-9][0-9]*',value) or int(value) not in processes(): fail()
  subprocess.run(['sh','bin/mid.sh',action],cwd=os.path.join(p['remoteDirectory'],'agent'),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=90,start_new_session=True)
+phase='account'
 if platform.system()!='Linux' or platform.machine() not in ['x86_64','amd64'] or os.getuid()==0: fail()
-action=p['action']; d=p.get('remoteDirectory')
+action=p['action']; d=p.get('remoteDirectory'); phase='validate'
 if action=='prepare':
  home=os.path.expanduser('~'); ancestors(home)
  if os.lstat(home).st_uid!=os.getuid(): fail()
@@ -74,7 +80,7 @@ elif action=='install':
  ancestors(nearest)
  if os.lstat(nearest).st_uid!=os.getuid(): fail()
  if shutil.disk_usage(nearest).free<3*1024**3: fail()
- os.umask(0o077)
+ phase='reserve-directory'; os.umask(0o077)
  if not os.path.exists(parent): os.makedirs(parent,mode=0o700)
  private(parent); ancestors(parent)
  if shutil.disk_usage(parent).free<3*1024**3: fail()
@@ -85,7 +91,7 @@ elif action=='install':
  class NoRedirect(urllib.request.HTTPRedirectHandler):
   def redirect_request(self,*args): fail()
  opener=urllib.request.build_opener(NoRedirect)
- total=0; digest=hashlib.sha256()
+ total=0; digest=hashlib.sha256(); phase='download'
  with opener.open(p['archiveURL'],timeout=600) as source,open(archive,'xb') as dest:
   while True:
    chunk=source.read(1024*1024)
@@ -93,6 +99,7 @@ elif action=='install':
    total+=len(chunk)
    if total>1024**3: fail()
    digest.update(chunk); dest.write(chunk)
+ phase='inspect-archive'
  with zipfile.ZipFile(archive) as z:
   entries=z.infolist(); seen=set(); expanded=0
   if len(entries)>20000: fail()
@@ -102,19 +109,20 @@ elif action=='install':
    if n.rstrip('/') in seen: fail()
    seen.add(n.rstrip('/')); expanded+=e.file_size
    if expanded>2*1024**3: fail()
+  phase='extract'
   for e in entries:
    dest=os.path.join(d,e.filename)
    if e.is_dir(): os.makedirs(dest,mode=0o700,exist_ok=True); continue
    os.makedirs(os.path.dirname(dest),mode=0o700,exist_ok=True)
    with z.open(e) as source,open(dest,'xb') as target: shutil.copyfileobj(source,target,1024*1024)
    os.chmod(dest,0o700 if (e.external_attr>>16)&0o111 else 0o600)
- agent=os.path.join(d,'agent')
+ agent=os.path.join(d,'agent'); phase='vendor-contract'
  for name in ['config.xml','conf/wrapper.conf','conf/wrapper-override.conf','bin/mid.sh','bin/wrapper-linux-x86-64','jre/bin/java']:
   if not os.path.isfile(os.path.join(agent,name)): fail()
  wrapper=open(os.path.join(agent,'conf/wrapper.conf')).read()
  script=open(os.path.join(agent,'bin/mid.sh')).read()
  if 'wrapper.java.command=jre/bin/java' not in wrapper or 'wrapper-override.conf' not in wrapper or 'SERVICE_MANAGEMENT_TOOL' not in script: fail()
- config=os.path.join(agent,'config.xml'); tree=ET.parse(config,parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))); root=tree.getroot()
+ phase='configure'; config=os.path.join(agent,'config.xml'); tree=ET.parse(config,parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))); root=tree.getroot()
  if root.tag!='parameters': fail()
  for key,value in {'url':p['instanceURL']+'/','name':p['name'],'mid.instance.username':p['username'],'mid.instance.password':p['password']}.items():
   nodes=[e for e in root.findall('parameter') if e.get('name')==key]
@@ -127,22 +135,25 @@ elif action=='install':
  with open(os.path.join(agent,'bin/mid.shconf_override'),'a') as f: f.write('\nAPP_NAME="'+token+'"\nAPP_LONG_NAME="ServiceNow MID '+token+'"\nSERVICE_MANAGEMENT_TOOL=initd\n')
  os.unlink(archive); result(dict(installed=True,archiveSha256=digest.hexdigest(),status='stopped'))
 else:
- owned()
+ phase='verify-ownership'; owned()
  if action=='start':
+  phase='start-process'
   if processes(): fail()
   launcher('start'); time.sleep(2)
   if not processes(): fail()
  elif action=='stop':
+  phase='stop-process'
   if processes(): launcher('stop')
   for attempt in range(60):
    if not processes(): break
    time.sleep(1)
   if processes(): fail()
  elif action=='remove':
+  phase='remove-files'
   if processes(): fail()
   safe_tree(); shutil.rmtree(d); result(dict(removed=True)); sys.exit(0)
  elif action=='logs':
-  safe_tree()
+  phase='read-logs'; safe_tree()
   directory=os.path.join(d,'agent','logs'); candidates=[]
   if os.path.isdir(directory):
    for n in os.listdir(directory):
@@ -164,7 +175,13 @@ function remote(target, payload, { run = execFileSync, timeout = 30000 } = {}) {
   const command = `python3 -c 'import base64;exec(base64.b64decode("${encoded}"))'`;
   let output;
   try { output = String(run('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'RemoteCommand=none', '-o', 'RequestTTY=no', '--', target, command], { input: JSON.stringify(payload), timeout, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] })); }
-  catch { throw new Error('Remote Linux MID operation failed; Python 3 and a non-root Linux x64 account are required. Inspect owned installation before retrying.'); }
+  catch (error) {
+    const [, phase, status] = String(error.stderr || '').split(/\r?\n/).map(line => /^JSN_PHASE_FAILED:([a-z-]+)(?::(\d{3}))?$/.exec(line)).findLast(Boolean) || [];
+    const known = PHASES.has(phase);
+    const failure = new Error(`Remote Linux MID operation failed${known ? ` during ${phase}${status ? ` (HTTP ${status})` : ''}` : ''}${!known || phase === 'account' ? '; Python 3 and a non-root Linux x64 account are required' : ''}. Inspect owned installation before retrying.`);
+    if (known) failure.phase = phase;
+    throw failure;
+  }
   const line = output.split(/\r?\n/).findLast(value => value.startsWith('JSN_RESULT:'));
   try { if (!line) throw new Error(); return JSON.parse(line.slice(11)); }
   catch { throw new Error('Remote Linux MID returned no verified result'); }
@@ -203,7 +220,7 @@ export function installLinuxRemoteMidServer({ directory, releaseName, username, 
     const result = remote(m.target, { ...m, action: 'install', archiveURL, username, password }, { ...options, timeout: 1200000 });
     if (!result.installed || !/^[a-f0-9]{64}$/i.test(result.archiveSha256 || '')) throw new Error('Installation unverified');
     Object.assign(m, { state: 'installed', releaseName, archiveSha256: result.archiveSha256 }); save(directory, m); return m;
-  } catch (error) { m.state = 'uncertain'; save(directory, m); throw error; }
+  } catch (error) { m.state = 'uncertain'; m.failedPhase = error.phase; save(directory, m); throw error; }
 }
 function operation(action, { directory, ...options }) {
   const m = load(directory);
@@ -211,8 +228,8 @@ function operation(action, { directory, ...options }) {
     const result = remote(m.target, { ...m, action }, { ...options, timeout: action === 'start' || action === 'stop' ? 180000 : 30000 });
     if ((action === 'start' && result.status !== 'running') || (action === 'stop' && result.status !== 'stopped')) throw new Error('Runtime state unverified');
     if (action === 'remove' && result.removed !== true) throw new Error('Removal unverified');
-    m.state = action === 'remove' ? 'removed' : result.status; save(directory, m); return { ...m, ...result };
-  } catch (error) { m.state = 'uncertain'; save(directory, m); throw error; }
+    delete m.failedPhase; m.state = action === 'remove' ? 'removed' : result.status; save(directory, m); return { ...m, ...result };
+  } catch (error) { m.state = 'uncertain'; m.failedPhase = error.phase; save(directory, m); throw error; }
 }
 export const inspectLinuxRemoteMidServer = options => operation('inspect', options);
 export const startLinuxRemoteMidServer = options => operation('start', options);

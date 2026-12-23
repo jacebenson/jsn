@@ -2,13 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createYamlWorkflowMock, failure, json, IDS } from './helpers/yaml-workflow-mock.js';
 import { quoteShellArg } from '../src/helpers.js';
+import { isMutationCommand } from '../src/mutations.js';
 
 const yaml = createRequire(new URL('../package.json', import.meta.url))('js-yaml');
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
@@ -418,8 +420,15 @@ test('8-scoped-app-lifecycle scenario: BLOCKED prerequisite gate plus local init
 });
 
 test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-only IRE preview payload', async t => {
-  let mock, reply, deniedTable, omittedRuleColumn, omittedSourceColumn;
+  let mock, reply, answer, attached, deniedTable, omittedRuleColumn, omittedSourceColumn;
   const route = req => {
+    if (answer && req.pathname === '/api/now/table/ecc_queue') {
+      if (req.method === 'POST') mock.add('ecc_queue', { ...req.json(), sys_id: 'b1'.repeat(16), state: 'ready' });
+      const rows = req.method === 'POST' ? mock.table('ecc_queue').at(-1) : req.query.includes('^NQresponse_to=') ? [...mock.table('ecc_queue'), answer] : mock.table('ecc_queue');
+      return json({ result: rows });
+    }
+    if (attached && req.pathname === '/api/now/attachment') return json({ result: [{ sys_id: 'd1'.repeat(16), table_sys_id: answer.sys_id, file_name: 'ecc_queue.xml', size_bytes: String(attached.length) }] });
+    if (attached && req.pathname === `/api/now/attachment/${'d1'.repeat(16)}/file`) return new Response(attached);
     if (deniedTable && req.pathname === `/api/now/table/${deniedTable}`) return failure(403, 'Denied by ACL');
     if (omittedRuleColumn && req.method === 'GET' && req.pathname === '/api/now/table/cmdb_reconciliation_definition') {
       const match = req.query.match(/applies_toIN([^^]+)/);
@@ -445,7 +454,13 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
     if (req.method === 'POST' && req.pathname === '/api/now/identifyreconcile') return failure(500, 'write endpoint must not be called');
     return undefined;
   };
-  mock = await createYamlWorkflowMock(t, { route });
+  // A refusal ends the process, so refused runs go to a child whose read-only profile points at a server that counts what arrives.
+  let arrived = 0;
+  const server = http.createServer((request, response) => { arrived++; response.writeHead(500).end(); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const profile = { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', skip_confirmations: true, read_only: false };
+  mock = await createYamlWorkflowMock(t, { route, profiles: { fixture: profile, locked: { ...profile, instance_url: `http://127.0.0.1:${server.address().port}`, read_only: true } } });
   // YAML: .github/scripts/acceptance/yaml-demo/10-mid-ecc-discovery-ire/scenario.yaml
   const context = await mock.run(['scopes', 'current']);
   assert.equal(context.exit, 0, context.stderr);
@@ -467,6 +482,66 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   assert.equal(query.length, 1);
   assert.deepEqual(query[0].json(), payload);
   assert.equal(mock.writes().filter(req => req.pathname !== '/api/now/identifyreconcile/query').length, 0, 'IRE preview writes no records');
+  // The preview is a read, so a read-only profile runs it; either flag that would write is refused before any request.
+  const posted = mock.writes().length;
+  const lockedPreview = await mock.run(['cmdb', 'reconcile', payloadPath], { profile: 'locked' });
+  assert.equal(lockedPreview.exit, 0, lockedPreview.stdout + lockedPreview.stderr);
+  assert.deepEqual([lockedPreview.envelope.data.dry_run, lockedPreview.envelope.data.written], [true, false]);
+  assert.deepEqual(mock.writes().slice(posted).map(req => req.pathname), ['/api/now/identifyreconcile/query']);
+  assert.deepEqual([{}, { yes: false }, { source: 'ServiceNow' }, { yes: true }, { force: true }, { yes: false, force: true }].map(flags => isMutationCommand({ _: ['cmdb', 'reconcile'], ...flags })), [false, false, false, true, true, true]);
+  for (const flags of [['--yes'], ['--no-yes', '--force']]) {
+    const refused = await new Promise(resolve => execFile(process.execPath, [path.join(REPO, 'cli/bin/jsn.js'), '--profile', 'locked', 'cmdb', 'reconcile', payloadPath, ...flags, '--json'], { timeout: 20000 }, (error, stdout) => resolve({ exit: error?.code, stdout })));
+    assert.deepEqual([refused.exit, JSON.parse(refused.stdout).code], [1, 'read_only'], flags.join(' '));
+  }
+  assert.equal(arrived, 0, 'a refused reconcile sends nothing');
+
+  // A probe answer: piped with no format option the reply gives its size and the command that saves it; a named format, --full, --get and --out keep all of it.
+  {
+    const MID = 'a1'.repeat(16), OUTPUT = 'b1'.repeat(16), INPUT = 'c1'.repeat(16);
+    mock.add('ecc_agent', { sys_id: MID, name: 'worker1', status: 'Up', validated: 'true' });
+    const probe = ['midservers', 'execute', 'worker1', '--topic', 'HorizontalDiscoveryProbe', '--source', '192.0.2.10', '--skip-sensor', '--interval', '250'];
+    const collect = ['midservers', 'result', OUTPUT], piped = { json: false };
+    const answerWith = (body, error_string = '') => { answer = { sys_id: INPUT, queue: 'input', response_to: OUTPUT, state: 'processed', error_string, payload: `<results><result>${body}</result></results>` }; };
+    const long = 'x'.repeat(10000), expected = { mid_server: 'worker1', topic: 'HorizontalDiscoveryProbe', source: '192.0.2.10', output_sys_id: OUTPUT, input_sys_id: INPUT, state: 'processed', error: '', stdout: '', stderr: '' };
+    const url = `https://fixture.invalid/ecc_queue.do?sys_id=${INPUT}`;
+    answerWith(`<output>${long}</output>`);
+    const executed = await mock.run(probe, piped), queued = mock.table('ecc_queue').length;
+    const collected = await mock.run(collect, piped);
+    for (const reply of [executed, collected]) {
+      assert.equal(reply.exit, 0, reply.stdout + reply.stderr);
+      assert.ok(Buffer.byteLength(reply.stdout) < 1024, `${Buffer.byteLength(reply.stdout)} bytes`);
+      assert.deepEqual(reply.envelope, { ok: true, data: { ...expected, payload_bytes: Buffer.byteLength(answer.payload), url }, notice: `Whole answer: jsn midservers result ${OUTPUT} --out <file> --profile fixture` });
+    }
+    assert.deepEqual((await mock.run(collect)).envelope, { ok: true, data: { ...expected, payload: answer.payload, url } });
+    assert.equal((await mock.run([...collect, '--full'], piped)).data.payload, answer.payload);
+    assert.equal((await mock.run([...collect, '--get', 'data.payload'], piped)).envelope, answer.payload);
+    const saved = path.join(mock.directory, 'answer.json');
+    assert.equal((await mock.run([...collect, '--out', saved], piped)).exit, 0);
+    assert.equal(JSON.parse(fs.readFileSync(saved, 'utf8')).data.payload, answer.payload, 'the command the notice names saves the whole answer');
+    // Output that fits is still there to read; output that does not is left out by name, never cut in place.
+    answerWith('<stdout>host-a</stdout><stderr>none</stderr>');
+    const small = (await mock.run(collect, piped)).data;
+    assert.deepEqual([small.stdout, small.stderr, small.payload_bytes], ['host-a', 'none', Buffer.byteLength(answer.payload)]);
+    answerWith(`<stdout>é${long}</stdout><stderr>${long}</stderr>`, long);
+    const large = await mock.run(collect, piped);
+    assert.ok(Buffer.byteLength(large.stdout) < 1024, `${Buffer.byteLength(large.stdout)} bytes`);
+    assert.deepEqual([large.data.stdout, large.data.stdout_bytes, large.data.stderr, large.data.stderr_bytes], [undefined, 10002, undefined, 10000]);
+    assert.match(large.data.error, /^x{100,}…$/);
+    assert.equal(mock.table('ecc_queue').length, queued, 'collecting an answer queues nothing');
+    // Sensors delete an attached answer once they have processed it, so a short reply could name an answer that is already gone.
+    answerWith(`<output>${long}</output>`);
+    attached = answer.payload;
+    answer.payload = '<see_attachment/>';
+    assert.equal((await mock.run(probe.filter(arg => arg !== '--skip-sensor'), piped)).data.payload, attached);
+    assert.deepEqual([(await mock.run(probe, piped)).data].map(data => [data.payload, data.payload_bytes]), [[undefined, attached.length]]);
+    attached = undefined;
+    answerWith(`<stdout>é${long}</stdout>`);
+    // Command is a shell command's own output, which the caller asked for.
+    mock.table('ecc_queue').length = 0;
+    const command = await mock.run(['midservers', 'execute', 'worker1', '--command', 'hostname', '--interval', '250'], piped);
+    assert.deepEqual([command.data.payload, command.data.stdout, command.data.payload_bytes, command.envelope.notice], [answer.payload, `é${long}`, undefined, undefined]);
+    answer = undefined;
+  }
 
   // Field preview: one server whose rules, recorded sources and held back fields differ per field, beside a record the reply says nothing more about.
   const WEB = '1'.repeat(32), DB = '2'.repeat(32), OLD_OWNER = '3'.repeat(32), NEW_OWNER = '4'.repeat(32);
