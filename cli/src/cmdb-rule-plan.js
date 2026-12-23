@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import { boundedReads } from './bounded-reads.js';
 import { NAME, raw, read, requireFields, unique } from './cmdb-reconcile-preview.js';
+import { durationText, secondsOf } from './cmdb-reconciliation.js';
 import { AppError, CodeAPI, CodeUsage, errUsage, errUsageHint } from './errors.js';
 import { readWriteContext } from './intended-context.js';
 import { needsApproval, selectionProblems } from './mutation-context.js';
@@ -26,6 +27,14 @@ const TYPES = {
   integer: { store: value => (value === '' ? '' : /^-?\d{1,9}$/.test(String(value)) ? String(Number(value)) : null), show: value => (value === '' ? null : Number(value)), wants: 'a whole number', same: (x, y) => (x === '' || y === '' ? x === y : Number(x) === Number(y)) },
   list: { store: value => (typeof value === 'string' || (Array.isArray(value) && value.every(name => typeof name === 'string')) ? names(value).join(',') : null), show: names, wants: 'a list of column names', max: 512, same: (x, y) => names(x).join() === names(y).join() },
 };
+// A Duration column is stored as a date counted from 1970-01-01.
+const PERIOD = /^(?:(\d{1,5})d)?\s*(?:(\d{1,6})h)?\s*(?:(\d{1,7})m)?\s*(?:(\d{1,8})s)?$/;
+TYPES.duration = { wants: 'a period such as 7d, 12h, 1d 12h or 0', show: value => (secondsOf(value) === null ? null : durationText(secondsOf(value))), say: value => durationText(secondsOf(value)), same: (x, y) => secondsOf(x) === secondsOf(y),
+  store: value => {
+    if (value === '') return '';
+    const text = String(value).trim(), parts = text === '0' ? [0, 0, 0, 0, 0] : text && PERIOD.exec(text);
+    return parts ? new Date([86400, 3600, 60, 1].reduce((sum, unit, i) => sum + unit * Number(parts[i + 1] || 0), 0) * 1000).toISOString().slice(0, 19).replace('T', ' ') : null;
+  } };
 export const say = (type, value) => JSON.stringify((TYPES[type]?.say || (text => text))(value));
 export const same = (type, x, y) => (TYPES[type].same || ((a, b) => a === b))(x, y);
 

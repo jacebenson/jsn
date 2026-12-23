@@ -1,13 +1,35 @@
+import { exportReconciliation, planReconciliation, planReconciliationRemoval, writeReconciliation } from '../cmdb-reconciliation-apply.js';
 import { formatReconciliation, showReconciliation } from '../cmdb-reconciliation.js';
 import { formatReconciliationData, showReconciliationData } from '../cmdb-reconciliation-data.js';
 import { DEFAULT_LIMIT, MAX_SAMPLE, describe, formatRecompute, itemsText, knownOnly, planRecompute, previewRecompute, recomputeRequest, refusal, sampleText, startRecompute } from '../cmdb-reconciliation-recompute.js';
 import { errUsage } from '../errors.js';
 import { checkWriteFields } from '../field-check.js';
-import { confirmAction, confirmDelete, confirmFlag, parseFieldPairs, quoteShellArg } from '../helpers.js';
+import { confirmAction, confirmDelete, confirmFlag, parseFieldPairs } from '../helpers.js';
+import { connectionOf, plural, ruleVerbs } from './cmdb-rule-verbs.js';
 
-const connectionFlag = argv => (argv.profile ? ` --profile ${quoteShellArg(argv.profile)}` : argv.instance ? ` --instance ${quoteShellArg(argv.instance)}` : '');
+const FAMILY = {
+  name: 'reconciliation', noun: 'reconciliation rules', rows: 'rules', keys: '"class", "rules" (static), "dynamic_rules" and "refresh_rules"',
+  show: showReconciliation, format: formatReconciliation, plan: planReconciliation, write: writeReconciliation, planRemoval: planReconciliationRemoval, remove: writeReconciliation,
+  exportNote: 'Only rules on the class itself are written. Rules it inherits stay with the class that owns them.',
+  planNote: `A refresh period is written as 7d, 12h, 1d 12h or 0. A row of each list, with every column it takes:
+  rules: {"discovery_source":"ServiceNow","priority":100,"attributes":"os,ram","null_update":"","condition":"","active":true}
+  dynamic_rules: {"rule_type":"most_reported","attributes":"cpu_name","condition":"","active":true}
+  refresh_rules: {"discovery_source":"ServiceNow","duration":"7d","active":true}`,
+  applyNote: ' plan --help shows a row of each list.',
+  removeNote: 'Static, dynamic and data refresh rules are deleted one at a time.',
+  async export(sdk, name) {
+    const { file, inherited_from: from } = await exportReconciliation(sdk, name);
+    return { file, summary: `${file.class}: ${plural(file.rules.length, 'static rule')}, ${plural(file.dynamic_rules.length, 'dynamic rule')}, ${plural(file.refresh_rules.length, 'data refresh rule')} of its own`,
+      warning: from.length && `${file.class} also inherits rules from ${from.join(', ')}. They are not in this file.` };
+  },
+  removal({ class: name, counts, falls_back_to: from }) {
+    return { what: `${plural(counts.deleted, 'reconciliation rule')} on ${name}`, would: from.length ? `it would use only what it inherits from ${from.join(', ')}` : 'it would have no reconciliation rule, and any source could update any attribute',
+      now: from.length ? `it now uses only what it inherits from ${from.join(', ')}` : 'it now has no reconciliation rule' };
+  },
+};
 
 export function cmdbReconciliationCmd(wrap, resolveCI) {
+  const verbs = ruleVerbs(wrap, FAMILY);
   return { command: 'reconciliation <verb>', describe: 'Reconciliation rules: which discovery source may update each attribute of a class, and a recompute that applies them to existing CIs',
     builder: y => y.strict()
       .command({ command: 'show <class>', describe: 'Show the source order for each attribute of a class, with data refresh and dynamic rules, own and inherited',
@@ -21,7 +43,7 @@ export function cmdbReconciliationCmd(wrap, resolveCI) {
           Object.defineProperty(data, '_formatted', { value: formatReconciliation(data), enumerable: false });
           const summary = data.filter ? `${data.filter.source} on ${data.class}: ${data.filter.has_rule ? `${data.rows.filter(row => row.rank).length} source order(s)` : 'no rule'}`
             : `${data.class}: ${data.rows.length ? `${data.rows.length} ${argv['by-attribute'] ? 'attribute(s)' : 'source order(s)'}` : 'no reconciliation rule that you can read'}, ${data.refresh_rules.length} data refresh rule(s)`;
-          app.ok(data, { summary, breadcrumbs: data.rows.length && !data.filter ? [{ action: 'filter', cmd: `jsn cmdb reconciliation show ${data.class} --source <name>${connectionFlag(argv)}`, description: 'What one source may update' }] : [] });
+          app.ok(data, { summary, breadcrumbs: data.rows.length && !data.filter ? [{ action: 'filter', cmd: `jsn cmdb reconciliation show ${data.class} --source <name>${connectionOf(argv)}`, description: 'What one source may update' }] : [] });
         }) })
       .command({ command: 'data <ci>', describe: "Show who set each governed attribute of one CI, what each source reported, and values that did not come from the top source",
         builder: sub => sub.positional('ci', { type: 'string', describe: 'CI name or sys_id' })
@@ -32,7 +54,7 @@ export function cmdbReconciliationCmd(wrap, resolveCI) {
           const data = await showReconciliationData(app.sdk, await resolveCI(app, argv.ci), { all: argv.all === true });
           Object.defineProperty(data, '_formatted', { value: formatReconciliationData(data), enumerable: false });
           app.ok(data, { summary: `${data.ci.name || data.ci.sys_id}: ${data.attributes.length} attribute(s), ${data.flagged} not from the top source`,
-            breadcrumbs: [{ action: 'rules', cmd: `jsn cmdb reconciliation show ${data.ci.class}${connectionFlag(argv)}`, description: 'The source order behind this' }, ...(data.omitted ? [{ action: 'all', cmd: `jsn cmdb reconciliation data ${data.ci.sys_id} --all${connectionFlag(argv)}`, description: 'Every attribute with a value' }] : [])] });
+            breadcrumbs: [{ action: 'rules', cmd: `jsn cmdb reconciliation show ${data.ci.class}${connectionOf(argv)}`, description: 'The source order behind this' }, ...(data.omitted ? [{ action: 'all', cmd: `jsn cmdb reconciliation data ${data.ci.sys_id} --all${connectionOf(argv)}`, description: 'Every attribute with a value' }] : [])] });
         }) })
       .command({ command: 'recompute <class>', describe: "Rebuild the values on a class's CIs from what each source last reported, by the rules as they are now. Dry run unless you add --execute",
         builder: sub => sub.positional('class', { type: 'string', describe: 'CI class table name, for example cmdb_ci_linux_server' })
@@ -71,7 +93,8 @@ export function cmdbReconciliationCmd(wrap, resolveCI) {
           await (info.hard_delete ? confirmDelete : confirmAction)(app, argv, `Overwrite the CMDB values of ${itemsText(info, plan)} with what their sources last reported, values typed by hand included${info.source_to_ignore ? `, and ${knownOnly(info, plan)}` : ''}? There is no undo.`);
           const task = await startRecompute(app.sdk, info);
           app.ok({ ...describe(info, plan), dry_run: false, task }, { summary: `Started ${task.number || task.sys_id}: ${itemsText(info, plan)}`,
-            breadcrumbs: [{ action: 'progress', cmd: `jsn records get --table cmdb_multisource_recomp_task --sys-id ${task.sys_id} -c number,state,complete_percentage,work_notes${connectionFlag(argv)}`, description: 'How far it has got. Setting state to Closed Incomplete stops it' }] });
+            breadcrumbs: [{ action: 'progress', cmd: `jsn records get --table cmdb_multisource_recomp_task --sys-id ${task.sys_id} -c number,state,complete_percentage,work_notes${connectionOf(argv)}`, description: 'How far it has got. Setting state to Closed Incomplete stops it' }] });
         }) })
-      .demandCommand(1, 'Name a reconciliation verb: show, data or recompute') };
+      .command(verbs.export).command(verbs.plan).command(verbs.apply).command(verbs.remove)
+      .demandCommand(1, 'Name a reconciliation verb: show, data, recompute, export, plan, apply or remove') };
 }

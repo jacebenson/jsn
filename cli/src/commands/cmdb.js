@@ -21,8 +21,8 @@ import { errAmbiguous, errNotFound, errUsage, errUsageHint } from '../errors.js'
 import { formatReconcileResult, loadReconcilePayload, reconcileCMDB, reconcileRows } from '../cmdb-reconcile.js';
 import { listRecords, sysIdTieBreak } from '../records-engine.js';
 
-import { cmdbReconciliationCmd } from './cmdb-reconciliation.js';
 import { cmdbIdentifiersCmd } from './cmdb-identifiers.js';
+import { cmdbReconciliationCmd } from './cmdb-reconciliation.js';
 import { cmdbSearchCmd } from './cmdb-search.js';
 
 const SYS_ID_RE = /^[0-9a-f]{32}$/i;
