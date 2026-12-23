@@ -513,12 +513,17 @@ export function reportNotPersisted(mismatches, { action, strict, writeMode, tabl
       : mismatch.reason === 'replaced' ? ': the instance stored another value in its place' : ''}\n`);
   }
   const catalogScriptVariable = table === 'catalog_script_client' && mismatches.some(mismatch => mismatch.field === 'cat_variable');
+  const problemStatus = table === 'sys_update_preview_problem' && mismatches.some(mismatch => mismatch.field === 'status');
   const repairable = mismatches.filter(mismatch => !mismatch.reason && !isKnownReadOnlyField(table, mismatch.field)
-    && !(catalogScriptVariable && mismatch.field === 'cat_variable'));
+    && !(catalogScriptVariable && mismatch.field === 'cat_variable') && !(problemStatus && mismatch.field === 'status'));
   if (catalogScriptVariable) {
     const repair = `jsn catalogscripts update ${quoteShellArg(sysId)} --variable <name|sys_id>`;
     process.stderr.write(`⚠ ${table}: the Table API does not write cat_variable. ${action === 'create' ? `Repair this record with: ${repair}` : `Retry with: ${repair}`}. `
       + 'That dedicated command checks the variable belongs to the script\'s item or variable set, writes it through a background script, and exits 1 if the read-back differs.\n');
+  }
+  if (problemStatus) {
+    process.stderr.write(`⚠ ${table}: the Table API does not write status, and a status alone does not change what commit does. Record your user's decision with: jsn updatesets resolve <set> ${sysId} --skip (or --accept). `
+      + 'That dedicated command runs ServiceNow\'s own action and exits 1 if the read-back differs.\n');
   }
   if (repairable.length && writeMode === 'table' && !metadataModeRefused(app)) {
     const repair = `jsn records update --table ${table} --sys-id ${sysId} --write-mode metadata`;

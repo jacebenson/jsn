@@ -23,9 +23,13 @@ code-search completeness smoke, and full cleanup + context verification.
 The deterministic attachment asset is 78 bytes with sha256
 `57d90936e0f2d88f6a0aab3e526072ef4ad668e20e05d8c0c4b641fa585c6295`.
 
-The `attachments replace` step, the lookup by article number, the upload checks and
-the `attachments delete` cleanup were added later. The whole scenario, with them,
-passed on a second instance on 20 December 2026.
+The `attachments replace` step, the upload checks and the `attachments delete`
+cleanup were added later. The whole scenario, with them, passed on a second
+instance on 20 December 2026.
+
+Attachment steps target the owned article by its saved `sys_id`, because article
+numbers are not unique on an instance and a duplicated number makes the CLI
+correctly refuse ambiguous number lookups.
 
 ## Blocked prerequisite: Knowledge API (`sn_km_api`)
 

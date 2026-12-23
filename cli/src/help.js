@@ -16,7 +16,7 @@ const COMMON_COMMANDS = [
   'incidents', 'requests', 'tasks', 'changes', 'approvals', 'knowledge', 'records', 'codesearch', 'setup', 'find',
 ];
 
-const CONCISE_FLAGS = ['instance', 'profile', 'json', 'csv', 'tsv'];
+const CONCISE_FLAGS = ['instance', 'profile', 'impersonate', 'json', 'csv', 'tsv'];
 
 const CONCISE_EXAMPLES = [
   'jsn incidents list --query "active=true" --limit 5',
@@ -173,6 +173,7 @@ const DATA_COMMANDS = [
   { name: 'choices', desc: "A field's choices (sys_choice) and their update names" },
   { name: 'relationships', alias: 'rel', desc: 'Table relationships' },
   { name: 'cmdb', desc: 'CMDB: CI lookup and relationship traversal (read-only)' },
+  { name: 'discovery', desc: 'ITOM Discovery: classifiers and port probes, and what each connects to (read-only)' },
   { name: 'cleanup', desc: 'Table cleaner rules: what each deletes, preview, update' },
 
   { divider: '── Shared Code, Transforms, Logs ──' },
@@ -266,7 +267,7 @@ function renderFlags(options, { full = false, width = helpWidth() } = {}) {
   // Derived from the registered global options, so a new global flag cannot be
   // missing from the full reference (--get and --csv were, along with the csv
   // format choice). The concise page shows only the flags needed to point a
-  // command at an instance and choose machine output.
+  // command at an instance, run it as another user and choose machine output.
   const rows = [];
   const specs = full
     ? options

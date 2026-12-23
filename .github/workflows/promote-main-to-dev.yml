@@ -1,4 +1,4 @@
-name: "Release (auto): Sync main -> dev"
+name: "Internal: Sync main -> dev"
 
 on:
   # CI is the single validation of a main commit. Promoting only after it

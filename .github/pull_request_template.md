@@ -28,8 +28,10 @@ live YAML E2E scenario under .github/scripts/acceptance/yaml-demo/. -->
 ## Live YAML acceptance evidence
 <!-- Required when this PR claims live YAML acceptance coverage or changes the live
 YAML suite/workflow. A checkbox, "tested locally", or an unsupported claim does not
-satisfy this section. Run the protected vendor-2 workflow for the exact full commit SHA
-(.github/workflows/yaml-live-acceptance.yml) or document a same-environment manual run.
+satisfy this section. Release candidates run the `vendor-2` live YAML gate via the
+manual `Release: Prepare production release` workflow for the exact full commit SHA
+(.github/workflows/yaml-live-acceptance.yml); feature PRs must document a
+same-environment manual run.
 Paste or link the sanitized aggregate.md in a PR comment; never include credentials or
 instance URLs. Gate policy: zero FAIL is required; only the pinned BLOCKED allowlist
 (8-scoped-app-lifecycle and 10-mid-ecc-discovery-ire with confirmed prerequisites) is
