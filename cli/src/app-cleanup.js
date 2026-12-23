@@ -115,13 +115,14 @@ export function parseCleanupQuery(query) {
 
 // Fields that hold the sys_id of a row's parent, whatever table the parent is
 // on: a value by its step or by the variable it sets, a step's extended inputs,
-// its pills, a flow's connections, an action's error rules.
+// its pills, its inline scripts, a flow's connections, an action's error rules.
 const PARENT_ID_FIELDS = Object.freeze({
   sys_variable_value: ['document_key', 'variable'],
   sys_element_mapping: ['id'],
   sys_hub_alias_mapping: ['source_id'],
   sys_hub_step_ext_input: ['model_id'],
   sys_hub_step_ext_output: ['model_id'],
+  sys_hub_input_scripts: ['instance'],
   sys_hub_action_status_metadata: ['action_type_id'],
   sys_hub_status_condition: ['action_status_metadata_id'],
 });
