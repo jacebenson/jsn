@@ -104,6 +104,13 @@ export function resolveRuntimePreferences(argv = {}, config = loadConfig()) {
   return resolvePreferences({ profile, globalConfig });
 }
 
+/** The refusal for the first of these operations that the preferences turn off, or null. */
+export function deniedOperation(argv, config, operations) {
+  const { preferences, profile } = resolveRuntimePreferences(argv, config), operation = operations.find(name => preferences.operations?.[name] === false);
+  return operation ? { code: 'operation_denied', message: `${operation} operations are disabled by JSN preferences${profile ? ` for profile "${profile}"` : ''}.`,
+    hint: `Re-enable with: jsn preferences set operations.${operation} true${profile ? ` --profile ${profile}` : ''}\n` } : null;
+}
+
 function validateStoredPreferences(value, prefix = '') {
   if (value === undefined || value === null && !prefix) {
     if (value === null) throw usage('Stored preferences must be an object');

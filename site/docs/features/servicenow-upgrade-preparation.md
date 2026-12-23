@@ -48,7 +48,3 @@ First preserve existing workflows and identify unavoidable behavior changes. Rev
 Collectors expose only Table API GET methods, including to reused readers. Normal authentication bootstrap may use POST. The command does not call stateful GET processors, background scripts, preview creation, clone scheduling, scan/test dispatch, install or upgrade endpoints. Read-only profile settings remain intact.
 
 A complete-looking bounded result is still not a readiness certification. Obtain authoritative target release and security notes, verify fresh eligibility and Store compatibility, review recovery rehearsals and backup ownership, and get business-owner UAT approval before scheduling changes.
-
-## Sanitized demo
-
-The fixture helper in `cli/test/support/upgrade-prep-fixture.js` serves synthetic loopback Table API records and rejects non-allowlisted data requests. Tests run the actual CLI with isolated synthetic configuration. Screenshot evidence must come from those real invocations and must be labeled fixture data. Never substitute live profiles, domains, or records.

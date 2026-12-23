@@ -345,7 +345,8 @@ export async function createYamlWorkflowMock(t, options = {}) {
     fs.rmSync(directory, { recursive: true, force: true });
   });
 
-  async function run(argv, { profile } = {}) {
+  // json: false leaves the format to jsn, which writes JSON to a pipe.
+  async function run(argv, { profile, json = true } = {}) {
     if (!cli) {
       process.argv = ['node', 'jsn'];
       const { buildCLI } = await import('../../src/cli.js');
@@ -353,11 +354,11 @@ export async function createYamlWorkflowMock(t, options = {}) {
       // Capture through the real OutputWriter instead of replacing
       // process.stdout: node --test uses stdout for its reporter protocol.
       cli.middlewares.splice(1, 0, argv => {
-        argv.app.output.writer = activeOut;
-        argv.app.output.errorWriter = activeErr;
+        // One app serves every run, so an option from the last one must not carry over.
+        Object.assign(argv.app.output, { writer: activeOut, errorWriter: activeErr, format: 'auto', jqFilter: '', outFile: '' });
       });
     }
-    const fullArgs = ['--profile', profile || defaultProfile, ...argv, '--json'];
+    const fullArgs = ['--profile', profile || defaultProfile, ...argv, ...(json ? ['--json'] : [])];
     process.argv = ['node', 'jsn', ...fullArgs];
     cli.args = fullArgs;
     const out = [];

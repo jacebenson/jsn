@@ -11,6 +11,9 @@ import profiles from './record-command-profiles.js';
 // and complete-discovery API without pre-parsing argv or a generated catalog.
 const require = createRequire(import.meta.url);
 
+// One rule file can change, add and, only with --delete-missing, delete rows.
+const applyOperation = argv => (argv.deleteMissing === true ? 'delete' : 'update');
+
 export const accessAnalyzerCmdDefinition = {
   command: 'access-analyzer [subcommand]',
   describe: 'Inspect saved Access Analyzer requests, outcomes and checks, check a user\'s access live, or run a live evaluation (--save keeps it)',
@@ -113,6 +116,10 @@ const PA_TABLES = { indicators: "pa_indicators", sources: "pa_cubes", breakdowns
   timeseries: "pa_aggregates", chartschemes: "pa_chart_color_schemes", targetschemes: "pa_target_color_schemes", retention: "pa_calendars_retention",
   indicatorbreakdowns: "pa_indicator_breakdowns", matrixexclusions: "pa_indicator_breakdown_excl", timeseriesexclusions: "pa_indicator_aggregate_excl", jobexclusions: "pa_job_indicator_breakdown_ex",
   manualelements: "pa_manual_breakdowns", elementfilters: "pa_filters" };
+
+// jsn discovery nouns and the table each reads.
+const DISCOVERY_TABLES = { classifiers: "discovery_classy", portprobes: "discovery_port_probe", patterns: "sa_pattern", prepost: "sa_pattern_prepost_script",
+  customops: "sa_custom_operation", customparsers: "sa_custom_parsing_strategy", functions: "discovery_function_def", behaviors: "discovery_behavior", runs: "discovery_status" };
 
 const deferredFamilies = {
 // Profile-backed families: identity and capability policy derive from
@@ -282,12 +289,16 @@ const deferredFamilies = {
   "cmdb": {
     definition: {
       command: "cmdb [subcommand]",
-      describe: "Query and reconcile the Configuration Management Database (CMDB) — CIs, relationships, and IRE",
+      describe: "Query and reconcile the Configuration Management Database (CMDB) — CIs, relationships, IRE rules, and IRE",
     },
     capabilities: {
-      queryTable: "cmdb_ci",
-      mutationContext: "operational",
-      mutationSubcommands: ["reconcile"],
+      queryTable: argv => argv._?.[2] === "recompute" ? argv.class : "cmdb_ci",
+      mutationSubcommands: ["reconcile", "identifiers apply", "identifiers remove", "reconciliation apply", "reconciliation remove", "reconciliation recompute"],
+      mutationContextExemptSubcommands: ["reconcile", "reconciliation recompute"],
+      mutationWriteFlags: { reconcile: ["yes"], "reconciliation recompute": ["execute"] },
+      mutationReadOnlyFlags: { "identifiers remove": ["dry-run"], "reconciliation remove": ["dry-run"] },
+      operations: { "identifiers apply": applyOperation, "identifiers remove": "delete", "reconciliation apply": applyOperation, "reconciliation remove": "delete", "reconciliation recompute": argv => argv["delete-cis"] ? "delete" : "update" },
+      mcpUnavailableSubcommands: ["identify", "reconcile", "identifiers plan", "identifiers apply", "reconciliation plan", "reconciliation apply"],
     },
     module: "./commands/cmdb.js", exportName: "cmdbCmd",
   },
@@ -1162,6 +1173,15 @@ const deferredFamilies = {
       executionSubcommands: ["jobs run", "diagnostics run"],
     },
     module: "./commands/pa.js", exportName: "paCmd",
+  },
+  "discovery": {
+    definition: {
+      command: "discovery [subcommand]",
+      describe: "ITOM Discovery: runs and the devices each scanned, and the patterns, classifiers, port probes, functions and behaviors behind them; run a pattern",
+    },
+    capabilities: { queryTable: argv => DISCOVERY_TABLES[argv._?.[1]] || "discovery_classy", mutationSubcommands: ["patterns test"], operations: { "patterns test": "create" },
+      executionSubcommands: ["patterns test"], mutationContextExemptSubcommands: ["patterns test"], mcpUnavailableSubcommands: ["patterns pull"] },
+    module: "./commands/discovery.js", exportName: "discoveryCmd",
   },
   "pawidgets": {
     definition: {
