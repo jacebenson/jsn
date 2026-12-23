@@ -4,12 +4,12 @@
 // form; the Table API does not keep a written status. jsn reads the chosen action from the instance, only
 // when the problem itself offers it, and runs its script as it is, as `jsn events reprocess` does with the
 // action on sysevent. What the script says is not trusted: the problem and the update's proposed action
-// are read back.
+// are read back. Commit makes the same check of every skipped problem before it starts.
 
 import { AppError, CodeAPI, errNotFound, errUsage } from './errors.js';
-import { listPreviewProblems, normalizePreviewProblem, PREVIEW_PROBLEM_TABLE } from './update-set-apply.js';
+import { listPreviewProblems, normalizePreviewProblem, PREVIEW_PROBLEM_TABLE, problemLine } from './update-set-apply.js';
 
-const MARKER = 'JSN_PREVIEW_RESOLVE_RESULT:', SYS_ID = /^[0-9a-f]{32}$/i;
+const MARKER = 'JSN_PREVIEW_RESOLVE_RESULT:', SYS_ID = /^[0-9a-f]{32}$/i, UPDATE_CHUNK = 100, PROPOSED_LIMIT = 500;
 const DECISIONS = {
   skip: { action: 'Skip remote update', statuses: ['skipped', 'skip_collision'], proposed: ['skip', 'skip_collision'], effect: name => `Commit leaves "${name}" out, so this instance keeps what it has now.` },
   accept: { action: 'Accept remote update', statuses: ['ignored'], proposed: ['commit'], effect: name => `Commit applies the update set's version of "${name}" to this instance, despite the problem.` },
@@ -35,6 +35,27 @@ const readProposed = async (sdk, problem) => (await sdk.listStrict('sys_update_p
 function checkProposed(decision, { sys_id, status, remote_update }, actions) {
   if (actions.length && actions.every(value => DECISIONS[decision].proposed.includes(value))) return actions[0];
   throw new AppError(CodeAPI, `Problem ${sys_id} reads "${status}", but the preview says commit will ${actions.length ? `"${actions.join('", "')}"` : 'do something jsn could not read'} for "${remote_update}".`, 'Check the update in ServiceNow before committing the set.');
+}
+
+/**
+ * Refuse a commit when a problem reads skipped but the preview does not leave its update out. ServiceNow's own skip
+ * sets both; a status written straight to the problem sets only the first, and commit then applies the update.
+ */
+export async function assertSkipsHold(sdk, { problems }) {
+  const skipped = problems.filter(problem => DECISIONS.skip.statuses.includes(problem.status)), actions = new Map();
+  const updates = [...new Set(skipped.map(problem => problem.remote_update_id).filter(Boolean))];
+  for (let at = 0; at < updates.length; at += UPDATE_CHUNK) {
+    const rows = await sdk.listStrict('sys_update_preview_xml', new URLSearchParams({ sysparm_query: `remote_updateIN${updates.slice(at, at + UPDATE_CHUNK).join(',')}`, sysparm_fields: 'remote_update,proposed_action', sysparm_display_value: 'false', sysparm_limit: String(PROPOSED_LIMIT) }));
+    if (rows.length >= PROPOSED_LIMIT) throw errUsage('Refusing to commit: the list of what commit would do with the skipped updates is truncated. Review and commit this set in ServiceNow; jsn cannot establish that every skipped update is left out.');
+    for (const row of rows) actions.set(raw(row?.remote_update), [...(actions.get(raw(row?.remote_update)) || []), raw(row?.proposed_action)]);
+  }
+  const wrong = skipped.map(problem => ({ problem, proposed: actions.get(problem.remote_update_id) || [''] })).filter(({ proposed }) => !proposed.every(value => DECISIONS.skip.proposed.includes(value)));
+  if (!wrong.length) return;
+  const lines = wrong.slice(0, 10).map(({ problem, proposed }) => `${problemLine(problem)}: ${proposed.every(Boolean) ? `commit will "${proposed.find(value => !DECISIONS.skip.proposed.includes(value))}" it` : 'jsn could not read what commit will do with it'}`);
+  throw errUsage(`Refusing to commit: ${wrong.length} preview problem(s) read as skipped, but the preview does not show their updates being left out.\n`
+    + `${[...lines, ...(wrong.length > 10 ? [`… and ${wrong.length - 10} more`] : [])].join('\n')}\n`
+    + [wrong.some(({ proposed }) => proposed.some(Boolean)) && 'Writing a problem\'s status does not skip its update. Have your user set the update\'s Proposed action to Skip in ServiceNow, or preview the set again, which discards every decision on it, and skip each problem with jsn updatesets resolve <set> <problem sys_id> --skip.',
+      wrong.some(({ proposed }) => !proposed.every(Boolean)) && 'Where jsn could not read it, check that this account can read sys_update_preview_xml, or review and commit the set in ServiceNow.'].filter(Boolean).join('\n'));
 }
 
 /** Everything a person needs before they say yes. Reads only. */

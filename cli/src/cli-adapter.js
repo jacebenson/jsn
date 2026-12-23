@@ -4,7 +4,7 @@ import { renderSubcommandHelp } from './help.js';
 import { resolveDocLink } from './docs-links.js';
 import { collectCapabilities } from './capabilities.js';
 import { isMutationCommand } from './mutations.js';
-import { MUTATION_CONTEXT_HELP } from './customization-guidance.js';
+import { mutationContextHelp } from './customization-guidance.js';
 import { levenshtein } from './query-parse.js';
 
 const camel = (name) => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -28,6 +28,9 @@ function requiresMutationContext(path) {
   if (caps.mutationContextFlags?.[path.slice(1).join(' ')]?.length) return true;
   return !exempt.some((sub) => sub.split(' ').every((part, index) => path[index + 1] === part));
 }
+// A command given the update set it acts on (updatesets complete <name>) selects nothing.
+const mutationContextNote = path => requiresMutationContext(path)
+  && mutationContextHelp({ selects: !collectCapabilities().get(path[0])?.mutationContextNamedSetSubcommands?.includes(path[1]) });
 // --full is global, so the pages of creates and updates name it.
 const printsShortWrite = (node, path) => ['create', 'update'].includes(path.at(-1)) && !node.options.has('full') && isMutationCommand({ _: path });
 // Query shorthand belongs only to commands that declare the query option.
@@ -539,7 +542,7 @@ export class LocalCLI {
     const commands = this._commandRows(node);
     process.stdout.write(renderSubcommandHelp({
       usage: this._usageLine(node, path, commands.length > 0),
-      description: node.definition.describe,
+      description: [node.definition.describe, mutationContextNote(path)].filter(Boolean).join('\n\n'),
       commands,
       options: [...this._optionRows(node, path), ...(printsShortWrite(node, path) ? [{ label: '--full', description: 'Print the whole result; what the default leaves out is named in meta.omitted' }] : [])],
       epilogue: this._docsEpilogue(node, path),
@@ -555,12 +558,8 @@ export class LocalCLI {
    * it, and a family with no migrated guide gains no invented URL.
    */
   _docsEpilogue(node, path) {
-    let base = typeof node.epilogueText === 'function'
+    const base = typeof node.epilogueText === 'function'
       ? node.epilogueText(this.parseGlobalOptions(this.args) || {}) : node.epilogueText;
-    // A command whose write needs the intent flags says how they behave on its page.
-    if (requiresMutationContext(path)) {
-      base = base ? `${base}\n\n${MUTATION_CONTEXT_HELP}` : MUTATION_CONTEXT_HELP;
-    }
     const link = path.length ? resolveDocLink(path[0]) : null;
     if (!link || (base && base.includes(link))) return base;
     const line = `Documentation: ${link}`;
@@ -646,7 +645,8 @@ export class LocalCLI {
     if (extraPositionals.length) {
       Object.defineProperty(argv, '_extraPositionals', { value: extraPositionals, enumerable: false, configurable: true });
     }
-    for (const spec of specs) if (spec.demandOption && argv[spec.name] === undefined) return this._fail(`Missing required argument: --${spec.name}`);
+    // A command that takes extra words checks its own flags, since a word can stand for a required one.
+    if (!node.definition.extraPositionals) for (const spec of specs) if (spec.demandOption && argv[spec.name] === undefined) return this._fail(`Missing required argument: --${spec.name}`);
     for (const pos of positions) if (pos.required && argv[pos.name] === undefined) return this._fail(`Missing required argument: ${pos.name}`);
     // An unquoted name with spaces arrives as extra words; dropping them acted on another record.
     if (extraPositionals.length && (path.some(commandNode => commandNode.strict) || this.strictCmd && !node.definition.extraPositionals)) {

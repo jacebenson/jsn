@@ -2,13 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createYamlWorkflowMock, failure, json, IDS } from './helpers/yaml-workflow-mock.js';
 import { quoteShellArg } from '../src/helpers.js';
+import { isMutationCommand } from '../src/mutations.js';
 
 const yaml = createRequire(new URL('../package.json', import.meta.url))('js-yaml');
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
@@ -418,8 +420,15 @@ test('8-scoped-app-lifecycle scenario: BLOCKED prerequisite gate plus local init
 });
 
 test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-only IRE preview payload', async t => {
-  let mock, reply, deniedTable, omittedRuleColumn, omittedSourceColumn;
+  let mock, reply, answer, attached, deniedTable, omittedRuleColumn, omittedSourceColumn;
   const route = req => {
+    if (answer && req.pathname === '/api/now/table/ecc_queue') {
+      if (req.method === 'POST') mock.add('ecc_queue', { ...req.json(), sys_id: 'b1'.repeat(16), state: 'ready' });
+      const rows = req.method === 'POST' ? mock.table('ecc_queue').at(-1) : req.query.includes('^NQresponse_to=') ? [...mock.table('ecc_queue'), answer] : mock.table('ecc_queue');
+      return json({ result: rows });
+    }
+    if (attached && req.pathname === '/api/now/attachment') return json({ result: [{ sys_id: 'd1'.repeat(16), table_sys_id: answer.sys_id, file_name: 'ecc_queue.xml', size_bytes: String(attached.length) }] });
+    if (attached && req.pathname === `/api/now/attachment/${'d1'.repeat(16)}/file`) return new Response(attached);
     if (deniedTable && req.pathname === `/api/now/table/${deniedTable}`) return failure(403, 'Denied by ACL');
     if (omittedRuleColumn && req.method === 'GET' && req.pathname === '/api/now/table/cmdb_reconciliation_definition') {
       const match = req.query.match(/applies_toIN([^^]+)/);
@@ -445,7 +454,13 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
     if (req.method === 'POST' && req.pathname === '/api/now/identifyreconcile') return failure(500, 'write endpoint must not be called');
     return undefined;
   };
-  mock = await createYamlWorkflowMock(t, { route });
+  // A refusal ends the process, so refused runs go to a child whose read-only profile points at a server that counts what arrives.
+  let arrived = 0;
+  const server = http.createServer((request, response) => { arrived++; response.writeHead(500).end(); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const profile = { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', skip_confirmations: true, read_only: false };
+  mock = await createYamlWorkflowMock(t, { route, profiles: { fixture: profile, locked: { ...profile, instance_url: `http://127.0.0.1:${server.address().port}`, read_only: true } } });
   // YAML: .github/scripts/acceptance/yaml-demo/10-mid-ecc-discovery-ire/scenario.yaml
   const context = await mock.run(['scopes', 'current']);
   assert.equal(context.exit, 0, context.stderr);
@@ -467,6 +482,66 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   assert.equal(query.length, 1);
   assert.deepEqual(query[0].json(), payload);
   assert.equal(mock.writes().filter(req => req.pathname !== '/api/now/identifyreconcile/query').length, 0, 'IRE preview writes no records');
+  // The preview is a read, so a read-only profile runs it; either flag that would write is refused before any request.
+  const posted = mock.writes().length;
+  const lockedPreview = await mock.run(['cmdb', 'reconcile', payloadPath], { profile: 'locked' });
+  assert.equal(lockedPreview.exit, 0, lockedPreview.stdout + lockedPreview.stderr);
+  assert.deepEqual([lockedPreview.envelope.data.dry_run, lockedPreview.envelope.data.written], [true, false]);
+  assert.deepEqual(mock.writes().slice(posted).map(req => req.pathname), ['/api/now/identifyreconcile/query']);
+  assert.deepEqual([{}, { yes: false }, { source: 'ServiceNow' }, { yes: true }, { force: true }, { yes: false, force: true }].map(flags => isMutationCommand({ _: ['cmdb', 'reconcile'], ...flags })), [false, false, false, true, true, true]);
+  for (const flags of [['--yes'], ['--no-yes', '--force']]) {
+    const refused = await new Promise(resolve => execFile(process.execPath, [path.join(REPO, 'cli/bin/jsn.js'), '--profile', 'locked', 'cmdb', 'reconcile', payloadPath, ...flags, '--json'], { timeout: 20000 }, (error, stdout) => resolve({ exit: error?.code, stdout })));
+    assert.deepEqual([refused.exit, JSON.parse(refused.stdout).code], [1, 'read_only'], flags.join(' '));
+  }
+  assert.equal(arrived, 0, 'a refused reconcile sends nothing');
+
+  // A probe answer: piped with no format option the reply gives its size and the command that saves it; a named format, --full, --get and --out keep all of it.
+  {
+    const MID = 'a1'.repeat(16), OUTPUT = 'b1'.repeat(16), INPUT = 'c1'.repeat(16);
+    mock.add('ecc_agent', { sys_id: MID, name: 'worker1', status: 'Up', validated: 'true' });
+    const probe = ['midservers', 'execute', 'worker1', '--topic', 'HorizontalDiscoveryProbe', '--source', '192.0.2.10', '--skip-sensor', '--interval', '250'];
+    const collect = ['midservers', 'result', OUTPUT], piped = { json: false };
+    const answerWith = (body, error_string = '') => { answer = { sys_id: INPUT, queue: 'input', response_to: OUTPUT, state: 'processed', error_string, payload: `<results><result>${body}</result></results>` }; };
+    const long = 'x'.repeat(10000), expected = { mid_server: 'worker1', topic: 'HorizontalDiscoveryProbe', source: '192.0.2.10', output_sys_id: OUTPUT, input_sys_id: INPUT, state: 'processed', error: '', stdout: '', stderr: '' };
+    const url = `https://fixture.invalid/ecc_queue.do?sys_id=${INPUT}`;
+    answerWith(`<output>${long}</output>`);
+    const executed = await mock.run(probe, piped), queued = mock.table('ecc_queue').length;
+    const collected = await mock.run(collect, piped);
+    for (const reply of [executed, collected]) {
+      assert.equal(reply.exit, 0, reply.stdout + reply.stderr);
+      assert.ok(Buffer.byteLength(reply.stdout) < 1024, `${Buffer.byteLength(reply.stdout)} bytes`);
+      assert.deepEqual(reply.envelope, { ok: true, data: { ...expected, payload_bytes: Buffer.byteLength(answer.payload), url }, notice: `Whole answer: jsn midservers result ${OUTPUT} --out <file> --profile fixture` });
+    }
+    assert.deepEqual((await mock.run(collect)).envelope, { ok: true, data: { ...expected, payload: answer.payload, url } });
+    assert.equal((await mock.run([...collect, '--full'], piped)).data.payload, answer.payload);
+    assert.equal((await mock.run([...collect, '--get', 'data.payload'], piped)).envelope, answer.payload);
+    const saved = path.join(mock.directory, 'answer.json');
+    assert.equal((await mock.run([...collect, '--out', saved], piped)).exit, 0);
+    assert.equal(JSON.parse(fs.readFileSync(saved, 'utf8')).data.payload, answer.payload, 'the command the notice names saves the whole answer');
+    // Output that fits is still there to read; output that does not is left out by name, never cut in place.
+    answerWith('<stdout>host-a</stdout><stderr>none</stderr>');
+    const small = (await mock.run(collect, piped)).data;
+    assert.deepEqual([small.stdout, small.stderr, small.payload_bytes], ['host-a', 'none', Buffer.byteLength(answer.payload)]);
+    answerWith(`<stdout>é${long}</stdout><stderr>${long}</stderr>`, long);
+    const large = await mock.run(collect, piped);
+    assert.ok(Buffer.byteLength(large.stdout) < 1024, `${Buffer.byteLength(large.stdout)} bytes`);
+    assert.deepEqual([large.data.stdout, large.data.stdout_bytes, large.data.stderr, large.data.stderr_bytes], [undefined, 10002, undefined, 10000]);
+    assert.match(large.data.error, /^x{100,}…$/);
+    assert.equal(mock.table('ecc_queue').length, queued, 'collecting an answer queues nothing');
+    // Sensors delete an attached answer once they have processed it, so a short reply could name an answer that is already gone.
+    answerWith(`<output>${long}</output>`);
+    attached = answer.payload;
+    answer.payload = '<see_attachment/>';
+    assert.equal((await mock.run(probe.filter(arg => arg !== '--skip-sensor'), piped)).data.payload, attached);
+    assert.deepEqual([(await mock.run(probe, piped)).data].map(data => [data.payload, data.payload_bytes]), [[undefined, attached.length]]);
+    attached = undefined;
+    answerWith(`<stdout>é${long}</stdout>`);
+    // Command is a shell command's own output, which the caller asked for.
+    mock.table('ecc_queue').length = 0;
+    const command = await mock.run(['midservers', 'execute', 'worker1', '--command', 'hostname', '--interval', '250'], piped);
+    assert.deepEqual([command.data.payload, command.data.stdout, command.data.payload_bytes, command.envelope.notice], [answer.payload, `é${long}`, undefined, undefined]);
+    answer = undefined;
+  }
 
   // Field preview: one server whose rules, recorded sources and held back fields differ per field, beside a record the reply says nothing more about.
   const WEB = '1'.repeat(32), DB = '2'.repeat(32), OLD_OWNER = '3'.repeat(32), NEW_OWNER = '4'.repeat(32);
@@ -770,6 +845,11 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   const persisted = await mock.run(['records', 'list', '--table', 'kb_knowledge', '--query', `sys_id=${ARTICLE_ID}`, '--columns', 'sys_id,number,short_description,workflow_state,kb_knowledge_base,author,text', '--limit', '1', '--display-values', 'raw']);
   assert.equal(persisted.envelope.data.count, 1);
   assert.equal(persisted.envelope.data.records[0].text, `<p>JSN knowledge fixture ${RUN}</p>`);
+  // Article numbers are not unique on the instance: a pre-existing article shares this one's number.
+  const DUPLICATE_ARTICLE_ID = 'f'.repeat(32);
+  const UNIQUE_ARTICLE_ID = '8'.repeat(32);
+  mock.add('kb_knowledge', { sys_id: DUPLICATE_ARTICLE_ID, number: 'KB0010001', short_description: 'Preexisting duplicate number', workflow_state: 'draft' });
+  mock.add('kb_knowledge', { sys_id: UNIQUE_ARTICLE_ID, number: 'KB0010002', short_description: 'Preexisting unique number', workflow_state: 'draft' });
 
   const upload = await mock.run(['attachments', 'upload', attachmentAsset, '--table', 'kb_knowledge', '--sys-id', ARTICLE_ID, '--name', `jsn-${RUN}.txt`, '--force']);
   assert.equal(upload.exit, 0, upload.stdout + upload.stderr);
@@ -788,13 +868,18 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   assert.equal(download.envelope.data.bytes, attachmentBytes.length);
   assert.deepEqual(fs.readFileSync(downloadPath), attachmentBytes);
 
-  // The record by its number, or by another name for the same option; a number alone is not enough to find it.
-  const on = ['--table', 'kb_knowledge', '--record', 'KB0010001'];
+  // The owned record by its exact sys_id; a number alone is not enough to find it, and a duplicated number is refused.
+  const on = ['--table', 'kb_knowledge', '--sys-id', ARTICLE_ID];
   const attachments = (...args) => mock.run(['attachments', ...args]);
   const kept = () => mock.table('sys_attachment').map(row => row.sys_id);
   const sent = async (args, options) => { const before = mock.writes().length; const result = await mock.run(['attachments', ...args], options); return [result, mock.writes().slice(before).map(req => `${req.method} ${req.pathname}`)]; };
-  const byNumber = await attachments('list', ...on);
-  assert.deepEqual([byNumber.envelope.data.sys_id, byNumber.envelope.data.table, byNumber.envelope.data.count], [ARTICLE_ID, 'kb_knowledge', 1]);
+  const byNumber = await attachments('list', '--table', 'kb_knowledge', '--record', 'KB0010001');
+  assert.deepEqual([byNumber.exit, byNumber.envelope.code], [1, 'ambiguous']);
+  const [ambiguousReplace, ambiguousWrites] = await sent(['replace', attachmentAsset, '--table', 'kb_knowledge', '--record', 'KB0010001', '--name', `jsn-${RUN}.txt`, '--force']);
+  assert.deepEqual([ambiguousReplace.exit, ambiguousReplace.envelope.code, ambiguousWrites], [1, 'ambiguous', []]);
+  assert.match(ambiguousReplace.envelope.error, /Multiple Record found matching exact number: KB0010001/);
+  const uniqueNumber = await attachments('list', '--table', 'kb_knowledge', '--record', 'KB0010002');
+  assert.deepEqual([uniqueNumber.exit, uniqueNumber.envelope.data.sys_id, uniqueNumber.envelope.data.table, uniqueNumber.envelope.data.count], [0, UNIQUE_ARTICLE_ID, 'kb_knowledge', 0]);
   assert.match((await attachments('list', '--sys-id', 'KB0010001')).envelope.error, /Add --table/);
   // --table filters, and says where the files it left out are; an image field's file counts as the table's own.
   mock.add('sys_attachment', { sys_id: '1'.repeat(32), table_name: 'ZZ_YYkb_knowledge', table_sys_id: ARTICLE_ID, file_name: 'image', size_bytes: '1' });
