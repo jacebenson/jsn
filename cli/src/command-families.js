@@ -286,14 +286,14 @@ const deferredFamilies = {
   "cmdb": {
     definition: {
       command: "cmdb [subcommand]",
-      describe: "Query and reconcile the Configuration Management Database (CMDB) — CIs, relationships, and IRE",
+      describe: "Query and reconcile the Configuration Management Database (CMDB) — CIs, relationships, IRE rules, and IRE",
     },
     capabilities: {
       queryTable: "cmdb_ci",
       mutationContext: "operational",
       mutationSubcommands: ["reconcile"],
       mutationWriteFlags: { reconcile: ["yes"] },
-      mcpUnavailableSubcommands: ["reconcile"],
+      mcpUnavailableSubcommands: ["identify", "reconcile", "identifiers plan"],
     },
     module: "./commands/cmdb.js", exportName: "cmdbCmd",
   },
@@ -1172,9 +1172,10 @@ const deferredFamilies = {
   "discovery": {
     definition: {
       command: "discovery [subcommand]",
-      describe: "ITOM Discovery: runs and the devices each scanned, and the patterns, classifiers, port probes, functions and behaviors behind them (read-only)",
+      describe: "ITOM Discovery: runs and the devices each scanned, and the patterns, classifiers, port probes, functions and behaviors behind them; run a pattern",
     },
-    capabilities: { queryTable: argv => DISCOVERY_TABLES[argv._?.[1]] || "discovery_classy", mutationSubcommands: [] },
+    capabilities: { queryTable: argv => DISCOVERY_TABLES[argv._?.[1]] || "discovery_classy", mutationSubcommands: ["patterns test"], operations: { "patterns test": "create" },
+      executionSubcommands: ["patterns test"], mutationContextExemptSubcommands: ["patterns test"], mcpUnavailableSubcommands: ["patterns pull"] },
     module: "./commands/discovery.js", exportName: "discoveryCmd",
   },
   "pawidgets": {

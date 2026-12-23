@@ -381,6 +381,22 @@ unknown too, never as an empty value, so a rule without its columns is not read 
 whole-class or unfiltered and a source row without `discovery_source` is not "none
 recorded". Values are compared as stored text.
 
+`cmdb identify` is that same simulation as a command that cannot write: both run
+`runReconcile`, and `identify` refuses `--yes` and `--force` before any request. `mode`
+says what the answer covers. It reads "Identification only" unless the reply carries
+`maskedAttributes`: ServiceNow does not document whether `/query` evaluates reconciliation,
+so jsn says only what the reply reports. Both commands read a payload file on the host, so
+MCP refuses them.
+
+Each item carries `identifier_entry` (the reply's
+`identifierEntrySysId`, a `cmdb_identifier_entry` sys_id, or ServiceNow's own text
+"Unknown" when nothing matched, or "dynamic" for a class that Dynamic IRE identifies
+without rules, matched or not) and `attempts`, the engine's `identificationAttempts`
+in its order. Related items carry both too, but ServiceNow documents only their class and
+position for this endpoint. What the reply leaves out is null, never an empty list. An
+error on a related item fails the run as an item's does. CSV and TSV print one row per
+attempt; an entry with none, and each relation, keeps one row.
+
 `held_back` comes only from the reply's `maskedAttributes`, which ServiceNow documents
 for the IdentificationEngine script API but not for REST. On the Brazil release the
 write reply carries it and the query reply omits it, so previews there show null and
@@ -401,6 +417,54 @@ gap closes once the highest-priority source writes it. The table's `class` is th
 table, so rows are matched by record. Rows an ACL hides look the same as none recorded,
 so the state is `none_found`. An update that would change the record's class is not
 compared.
+
+## CI identification rules
+
+`cmdb identifiers show <class>` reports the identification rule in force: the nearest active
+rule on the class or a class it extends, with at least one active entry, taken whole, as
+ServiceNow derives it. Entries are listed in priority order. When a dependent rule has an
+entry that allows fallback, the parent class's rule follows it.
+
+For a dependent class it walks the containment and hosting rules defined on the class or on
+any class it extends, up to eight levels, until a parent is independent. Alternatives are
+listed once each and a cycle ends the walk with a warning. In `cmdb_metadata_containment`,
+`parent_id` is another containment row, so the containing class is `parent_id.ci_type`, and a
+row without one only names the top of a group. In `cmdb_metadata_hosting`, `parent_type` is
+the hosted class and `child_type` the host. `relationship` gives each step's parent and child
+as a payload must send them, with `is_reverse` applied.
+
+Conditions are shown, never evaluated. `condition_applies` says whether IRE would use one: on a
+regular entry only when `glide.identification_engine.enable_identifier_optional_condition` is
+true, and null when that property has no row this user can read. Rows an ACL hides look the same
+as none, so a missing rule is reported as none "that you can read".
+
+`dynamic_ire` is true when `glide.identification_engine.dynamic_ire_enabled` is true, the class is
+or extends `cmdb_ci_hardware`, and no active `cmdb_dynamic_ire_skip_class` row excludes it or a
+class it extends. IRE then identifies it without the rule shown, and the explanation says so. It is
+null when the property has no row this user can read, which is also how a release without Dynamic
+IRE looks.
+
+Inactive rules and entries are counted in `hidden`, and `--all` lists them. A read that fails
+or omits a column fails the command; it is never shown as "no rule".
+
+`cmdb identifiers export <class>` prints the rule a class owns as one JSON object: `class`,
+`rule`, `entries` and `related_entries`, with the platform's column names. A class that inherits
+its rule gets the inherited one written as a new rule of its own, without sys_ids. `plan <file>`
+compares an edited file with what is stored and only reads, so it works on a read-only profile.
+It lists every problem in one refusal, then shows each change in the order it has to be written,
+the selected scope and update set, and the rule the class would use afterwards. A row with a
+sys_id changes that row, and a row without one is added. A column the file leaves out keeps its
+value. A stored row the file leaves out is kept and listed. With `--delete-missing` it is planned
+as a delete, but only for a list the file holds: a file with no `related_entries` deletes none.
+
+The checks cover the rows the file adds or changes: columns against `sys_dictionary`, conditions
+as encoded queries, the reference column a lookup or related table needs, tied priorities, and a
+dependent rule with no containment or hosting rule. A related entry may point at a class below
+the rule's own, as the shipped hardware rule does. One that points at any other CI class is a
+warning, because IRE never uses it. A file exported from one class and renamed to another is
+refused while an entry still names the first class. The platform also excludes some attributes
+from identification. That list is not readable, so a plan cannot find one. Containment and
+hosting rules are read for the checks and are not in the file.
 
 ## Record metadata reader
 
