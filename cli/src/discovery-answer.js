@@ -15,7 +15,7 @@ const QUEUE_FIELDS = 'sys_id,queue,topic,name,source,agent,state,error_string,pa
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const clip = text => { const line = text.replace(/\s+/g, ' ').trim(); return line.length > TEXT ? `${line.slice(0, TEXT)}…` : line; };
 // A run that worked is SUCCEED, and a step that did is SUCCESS.
-const succeeded = status => /^succe(ss|ed)$/i.test(status);
+export const succeeded = status => /^succe(ss|ed)$/i.test(status);
 // NOP is a step its condition skipped; MIXED is a parent whose children ended differently, and the child says what failed.
 const stopped = status => !succeeded(status) && !/^(nop|mixed)$/i.test(status);
 const count = names => Object.fromEntries(Object.entries(names.reduce((sum, name) => ({ ...sum, [name]: (sum[name] || 0) + 1 }), {})).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])));

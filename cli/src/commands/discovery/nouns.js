@@ -6,5 +6,6 @@ export { operationsNouns } from './operations.js';
 export { classifiersNouns } from './classifiers.js';
 export { patternsPullNouns } from './patterns-pull.js';
 export { patternsResultsNouns } from './patterns-results.js';
+export { patternsTestNouns } from './patterns-test.js';
 export { portprobesNouns } from './portprobes.js';
 export { functionsNouns } from './functions.js';
