@@ -65,14 +65,13 @@ test('stop and restart terminate only exact install-root executables, never simi
   assert.deepEqual(transport.list(), external);
   runDirectInstallation(m, 'start', () => {}, { transport });
   assert.equal(m.state, 'prepared');
-});
 
-test('Windows exact ownership is case-insensitive, but not a suffix or path-prefix match', () => {
-  const m = { platform: 'windows', installDir: 'C:\\MID' };
+  // Windows ownership is case-insensitive, but not a suffix or path-prefix match.
+  const w = { platform: 'windows', installDir: 'C:\\MID' };
   const p = { pid: 42, identity: 'birth', executable: 'c:\\mid\\AGENT\\BIN\\WRAPPER.EXE' };
-  assert.equal(ownedDirectProcesses(m, [p]).length, 1);
-  assert.equal(ownedDirectProcesses(m, [{ ...p, executable: 'C:\\MID2\\agent\\bin\\wrapper.exe' }]).length, 0);
-  assert.throws(() => ownedDirectProcesses(m, [{ ...p, executable: 'C:\\MID\\agent\\bin\\other.exe' }]), /Unknown executable/);
+  assert.equal(ownedDirectProcesses(w, [p]).length, 1);
+  assert.equal(ownedDirectProcesses(w, [{ ...p, executable: 'C:\\MID2\\agent\\bin\\wrapper.exe' }]).length, 0);
+  assert.throws(() => ownedDirectProcesses(w, [{ ...p, executable: 'C:\\MID\\agent\\bin\\other.exe' }]), /Unknown executable/);
 });
 
 test('PID identity changes fail closed without a kill, metadata write or deletion', t => {

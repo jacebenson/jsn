@@ -293,7 +293,7 @@ const deferredFamilies = {
       mutationContext: "operational",
       mutationSubcommands: ["reconcile"],
       mutationWriteFlags: { reconcile: ["yes"] },
-      mcpUnavailableSubcommands: ["reconcile"],
+      mcpUnavailableSubcommands: ["identify", "reconcile"],
     },
     module: "./commands/cmdb.js", exportName: "cmdbCmd",
   },
@@ -1175,7 +1175,7 @@ const deferredFamilies = {
       describe: "ITOM Discovery configuration: patterns, classifiers, port probes, functions and behaviors, and what each connects to; run a pattern",
     },
     capabilities: { queryTable: argv => DISCOVERY_TABLES[argv._?.[1]] || "discovery_classy", mutationSubcommands: ["patterns test"], operations: { "patterns test": "create" },
-      executionSubcommands: ["patterns test"], mutationContextExemptSubcommands: ["patterns test"] },
+      executionSubcommands: ["patterns test"], mutationContextExemptSubcommands: ["patterns test"], mcpUnavailableSubcommands: ["patterns pull"] },
     module: "./commands/discovery.js", exportName: "discoveryCmd",
   },
   "pawidgets": {

@@ -25,7 +25,8 @@ export const off = r => r.active === false ? ', inactive' : '';
 /** One line per related list: none is an answer, and a list that could not be read is not. */
 export const section = (title, rows, line) => rows === null ? `${title}: not read`
   : rows.length ? `${title}:\n${rows.map(row => `  ${line(row)}`).join('\n')}` : `${title}: none`;
-const notes = data => [...(data.truncated ? [`Cut at --limit: ${data.truncated.join(', ')}.`] : []), ...(data.missing_tables ? [`Tables not on this instance: ${data.missing_tables.join(', ')}.`] : []),
+/** What a reply had to leave out, a line each. */
+export const notes = data => [...(data.truncated ? [`Cut at --limit: ${data.truncated.join(', ')}.`] : []), ...(data.missing_tables ? [`Tables not on this instance: ${data.missing_tables.join(', ')}.`] : []),
   ...Object.entries(data.unreadable ?? {}).map(([key, ids]) => `In ${key} but not readable or gone: ${ids.join(', ')}.`), ...(data.warnings ?? [])];
 
 /** `show` for one noun: read(sdk, input, options) returns the record; lines(data) is its human text, a line or section each. */

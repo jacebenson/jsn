@@ -14,6 +14,7 @@
   "records": "guides/records.md",
   "updatesets": "guides/updatesets.md",
   "midservers": "guides/midservers.md",
+  "discovery": "guides/discovery.md",
   "store": "guides/store.md",
   "app-packages": "guides/app-packages.md",
   "sdk-development": "guides/sdk-development.md",
