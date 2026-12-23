@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { recomputeScenario } from './cmdb-recompute-scenario.js';
 import { createYamlWorkflowMock, failure, json } from './yaml-workflow-mock.js';
 
 export const hex = number => number.toString(16).padStart(32, '0');
@@ -26,7 +27,7 @@ const FIELDS = Array.from({ length: 30 }, (_, i) => `u_field_${String(i + 1).pad
 
 /** Runs from the CMDB workflow test, which keeps the suite at its ceiling. Each scenario has its own mock and puts the caller's back. */
 export async function cmdbReconciliationScenarios() {
-  for (const scenario of [showScenario, dataScenario]) {
+  for (const scenario of [showScenario, dataScenario, recomputeScenario]) {
     const after = [];
     try {
       await scenario({ after: work => after.push(work) });

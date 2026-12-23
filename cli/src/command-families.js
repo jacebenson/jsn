@@ -289,13 +289,13 @@ const deferredFamilies = {
       describe: "Query and reconcile the Configuration Management Database (CMDB) — CIs, relationships, IRE rules, and IRE",
     },
     capabilities: {
-      queryTable: "cmdb_ci",
-      mutationSubcommands: ["reconcile", "identifiers apply", "identifiers remove"],
-      mutationContextExemptSubcommands: ["reconcile"],
-      mutationWriteFlags: { reconcile: ["yes"] },
+      queryTable: argv => argv._?.[2] === "recompute" ? argv.class : "cmdb_ci",
+      mutationSubcommands: ["reconcile", "identifiers apply", "identifiers remove", "reconciliation recompute"],
+      mutationContextExemptSubcommands: ["reconcile", "reconciliation recompute"],
+      mutationWriteFlags: { reconcile: ["yes"], "reconciliation recompute": ["execute"] },
       mutationReadOnlyFlags: { "identifiers remove": ["dry-run"] },
       // One rule file can change, add and, only with --delete-missing, delete rows.
-      operations: { "identifiers apply": argv => (argv.deleteMissing === true ? "delete" : "update"), "identifiers remove": "delete" },
+      operations: { "identifiers apply": argv => (argv.deleteMissing === true ? "delete" : "update"), "identifiers remove": "delete", "reconciliation recompute": argv => argv["delete-cis"] ? "delete" : "update" },
       mcpUnavailableSubcommands: ["identify", "reconcile", "identifiers plan", "identifiers apply"],
     },
     module: "./commands/cmdb.js", exportName: "cmdbCmd",
