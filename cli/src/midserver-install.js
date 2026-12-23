@@ -36,7 +36,7 @@ export function buildMidRecipeUrl(releaseName) {
   const year = match[1] || match[6];
   const month = match[2] || match[4];
   const day = match[3] || match[5];
-  const filename = `mid-linux-container-recipe.${releaseName}.linux.x86-64.zip`;
+  const filename = `mid-linux-container-recipe.${String(releaseName).replace(/^glide-/, '')}.linux.x86-64.zip`;
   return `https://${INSTALL_HOST}/glide/distribution/builds/package/app-signed/mid-linux-container-recipe/${year}/${month}/${day}/${filename}`;
 }
 

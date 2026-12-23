@@ -1,4 +1,4 @@
-name: "Release (auto): Publish npm @dev"
+name: "Internal: Publish npm @dev"
 
 on:
   push:

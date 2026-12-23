@@ -43,6 +43,14 @@ test('columns override works out the base table, previews first and adds to an e
   const owner = await run('u_van.u_owner', '--reference-qual', 'x=1', '--attributes', 'y=1');
   assert.equal(owner.data.column.base_table, 'u_asset');
   assert.deepEqual(owner.data.changes.map(c => [c.inherited, c.inherited_from]), [['vip=true', 'u_vehicle'], ['own=1', 'u_vehicle']]);
+  assert.match(formatColumnOverride(owner.data), /These attributes replace every attribute the column inherits\./);
+  // Blank attributes leave the inherited ones in force: the reply says so for a blank value given, and looks past a blank one above.
+  mock.table('sys_dictionary_override').push({ sys_id: id('f'), sys_scope: 'global', name: 'u_vehicle', element: 'u_owner', base_table: 'u_asset', attributes: ' ', attributes_override: 'true' });
+  const blank = await run('u_van.u_owner', '--attributes', '');
+  mock.table('sys_dictionary_override').pop();
+  assert.equal(owner.data.note, undefined);
+  assert.equal(blank.data.note, 'With no attributes, the override leaves the inherited ones in force. Give at least one to replace them.');
+  assert.ok(formatColumnOverride(blank.data).includes(`attributes: own=1 (from u_vehicle) -> (empty)\n${blank.data.note}\n`));
 
   const created = await run('u_van.u_state', '--default', 'awaiting_keys', '--yes');
   assert.equal(created.exit, 0, created.stdout + created.stderr);
