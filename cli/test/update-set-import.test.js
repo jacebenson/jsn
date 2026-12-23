@@ -30,6 +30,14 @@ test('XML inspection decodes fields, reports inert delete payloads, and handles 
     { table: 'sys_translated_text', action: 'delete_multiple', count: 1 },
     { table: 'sys_documentation', action: 'platform_default', count: 1 },
   ]);
+  // A list's own rows and the rows it clears sit inside an element that names the list.
+  const list = xml.replaceAll('sys_properties', 'sys_ui_list').replace('<sys_ui_list action="DELETE">', '<sys_ui_list table="task"><sys_ui_list_element action="delete_multiple"/><sys_ui_list action="DELETE">')
+    .replace('</sys_ui_list></record_update>', '</sys_ui_list></sys_ui_list></record_update>');
+  assert.deepEqual(inspectUpdateSetXML(list).payload_operations, [
+    { table: 'sys_ui_list', action: 'platform_default', count: 1 },
+    { table: 'sys_ui_list_element', action: 'delete_multiple', count: 1 },
+    { table: 'sys_ui_list', action: 'DELETE', count: 1 },
+  ]);
 });
 for (const [name, transform] of [
   ['malformed XML', s => s.slice(0, -5)],

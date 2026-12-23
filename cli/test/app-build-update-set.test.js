@@ -26,6 +26,8 @@ import {
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
 import { buildRecordXml } from '../src/app-build-package.js';
+import { planFluentConversion } from '../src/app-convert.js';
+import { splitRecordFields } from '../src/app-pull.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { planFluentConversion } from '../src/app-convert.js';
@@ -192,6 +194,14 @@ test('builds one envelope the importer accepts, with one member per record', (t)
     assert.match(member.fields.sys_id, /^[a-f0-9]{32}$/);
   }
   assert.equal(new Set(document.members.map(member => member.fields.sys_id)).size, 2);
+
+  // An import moves a member whose id it already holds out of the earlier set, so no build reuses one.
+  const memberIds = label => buildUpdateSetDocument({ ...project, records: [{
+    sys_id: SYS_ID_A, table: 'sys_dictionary', fields: { name: 'x_1_demo_loan', element: 'state' }, code: {},
+    children: [{ sys_id: SYS_ID_B, table: 'sys_choice', fields: { name: 'x_1_demo_loan', element: 'state', value: '1', label } }],
+  }] }, { now: NOW }).members.map(member => member.fields.sys_id);
+  assert.equal(memberIds('Open').length, 2);
+  assert.deepEqual(memberIds('Open').filter(sysId => memberIds('Opened').includes(sysId)), []);
 });
 
 test('the payload describes the record, its fields, and its script as escaped text', (t) => {
@@ -228,6 +238,18 @@ test('the payload describes the record, its fields, and its script as escaped te
     assert.ok(document.startsWith(`<record_update>${wrapper}<sys_ui_list action="INSERT_OR_UPDATE" apply_defaults="true">`), document);
     assert.ok(document.endsWith('<sys_domain>global</sys_domain></sys_ui_list></sys_ui_list></record_update>'), document);
   }
+
+  // So a column left blank on purpose stays in the record: this one's default is `create`.
+  const sdk = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-sdk-blank-'));
+  t.after(() => fs.rmSync(sdk, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(sdk, 'dist', 'app', 'update'), { recursive: true });
+  fs.writeFileSync(path.join(sdk, 'now.config.json'), JSON.stringify({ scope: 'x_1_demo', scopeId: APP_SYS_ID, name: 'Demo App' }));
+  fs.writeFileSync(path.join(sdk, 'dist', 'app', 'update', 'entry.xml'), '<record_update table="sys_transform_entry"><sys_transform_entry action="INSERT_OR_UPDATE">'
+    + `<sys_id>${SYS_ID_A}</sys_id><choice_action/><source_field>u_name</source_field></sys_transform_entry></record_update>`);
+  assert.deepEqual(planFluentConversion({ dir: sdk }).records.map(record => record.fields), [{ choice_action: '', source_field: 'u_name' }]);
+  const types = Object.assign(new Map(), { defaults: new Map([['sys_transform_entry.choice_action', 'create']]) });
+  assert.deepEqual(splitRecordFields('sys_transform_entry', { choice_action: '', source_script: '', target_field: 'name' }, types).fields,
+    { choice_action: '', target_field: 'name' });
 });
 
 test('a re-serialized envelope is byte-identical and still inspects, and script text round-trips through the parsed payload', (t) => {

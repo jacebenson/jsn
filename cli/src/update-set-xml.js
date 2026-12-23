@@ -47,6 +47,11 @@ export function inspectUpdateSetXML(xml) {
   if (set.state !== 'loaded' || set.update_set?.trim()) throw errUsage('Expected a loaded, uncommitted retrieved update set export');
   const seen = new Set();
   const summary = new Map(), payloadOperations = new Map();
+  const count = (table, action) => {
+    if (!['INSERT_OR_UPDATE', 'INSERT', 'UPDATE', 'DELETE', 'delete_multiple', 'platform_default'].includes(action)) throw errUsage('Unsupported payload record action');
+    const key = `${table}:${action}`, operation = payloadOperations.get(key) || { table, action, count: 0 };
+    operation.count++; payloadOperations.set(key, operation);
+  };
   for (const update of updates) {
     if (!ID.test(update.sys_id || '') || seen.has(update.sys_id.toLowerCase()) || update.remote_update_set !== set.sys_id
       || update.update_set?.trim() || !update.name || !update.payload?.trim()
@@ -59,12 +64,15 @@ export function inspectUpdateSetXML(xml) {
     // A cleanup instruction (`delete_multiple`) may precede the member's primary
     // record so it runs before that record's nested child inserts; it is an
     // instruction, not the payload's primary table, so it never sets `table`.
-    const payload = new SaxesParser(); let table = '', depth = 0, primary = '';
+    const payload = new SaxesParser(); let table = '', depth = 0, primary = '', wrapped = false;
     payload.on('doctype', () => { throw errUsage('DOCTYPE is not allowed in update payloads'); });
     payload.on('opentag', tag => {
       depth++;
       if (depth === 1 && tag.name !== 'record_update') throw errUsage('Expected a record_update payload');
       if (depth === 1) table = tag.attributes.table || '';
+      // A list's rows sit inside an element that names the list and has no action of its own.
+      if (depth === 2) wrapped = !tag.attributes.action;
+      if (depth === 3 && wrapped && tag.attributes.action) count(tag.name, tag.attributes.action);
       if (depth === 2) {
         const action = tag.attributes.action || 'platform_default';
         if (!primary && action !== 'delete_multiple') {
@@ -73,10 +81,7 @@ export function inspectUpdateSetXML(xml) {
           table = primary;
           if (tag.attributes.action && tag.attributes.action !== update.action) throw errUsage('Payload action does not match the update member action');
         }
-        if (!['INSERT_OR_UPDATE', 'INSERT', 'UPDATE', 'DELETE', 'delete_multiple', 'platform_default'].includes(action)) throw errUsage('Unsupported payload record action');
-        const key = `${tag.name}:${action}`;
-        const operation = payloadOperations.get(key) || { table: tag.name, action, count: 0 };
-        operation.count++; payloadOperations.set(key, operation);
+        count(tag.name, action);
       }
     });
     payload.on('closetag', () => { depth--; });

@@ -525,7 +525,8 @@ export function splitRecordFields(table, values, types) {
       code[element] = value;
       continue;
     }
-    if (value === '') continue;
+    // Blank where the column has a default is a value: left out, an install fills the default in.
+    if (value === '' && !defaults?.get(key)) continue;
     fields[element] = value;
   }
   return { fields, code };
@@ -791,7 +792,7 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false, defa
           for (const [key, val] of Object.entries(row)) {
             if (isStrippedField(key)) continue;
             const s = text(cellValue(val));
-            if (s === '') continue;
+            if (s === '' && !defaults?.get(`${spec.childTable}.${key}`)) continue;
             if (defaults) {
               const def = defaults.get(`${spec.childTable}.${key}`)
                 ?? (DICTIONARY_CHILD_TABLES.has(spec.childTable) ? defaults.get(`sys_dictionary.${key}`) : undefined);

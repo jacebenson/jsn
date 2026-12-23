@@ -492,11 +492,13 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
     for (const [element, value] of record.values) {
       if (element === 'sys_id') continue;
       if (REBUILT_FIELDS.includes(element) && record.table !== SYS_APP) continue;
-      if (typeof value !== 'string' || value === '') continue;
+      if (typeof value !== 'string') continue;
       if (knownNonCols?.has(element) || (schema && !isKnownColumn(schema, record.table, element))) {
-        recordDropped(record.table, element);
+        if (value !== '') recordDropped(record.table, element);
         continue;
       }
+      // Blank in the build is a value: a column left out takes the platform's default.
+      if (value === '') { fields[element] = ''; continue; }
       if (SCRIPT_ELEMENTS.includes(element)) code[element] = value;
       else fields[element] = value;
     }
