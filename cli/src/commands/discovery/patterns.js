@@ -16,7 +16,7 @@ export const patternsNouns = () => [
       section('Pre and post scripts', d.prepost, r => `${r.name}, ${r.when ?? '-'}, order ${r.order ?? '-'}${off(r)}`),
       section('CI types', d.ci_types, r => `${r.ci_type ?? '-'}${r.main ? ' (main)' : ''}`),
       section('Triggered by classifiers', d.triggered_by, r => `${named(r.classifier)}${r.phase ? `, phase ${r.phase}` : ''}${r.probe ? `, through probe ${named(r.probe)}` : ''}${off(r)}`),
-      'The body (ndl) is not shown.',
+      'The body (ndl) is not shown; jsn discovery patterns pull saves it.',
     ]),
   ] },
   { noun: 'prepost', describe: 'Pattern pre and post scripts (sa_pattern_prepost_script): what runs before or after a pattern\'s results are saved', subcommands: [
