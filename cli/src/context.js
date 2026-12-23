@@ -193,6 +193,16 @@ export async function setCurrentUpdateSet(sdk, _userSysID, updateSetSysID) {
 }
 
 /**
+ * Select the capture update set when the session may already have it, as after a scope switch or an app uninstall.
+ * The picker refuses a PUT naming the set it already has, and that PUT is what saves the preference, so the
+ * preference, which can still name another set, is saved here instead.
+ */
+export async function ensureCurrentUpdateSet(sdk, userSysID, updateSetSysID) {
+  if ((await readEffectiveUpdateSet(sdk)).sys_id === updateSetSysID) await persistPreference(sdk, userSysID, 'sys_update_set', updateSetSysID);
+  else await setCurrentUpdateSet(sdk, userSysID, updateSetSysID);
+}
+
+/**
  * Read the update set this authenticated session will actually capture into.
  *
  * `sys_user_preference:user=<user>^name=sys_update_set` is the persisted
