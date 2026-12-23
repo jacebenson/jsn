@@ -615,6 +615,8 @@ async function planCreate(app, argv) {
   const on = csv(argv.on);
   if (Boolean(argv.event) === Boolean(on.length)) throw errUsage('Give exactly one trigger: --event or --on. --event names a registered event; --on takes insert, update or insert,update.');
   if (on.some(action => !['insert', 'update'].includes(action))) throw errUsage('--on takes insert, update or insert,update.');
+  // The platform's own rule: any CHANGES in the condition aborts the save.
+  if (argv.event && String(argv.condition ?? '').includes('CHANGES')) throw errUsage('ServiceNow refuses a --condition containing CHANGES (VALCHANGES, CHANGESFROM or CHANGESTO) on a notification sent by --event. Use --on insert,update for it.');
   const fields = csv(argv.fields), users = csv(argv.users), groups = csv(argv.groups);
   if (!fields.length && !users.length && !groups.length) throw errUsage('Give at least one recipient: --users, --groups or --fields.');
   if (fields.some(field => field.includes('.'))) throw errUsage('--fields takes fields of the table itself; dot-walked recipient fields are not supported.');
@@ -631,7 +633,7 @@ async function planCreate(app, argv) {
       throw errUsage(`${table}.${field} cannot hold a recipient: use a reference or list field to sys_user or sys_user_group, or an email field.`);
     }
   }
-  if (argv.condition) await assertWriteQuery(app, { table, query: argv.condition, action: 'Notification create' });
+  if (argv.condition) await assertWriteQuery(app, { table, query: argv.condition, action: 'Notification create', changes: true });
   let event;
   if (argv.event) {
     event = await resolveRecord(app.sdk, { table: 'sysevent_register', identifier: argv.event, matchField: 'event_name', identifierField: 'event_name',
@@ -683,6 +685,7 @@ function buildCreate(wrap) {
       .epilogue([
         'Writes sysevent_email_action. Needs a write-enabled profile and a capture context (scope and update set); --dry-run needs neither.',
         'The table, event registration, recipient fields, users, groups, template and condition are all checked before the write; any failure writes nothing.',
+        'With --on, --condition can also test for a change: stateVALCHANGES (any change), stateCHANGESFROM1, stateCHANGESTO6. ServiceNow refuses these with --event.',
         'The record is read back; an unverified write exits 1.',
         'Example: jsn notifications create "P1 assigned" --table incident --on insert,update --condition "priority=1" --fields assigned_to --subject \'P1 ${number}\' --body \'<p>${short_description}</p>\'',
       ].join('\n')),
