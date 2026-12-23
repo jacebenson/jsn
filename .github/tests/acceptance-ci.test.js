@@ -383,6 +383,8 @@ function workflowGuard(w) {
   assert.match(protection.run, /APPROVED.*true/);
   assert.match(protection.run, /TARGET.*pdi/);
   assert.match(protection.run, /protected.*true/);
+  assert.equal(JSON.stringify(w).includes('release-acceptance-approval'), false, 'routine acceptance stays unattended');
+  assert.equal(protection.run.includes('environments/vendor-2'), false, 'routine vendor-2 reads must not require reviewers');
   assert.equal(w.jobs.acceptance.steps.find(s => s.run === 'node .github/scripts/acceptance/ci.mjs').env.ACCEPTANCE_REVIEWERS_VERIFIED, '${{ steps.protection.outputs.verified }}');
   assert.equal(w.jobs.acceptance.environment, '${{ inputs.target }}');
   assert.deepEqual(w.on.workflow_dispatch.inputs.target.options, ['both', 'pdi', 'vendor-1', 'vendor-2']);
@@ -420,5 +422,5 @@ test('trusted workflow rejects unsafe trigger/regression and restores pass', () 
   }
   const release = load(fs.readFileSync(path.join(root, '.github/workflows/release-finalize.yml'), 'utf8'));
   const dispatch = release.jobs.release.steps.find(s => s.run?.includes('gh workflow run acceptance.yml'));
-  assert.match(dispatch.run, /--ref "\$TAG"/); assert.equal(dispatch['continue-on-error'], true);
+  assert.equal(dispatch, undefined);
 });

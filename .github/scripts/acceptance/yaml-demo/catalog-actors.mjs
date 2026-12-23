@@ -62,6 +62,68 @@ function scrub(text, secrets) {
   return value;
 }
 
+const rawValue = value => value && typeof value === 'object'
+  ? String(value.value ?? '')
+  : value === undefined || value === null ? null : String(value);
+
+function actorSnapshot(actor) {
+  const roleReadback = actor.role_readback
+    ? {
+        direct: actor.role_readback.direct.map(row => ({ ...row })),
+        effective: actor.role_readback.effective.map(row => ({
+          name: row.name,
+          paths: row.paths.map(p => ({ via: p.via, chain: [...p.chain], ...(p.group !== undefined ? { group: p.group } : {}) })),
+        })),
+      }
+    : null;
+  return {
+    symbol: actor.symbol,
+    user_name: actor.user_name,
+    sys_id: actor.sys_id,
+    stage: actor.stage,
+    roles: [...actor.roles],
+    granted_roles: [...actor.granted_roles],
+    password_set: actor.password_set,
+    identity_readback: actor.identity_readback ? { ...actor.identity_readback } : null,
+    role_readback: roleReadback,
+    basic_profile_verified: actor.basic_profile_verified,
+  };
+}
+
+function snapshotActors(actors) {
+  return ACTOR_DEFS
+    .filter(def => actors[def.symbol])
+    .map(def => actorSnapshot(actors[def.symbol]));
+}
+
+function verifyActorReadback(actor, username) {
+  const problems = [];
+  const identity = actor.identity_readback || {};
+  if (identity.user_name !== username) problems.push(`user_name=${identity.user_name} != ${username}`);
+  if (identity.active !== 'true') problems.push(`active=${identity.active} != true`);
+  if (identity.identity_type !== 'human') problems.push(`identity_type=${identity.identity_type} != human`);
+  if (identity.web_service_access_only !== 'false') problems.push(`web_service_access_only=${identity.web_service_access_only} != false`);
+
+  const expectedRoles = [...actor.roles].sort();
+  const direct = (actor.role_readback?.direct || []).filter(row => String(row.inherited).toLowerCase() === 'false');
+  const activeDirect = [...new Set(direct
+    .filter(row => String(row.state).toLowerCase() === 'active')
+    .map(row => row.role))].sort();
+  for (const role of expectedRoles) {
+    if (!activeDirect.includes(role)) problems.push(`missing active direct role ${role}`);
+  }
+  const unexpectedDirect = activeDirect.filter(role => !expectedRoles.includes(role));
+  if (unexpectedDirect.length) problems.push(`unexpected direct role(s) ${unexpectedDirect.join(', ')}`);
+
+  const effectiveNames = new Set((actor.role_readback?.effective || [])
+    .filter(row => Array.isArray(row.paths) && row.paths.length > 0)
+    .map(row => row.name));
+  for (const role of expectedRoles) {
+    if (!effectiveNames.has(role)) problems.push(`role ${role} missing from effective role paths`);
+  }
+  if (problems.length) throw new Error(`${actor.symbol} provisioning readback mismatch: ${problems.join('; ')}`);
+}
+
 function baseEnv() {
   return {
     ...process.env,
@@ -127,8 +189,9 @@ function removePrivatePath(target) {
   try { fs.rmSync(target, { recursive: true, force: true }); } catch { /* reported by caller if needed */ }
 }
 
-async function cleanupActors({ cli, adminProfile, actors, actorsFile, rootDir }) {
+async function cleanupActors({ cli, adminProfile, actors, actorsFile, rootDir, secrets = new Set() }) {
   const errors = [];
+  const note = error => errors.push(scrub(error?.message ?? error, secrets));
   const admin = (args, label) => spawnJson(cli, ['--profile', adminProfile, ...args], { label }).data;
   const ids = [];
   for (const def of [...ACTOR_DEFS].reverse()) {
@@ -144,7 +207,7 @@ async function cleanupActors({ cli, adminProfile, actors, actorsFile, rootDir })
           admin(['userroles', 'remove', '--role', role, '--user', actor.sys_id, '--yes', '--expect-count', String(count)], `remove ${actor.symbol} role ${role}`);
         }
       } catch (error) {
-        errors.push(error.message);
+        note(error);
       }
     }
     try {
@@ -165,16 +228,16 @@ async function cleanupActors({ cli, adminProfile, actors, actorsFile, rootDir })
           // empty before reporting cleanup failure.
           const after = admin(['records', 'list', '--table', 'sys_user_has_role', '--query',
             `user=${actor.sys_id}`, '--columns', 'sys_id', '--limit', '200'], `list ${actor.symbol} remaining role rows after delete`);
-          if (Number(after.count ?? 0) > 0) errors.push(error.message);
+          if (Number(after.count ?? 0) > 0) note(error);
         }
       }
     } catch (error) {
-      errors.push(error.message);
+      note(error);
     }
     try {
       admin(['users', 'delete', actor.sys_id, '--force'], `delete ${actor.symbol} user`);
     } catch (error) {
-      if (!/not_found|not found/i.test(error.message)) errors.push(error.message);
+      if (!/not_found|not found/i.test(error.message)) note(error);
     }
   }
   if (ids.length) {
@@ -182,16 +245,22 @@ async function cleanupActors({ cli, adminProfile, actors, actorsFile, rootDir })
       const users = admin(['records', 'list', '--table', 'sys_user', '--query', `sys_idIN${ids.join(',')}`,
         '--columns', 'sys_id', '--limit', '10'], 'verify actor users absent');
       if (Number(users.count ?? 0) !== 0) errors.push(`actor users remain: ${users.count}`);
-    } catch (error) { errors.push(error.message); }
+    } catch (error) { note(error); }
     try {
       const links = admin(['records', 'list', '--table', 'sys_user_has_role', '--query', `userIN${ids.join(',')}`,
         '--columns', 'sys_id', '--limit', '200'], 'verify actor role links absent');
       if (Number(links.count ?? 0) !== 0) errors.push(`actor role links remain: ${links.count}`);
-    } catch (error) { errors.push(error.message); }
+    } catch (error) { note(error); }
   }
   if (actorsFile) removePrivatePath(actorsFile);
   if (rootDir) removePrivatePath(rootDir);
-  return { ok: errors.length === 0, errors, profiles_removed: true, temp_removed: !fs.existsSync(rootDir) };
+  const tempRemoved = !rootDir || !fs.existsSync(rootDir);
+  return {
+    ok: errors.length === 0 && tempRemoved,
+    errors: errors.map(message => scrub(message, secrets)),
+    profiles_removed: tempRemoved,
+    temp_removed: tempRemoved,
+  };
 }
 
 /**
@@ -210,9 +279,14 @@ export async function withCatalogActors(options, callback) {
   const nonce = `${Date.now().toString(36)}${randomBytes(3).toString('hex')}`;
   const rootDir = privateDir(fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-catalog-actors-')));
   const actors = {};
+  const secrets = new Set();
+  const evidence = {
+    provisioning: { run_name: runName, preflight_ok: false, callback_started: false, actors: [] },
+    cleanup: null,
+  };
   const context = {
     cli, adminProfile, expectInstance: options.expectInstance, runName, actors,
-    actorsFile: null, cleanup: null,
+    actorsFile: null, cleanup: null, evidence,
   };
   const admin = (args, label) => spawnJson(cli, ['--profile', adminProfile, ...args], { label }).data;
   let thrown = null, result;
@@ -222,6 +296,7 @@ export async function withCatalogActors(options, callback) {
       expectUser: options.expectUser, requireAdmin: options.requireAdmin === true,
     });
     if (!preflight.ok) throw new Error(`catalog actor admin preflight refused: ${preflight.error}`);
+    evidence.provisioning.preflight_ok = true;
 
     for (const def of ACTOR_DEFS) {
       const username = `${def.symbol}.${nonce}`;
@@ -236,7 +311,10 @@ export async function withCatalogActors(options, callback) {
         config_dir: null,
         roles: roles[def.symbol],
         granted_roles: [],
+        stage: 'creating',
         password_set: false,
+        identity_readback: null,
+        role_readback: null,
         basic_profile_verified: false,
       };
       actors[def.symbol] = actor;
@@ -249,21 +327,58 @@ export async function withCatalogActors(options, callback) {
         '--field', 'active=true',
         '--field', 'password_needs_reset=false',
         '--field', 'identity_type=human',
-        '--field', 'web_service_access_only=true',
       ], `create ${def.symbol} user`);
       if (!created?.sys_id) throw new Error(`create ${def.symbol} user returned no sys_id`);
       actor.sys_id = created.sys_id;
+      actor.stage = 'created';
 
       for (const role of roles[def.symbol]) {
         admin(['userroles', 'add', '--role', role, '--user', actor.sys_id, '--yes'], `grant ${def.symbol} role ${role}`);
         actor.granted_roles.push(role);
       }
+      actor.stage = 'roles_granted';
+
+      // Read back exact raw identity/WSAO and both direct visible role rows and
+      // effective User Role Inheritance paths before any Basic login. These are
+      // bounded admin reads through existing CLI commands, not new probes.
+      const identityRows = admin([
+        'records', 'list', '--table', 'sys_user', '--query', `sys_id=${actor.sys_id}`,
+        '--columns', 'user_name,active,identity_type,web_service_access_only', '--display-values', 'raw', '--limit', '1',
+      ], `read back ${def.symbol} identity`);
+      const identity = Array.isArray(identityRows?.records) ? identityRows.records[0] : null;
+      actor.identity_readback = {
+        user_name: rawValue(identity?.user_name),
+        active: rawValue(identity?.active),
+        identity_type: rawValue(identity?.identity_type),
+        web_service_access_only: rawValue(identity?.web_service_access_only),
+      };
+      const direct = admin(['users', 'roles', username, '--limit', '100'], `read back ${def.symbol} direct roles`);
+      const effective = admin(['users', 'roles', username, '--why'], `read back ${def.symbol} effective roles`);
+      actor.role_readback = {
+        direct: (Array.isArray(direct?.records) ? direct.records : []).map(row => ({
+          role: rawValue(row?.role),
+          inherited: rawValue(row?.inherited),
+          state: rawValue(row?.state),
+        })),
+        effective: (Array.isArray(effective?.roles) ? effective.roles : []).map(entry => ({
+          name: rawValue(entry?.name),
+          paths: (Array.isArray(entry?.paths) ? entry.paths : []).map(pathEntry => ({
+            via: rawValue(pathEntry?.via),
+            chain: Array.isArray(pathEntry?.chain) ? pathEntry.chain.map(String) : [],
+            ...(pathEntry?.group !== undefined ? { group: rawValue(pathEntry.group) } : {}),
+          })),
+        })),
+      };
+      verifyActorReadback(actor, username);
+      actor.stage = 'readback_verified';
 
       const password = generatePassword(username);
+      secrets.add(password);
       spawnJson(cli, [
         '--profile', adminProfile, 'users', 'password', username, '--password-stdin', '--yes',
       ], { input: `${password}\n`, secret: password, label: `set ${def.symbol} password` });
       actor.password_set = true;
+      actor.stage = 'password_set';
 
       const configDir = privateDir(path.join(rootDir, `${def.symbol}-config`));
       privateDir(path.join(configDir, 'cache'));
@@ -284,6 +399,7 @@ export async function withCatalogActors(options, callback) {
       }
       actor.config_dir = configDir;
       actor.basic_profile_verified = true;
+      actor.stage = 'profile_verified';
     }
 
     const actorsFile = path.join(rootDir, 'actors.json');
@@ -295,6 +411,7 @@ export async function withCatalogActors(options, callback) {
     context.actorsFile = actorsFile;
 
     try {
+      evidence.provisioning.callback_started = true;
       result = await callback(context);
     } catch (error) {
       thrown = error;
@@ -303,11 +420,22 @@ export async function withCatalogActors(options, callback) {
     thrown = error;
   } finally {
     const cleanup = await cleanupActors({
-      cli, adminProfile, actors, actorsFile: context.actorsFile, rootDir,
+      cli, adminProfile, actors, actorsFile: context.actorsFile, rootDir, secrets,
     });
     context.cleanup = cleanup;
+    evidence.cleanup = cleanup;
+    evidence.provisioning.actors = snapshotActors(actors);
+    context.evidence = evidence;
     if (!thrown && !cleanup.ok) thrown = new Error(`catalog actor cleanup failed: ${cleanup.errors.join('; ')}`);
-    if (thrown && !cleanup.ok) thrown.message = `${thrown.message}; cleanup errors: ${cleanup.errors.join('; ')}`;
+    else if (thrown && !cleanup.ok) {
+      if (typeof thrown.message !== 'string') thrown = new Error(scrub(String(thrown), secrets));
+      thrown.message = `${thrown.message}; cleanup errors: ${cleanup.errors.join('; ')}`;
+    }
+    if (thrown) {
+      if (typeof thrown.message !== 'string') thrown = new Error(scrub(String(thrown), secrets));
+      thrown.message = scrub(thrown.message, secrets);
+      thrown.catalogActorEvidence = evidence;
+    }
   }
   if (thrown) throw thrown;
   return result;
@@ -357,6 +485,7 @@ export async function runCatalogScenario(options) {
       roles: actor.roles,
       basic_profile_verified: actor.basic_profile_verified,
     }])),
+    actor_provisioning: context.evidence?.provisioning ?? null,
     cleanup: context.cleanup,
     report,
   };
@@ -380,21 +509,35 @@ function parseCliArgs(argv) {
   return flags;
 }
 
+function writeReport(reportPath, summary) {
+  const resolved = path.resolve(reportPath);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(resolved, JSON.stringify(summary, null, 2) + '\n', { mode: 0o600 });
+  if (process.platform !== 'win32') fs.chmodSync(resolved, 0o600);
+}
+
 async function main(argv = process.argv.slice(2)) {
   const flags = parseCliArgs(argv);
-  const summary = await runCatalogScenario({
-    profile: flags.profile,
-    expectInstance: flags['expect-instance'],
-    expectUser: flags['expect-user'],
-    requireAdmin: flags.requireAdmin === true,
-    scenario: flags.scenario,
-  });
-  if (flags.report) {
-    const reportPath = path.resolve(flags.report);
-    fs.mkdirSync(path.dirname(reportPath), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(reportPath, JSON.stringify(summary, null, 2) + '\n', { mode: 0o600 });
-    if (process.platform !== 'win32') fs.chmodSync(reportPath, 0o600);
+  let summary;
+  try {
+    summary = await runCatalogScenario({
+      cli: process.env.JSN_YAML_DEMO_CLI || undefined,
+      profile: flags.profile,
+      expectInstance: flags['expect-instance'],
+      expectUser: flags['expect-user'],
+      requireAdmin: flags.requireAdmin === true,
+      scenario: flags.scenario,
+    });
+  } catch (error) {
+    const evidence = error?.catalogActorEvidence || null;
+    summary = {
+      ok: false,
+      error: error?.message || String(error),
+      actor_provisioning: evidence?.provisioning ?? null,
+      actor_cleanup: evidence?.cleanup ?? null,
+    };
   }
+  if (flags.report) writeReport(flags.report, summary);
   console.log(JSON.stringify(summary, null, 2));
   return summary.ok ? 0 : 1;
 }

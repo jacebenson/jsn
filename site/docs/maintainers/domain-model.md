@@ -122,6 +122,10 @@ SSH-user process. Credentials travel on stdin, never in local receipts or SSH
 arguments. Runtime start, instance registration Up and trust validation are
 separate facts. Teardown must stop and verify the owned runtime before deleting
 its files/resources or instance MID record; failure retains an uncertain receipt.
+Once the record is deleted too, the receipt's directory is renamed to
+`<directory>.removed-` and the first eight characters of the owner ID, so the same
+name can be added again. If the record delete fails, the same command picks up from
+there.
 
 ## Customization capture
 
@@ -368,7 +372,8 @@ claiming an unreadable count is zero. Failed strict reads remain errors.
 
 ## CI reconciliation preview
 
-`cmdb reconcile` without `--yes` posts to the engine's query endpoint, then compares
+`cmdb reconcile` declares `mutationWriteFlags`, so without `--yes` or `--force` it is a read
+to every guard and runs on a read-only profile. It posts to the engine's query endpoint, then compares
 the first 50 matched records field by field with bounded reads. A failed read is
 reported as unknown, never as "no rule" or "no recorded source", and does not fail
 the preview. A column ServiceNow omits because the user cannot read it is treated as
@@ -1051,8 +1056,10 @@ does not apply.
   nearest one wins, also over a row an extending table holds itself. Both rules are from ServiceNow's
   [Define a dictionary override](https://www.servicenow.com/docs/r/platform-administration/table-administration-and-data-management/t_DefineADictionaryOverride.html).
   The verdict names the override and carries it as `override`. An override with no
-  base table is not counted, and the verdict says so: an instance saved one without
-  an error and it changed nothing, which the page does not cover.
+  base table, or with no attributes, is not counted, and the verdict says so: an
+  instance saved each without an error and it changed nothing, which the page does
+  not cover. `audit include|exclude` never suggests an empty value for that reason;
+  a non-empty one that carries neither attribute, or the opposite one, does the work.
 - **Inserts** are audited only on an audited table with
   `glide.sys.audit_inserts=true`. **Updates** follow the table tick.
 - **Deletes** go to `sys_audit_delete` whether or not the table is audited,
@@ -2052,7 +2059,8 @@ its progress tracker; retrieval never converts the set to a local set or changes
 its state. Preview problems (`sys_update_preview_problem`, keyed by
 `remote_update_set`) are decisions for a human: jsn reports them read-only, records
 one only through `resolve` with a named problem, an explicit `--skip` or `--accept`
-and `--yes` or `--force`, and refuses to commit while any is unresolved. Skip leaves
+and `--yes` or `--force`, and refuses to commit while any is unresolved or reads
+skipped without its update being left out of the preview. Skip leaves
 the update out of the commit; accept commits it despite the problem. Preview and
 commit verify `previewed`/`committed` by readback and report an unverified result
 as an error. Neither selects an update set or changes scope, and the proposed
