@@ -4,7 +4,8 @@ import { listCommand, named, off, section, showCommand } from './shared.js';
 const line = r => `${r.name} [${r.sys_id}] scanner ${r.scanner ?? '-'}${r.classifier_table ? ` -> ${r.classifier_table}` : ''}${off(r)}`;
 
 export const portprobesNouns = () => [{ noun: 'portprobes', aliases: ['portprobe'], describe: 'Port probes (discovery_port_probe): the port scan that comes first, and the classifiers it leads to', subcommands: [
-  listCommand('portprobes', 'port probe', 'List port probes with their scanner, classifier table and state', listPortProbes, line),
+  { ...listCommand('portprobes', 'port probe', 'List port probes with their scanner, classifier table and state', listPortProbes, line),
+    discoveryTasks: [{ phrases: ['port probe', 'port probes'], description: 'List the port probes a Discovery scan starts with' }] },
   showCommand('portprobes', 'port probe', 'Show a port probe: its ports, the classifiers it leads to, and the functions and behaviors that use it', showPortProbe, d => [
     `${line(d)}${d.description ? `\n${d.description}` : ''}`,
     section('Ports', d.services, r => `${r.port ?? '-'}/${r.protocol ?? '-'} ${r.name}`),
