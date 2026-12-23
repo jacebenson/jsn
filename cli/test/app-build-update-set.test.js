@@ -946,6 +946,9 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       ],
       // Script in a column that is not called `script`: a file with one declaration, and one with none.
       sys_module: [sdkRow('sys_module', id('ab').slice(32), { path: 'src/offers.js', content: OFFERS })],
+      sys_variable_value: [sdkRow('sys_variable_value', id('ad').slice(32), {
+        document: 'sys_atf_step', variable: '989d9e235324220002c6435723dc3484', value: 'stepResult.setOutputMessage(1);',
+      })],
       sys_ui_policy: [sdkRow('sys_ui_policy', id('ac').slice(32), { short_description: 'Hide', script_true: 'g_form.setDisplay(1);' })],
     });
 
@@ -956,6 +959,7 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
     assert.deepEqual(scripts, [
       ['sys_module.content', '<record>.js', OFFERS],
       ['sys_ui_policy.script_true', './script_true.js', 'g_form.setDisplay(1);'],
+      ['sys_variable_value.value', './value.js', 'stepResult.setOutputMessage(1);'],
     ]);
     const artifact = path.join(path.dirname(project.out), 'app.xml');
     const built = runApp(project, ['build', '--dir', project.out, '--out', artifact]);
@@ -1001,6 +1005,7 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       `sys_module/${id('ab').slice(32)}`,
       `sys_ui_policy/${id('ac').slice(32)}`,
       `sys_variable_value/${id('0')}`,
+      `sys_variable_value/${id('ad').slice(32)}`,
     ].sort());
   }
 });

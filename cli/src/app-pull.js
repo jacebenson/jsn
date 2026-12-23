@@ -145,10 +145,22 @@ const SCRIPT_COLUMNS = Object.freeze({
   sysevent_email_action: ['advanced_condition'],
 });
 
-/** True when a column holds a script, judged from its table and name alone. */
-export function isScriptColumn(table, element) {
+// `sys_variable_value.value` is a string to the dictionary whatever it holds; these
+// platform step inputs make it a script: ATF Run Server Side Script, ATF Run UI
+// Test Script, and the Flow Designer Script step.
+const SCRIPT_VARIABLES = Object.freeze([
+  '989d9e235324220002c6435723dc3484', 'e216835dffdf3210f972ffffffffff53', '71aa7f6647032200b4fad7527c9a719b',
+]);
+
+/** True when a column holds a script, judged without its dictionary type. */
+export function isScriptColumn(table, element, variable) {
   return SCRIPT_ELEMENTS.includes(element)
-    || (Object.hasOwn(SCRIPT_COLUMNS, table) && SCRIPT_COLUMNS[table].includes(element));
+    || (Object.hasOwn(SCRIPT_COLUMNS, table) && SCRIPT_COLUMNS[table].includes(element))
+    || isStepScript(table, element, variable);
+}
+
+function isStepScript(table, element, variable) {
+  return table === 'sys_variable_value' && element === 'value' && SCRIPT_VARIABLES.includes(variable);
 }
 
 const APP_FIELDS = 'sys_id,name,scope,version,short_description';
@@ -547,7 +559,9 @@ export function splitRecordFields(table, values, types) {
     const key = `${table}.${element}`;
     if (defaults && defaults.get(key) === value) continue;
     const type = types.get(key);
-    const lift = type ? CODE_TYPES.includes(type) : isScriptColumn(table, element);
+    const lift = type
+      ? CODE_TYPES.includes(type) || isStepScript(table, element, values.variable)
+      : isScriptColumn(table, element, values.variable);
     if (lift) {
       // An empty script is a value, not an absence: the column exists on the
       // instance and holds nothing, so the record keeps it and the writers emit

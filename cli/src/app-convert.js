@@ -498,7 +498,7 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
         recordDropped(record.table, element);
         continue;
       }
-      if (isScriptColumn(record.table, element)) code[element] = value;
+      if (isScriptColumn(record.table, element, record.values.get('variable'))) code[element] = value;
       else fields[element] = value;
     }
     // A column, not the table's own row, that the build left without a length.
