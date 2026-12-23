@@ -18,6 +18,28 @@ export const isMaskedCell = cell => MASKED.test(cell?.display_value) && Boolean(
 /** By dictionary type; by name only when the type is not known. */
 export const isPasswordField = (type, field) => (type ? TYPES.has(type) : NAME.test(field));
 
+// The dictionary a write's own field check read, so saving and hiding its passwords costs no request, and what each password
+// field of a record held before the write: encrypted text never equals what was sent, so only a change shows it was stored.
+const writes = new WeakMap();
+const noted = sdk => writes.get(sdk) || writes.set(sdk, { held: new Map() }).get(sdk);
+export const noteFieldTypes = (sdk, table, metadata) => { Object.assign(noted(sdk), { table, metadata }); };
+/** { metadata } from the last field check when it was on this table; metadata is null when the dictionary could not be read. */
+export const notedFieldTypes = (sdk, table) => (writes.get(sdk)?.table === table ? writes.get(sdk) : null);
+export const notePasswordsHeld = (sdk, id, passwords, record) => { noted(sdk).held.set(id, Object.fromEntries(Object.keys(passwords).map(field => [field, record?.[field] ?? '']))); };
+export function passwordStored(sdk, id, field, got) {
+  const held = writes.get(sdk)?.held.get(id);
+  return Boolean(got && held && Object.hasOwn(held, field) && got !== held[field]);
+}
+
+/** A write's nonempty passwords apart from its other fields; either is null when there are none. Clearing a password needs no encryption. */
+export function splitPasswords(sdk, table, data) {
+  const metadata = notedFieldTypes(sdk, table)?.metadata;
+  const secret = ([field, value]) => value !== '' && value != null && isPasswordField(metadata ? resolveField(metadata, table, field)?.type : '', field);
+  const entries = Object.entries(data || {}), passwords = entries.filter(secret);
+  if (!passwords.length) return { passwords: null, others: data };
+  return { passwords: Object.fromEntries(passwords), others: passwords.length < entries.length ? Object.fromEntries(entries.filter(entry => !secret(entry))) : null };
+}
+
 /** A flat copy of field values with each nonempty password hidden; typeOf(field) is '' when not known. */
 export const hidePasswords = (values, typeOf) => Object.fromEntries(Object.entries(values).map(([field, value]) => {
   const type = typeOf(field);

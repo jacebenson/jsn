@@ -86,4 +86,4 @@ export function shortMutationContext({ user, scope, application_id, update_set, 
 }
 
 /** A write-back failure as a warning for JSON, whose readers may never see stderr. The values are in data, or masked on stderr. */
-export const writeBackWarnings = mismatches => mismatches.map(({ field, got }) => field === '(verify)' ? `The stored values are not confirmed: ${got}.` : `Field "${field}" was not stored as sent.`);
+export const writeBackWarnings = mismatches => mismatches.map(({ field, got, reason }) => field === '(verify)' ? `The stored values are not confirmed: ${got}.` : reason === 'readable' ? `Field "${field}" was stored as readable text, not encrypted.` : `Field "${field}" was not stored as sent.`);

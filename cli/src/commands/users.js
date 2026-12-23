@@ -1,6 +1,6 @@
 import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, lookaheadLimit, cutList, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, quoteShellArg, buildRerunCommand, confirmDelete, CONFIRM_FLAG, verifyWriteBack, reportNotPersisted } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { getRecord, listRecords, writeZoneMeta } from '../records-engine.js';
+import { createRecord, getRecord, listRecords, updateRecord, writeZoneMeta } from '../records-engine.js';
 import { resolveSysId } from '../resolve-record.js';
 import { listUserRoles, explainUserRoles, formatUserRoleWhy } from '../user-roles.js';
 import { explainUserAccess, formatUserAccess, userAccessSummary, unlockUser, formatUserUnlock, userUnlockSummary } from '../user-access.js';
@@ -179,7 +179,7 @@ export function usersCmd(wrap) {
               throw new Error('user_name is required (use --username or --data)');
             }
             await checkWriteFields(app, 'sys_user', recordData, { action: 'create' });
-            const record = await app.sdk.create('sys_user', recordData);
+            const record = await createRecord(app.sdk, { table: 'sys_user', data: recordData });
             const sysId = getStringField(record, 'sys_id');
             reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysId, recordData, record), { action: 'create', table: 'sys_user', sysId, app });
             app.ok(await hideWrittenPasswords(app, 'sys_user', record), {
@@ -207,7 +207,7 @@ export function usersCmd(wrap) {
             // Validate the arbitrary payload before writing: an all-unknown
             // update would otherwise be a silently verified no-op.
             await checkWriteFields(app, 'sys_user', recordData, { action: 'update' });
-            const updated = await app.sdk.update('sys_user', sysID, recordData);
+            const updated = await updateRecord(app.sdk, { table: 'sys_user', record: { sys_id: sysID }, data: recordData });
             reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysID, recordData, updated), { action: 'update', table: 'sys_user', sysId: sysID, app });
             app.ok(await hideWrittenPasswords(app, 'sys_user', updated), {
               summary: `Updated user ${id}`,

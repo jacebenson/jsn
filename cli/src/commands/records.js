@@ -29,6 +29,7 @@ function specializedCommandBreadcrumbs(table) {
 import { exportRecordsXML, xmlExportCap, TABLE_NAME, UPDATE_SET_TABLES, MAX_UNLOAD_BYTES, planUnloadImport, importUnloadXML, countByTable } from '../record-xml.js';
 import { newRecordSysId, writeRecordViaImport } from '../record-xml-write.js';
 import { checkWriteFields, checkBatchWriteFields, hideWrittenPasswords } from '../field-check.js';
+import { splitPasswords } from '../password-mask.js';
 import { prepareRecordCapture, captureRecordUpdate } from '../record-capture.js';
 import fs from 'node:fs';
 import { AmbClient } from '../amb.js';
@@ -107,6 +108,11 @@ export function relationshipBreadcrumbs(record) {
 function confirmMetadataWrite(argv) {
   if (argv.yes) return;
   throw errUsage('--write-mode metadata writes in system context and skips business rules; pass --yes to confirm the write.');
+}
+
+function refusePasswordImport(app, table, data) {
+  const { passwords } = splitPasswords(app.sdk, table, data);
+  if (passwords) throw errUsageHint(`The XML import stores a password as readable text, so --write-mode metadata cannot set ${Object.keys(passwords).map(field => `"${field}"`).join(', ')}. Nothing was written.`, 'Set the password without --write-mode metadata, and the other fields in a run of their own.');
 }
 
 // A tracked table's XML import only captures the supplied fields; after the
@@ -614,6 +620,7 @@ export function recordsCmd(wrap) {
             }
             await checkWriteFields(app, argv.table, recordData, { action: 'create', refresh: argv['refresh-metadata'] });
             if (argv['write-mode'] === 'metadata') {
+              refusePasswordImport(app, argv.table, recordData);
               confirmMetadataWrite(argv);
               const captureSet = await prepareMetadataCapture(app, argv.table);
               const sysID = newRecordSysId();
@@ -663,6 +670,7 @@ export function recordsCmd(wrap) {
             await inferMatchField(app, argv, lookup);
             const resolved = await getRecord(app.sdk, { ...lookup, partial: false });
             if (argv['write-mode'] === 'metadata') {
+              refusePasswordImport(app, argv.table, recordData);
               confirmMetadataWrite(argv);
               const captureSet = await prepareMetadataCapture(app, argv.table);
               const sysID = unwrapSysId(resolved);
@@ -1078,7 +1086,7 @@ export function recordsCmd(wrap) {
             const failures = [];
             for (const id of targets) {
               try {
-                await app.sdk.update(argv.table, id, set);
+                await updateRecord(app.sdk, { table: argv.table, record: { sys_id: id }, data: set });
                 updated.push(id);
               } catch (e) {
                 failures.push({ sys_id: id, error: e.message || String(e) });

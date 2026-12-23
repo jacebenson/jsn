@@ -7,7 +7,7 @@ import { isTTY, FormatAuto } from './output.js';
 import { getActiveProfile } from './config.js';
 import { AppError, CodeConfirmationRequired, approvable, errConfirmationRequired, isTerminalAuthError } from './errors.js';
 import { readTableMetadata, resolveField } from './query-metadata.js';
-import { isMaskedCell, isPasswordField, maskPasswords } from './password-mask.js';
+import { isMaskedCell, isPasswordField, maskPasswords, passwordStored } from './password-mask.js';
 import { HTML_PERSISTED_TYPES, normalizePersistedHtml } from './html-persisted.js';
 
 // Journal fields the platform writes that are useful to read back by name.
@@ -404,6 +404,7 @@ function changeReason({ sent, got, type, column, created, before }) {
  * from another of the target's values by one read of the record it stored).
  * A mismatch whose cause is known carries it: reason 'too_long' with the column's limit, or 'replaced' when the instance
  * stored a value of its own. The second needs created: true, or before: the record as it was read ahead of an update.
+ * A password that was not stored has reason 'password', and one stored without encryption 'readable'.
  * Fields whose dictionary type is HTML are compared after the sanitizer's
  * representation changes are normalized; that result is reported separately
  * as a non-mismatch notice on the returned array's non-enumerable `sanitized`
@@ -416,7 +417,13 @@ export async function verifyWriteBack(app, table, sysID, sentData, reply, { crea
   if (!sysID || !sentData || typeof sentData !== 'object') return mismatches;
 
   let fields = Object.keys(sentData).filter(f => f !== 'sys_id' && !f.startsWith('sys_') && !JOURNAL_ELEMENTS.includes(f));
-  if (reply && typeof reply === 'object') fields = fields.filter(f => !(Object.hasOwn(reply, f) && matchesPersisted(normalizeSupplied(sentData[f]), reply[f])));
+  // An encrypted password never reads back as sent: it is stored once its field holds something new. One that does, in a field the platform masks, was not encrypted.
+  const readable = (sent, cell) => isMaskedCell(cell) && getRawValue(cell) === sent;
+  const kept = (field, cell) => {
+    const sent = normalizeSupplied(sentData[field]);
+    return matchesPersisted(sent, cell) ? !readable(sent, cell) : passwordStored(app.sdk, sysID, field, getRawValue(cell));
+  };
+  if (reply && typeof reply === 'object') fields = fields.filter(f => !(Object.hasOwn(reply, f) && kept(f, reply[f])));
   if (fields.length === 0) return mismatches;
 
   let persisted;
@@ -444,7 +451,7 @@ export async function verifyWriteBack(app, table, sysID, sentData, reply, { crea
   for (const field of fields) {
     const sent = normalizeSupplied(sentData[field]);
     const got = getRawValue(persisted[field]);
-    if (!matchesPersisted(sent, persisted[field]) && !(await namesReferenced(app, persisted[field], sent))) {
+    if (!kept(field, persisted[field]) && !(await namesReferenced(app, persisted[field], sent))) {
       candidates.push({ field, sent, got });
     }
   }
@@ -471,7 +478,7 @@ export async function verifyWriteBack(app, table, sysID, sentData, reply, { crea
     // A password mismatch is reported without the value sent or the stored value.
     const password = field === 'user_password' || isPasswordField(type, field) || isMaskedCell(persisted[field]);
     const shown = value => password && value ? '********' : value;
-    mismatches.push({ field, sent: shown(sent), got: shown(got), ...(got && !password ? changeReason({ sent, got, type, column: limits.get(field), created, before: before?.[field] }) : {}) });
+    mismatches.push({ field, sent: shown(sent), got: shown(got), ...(password ? { reason: readable(sent, persisted[field]) ? 'readable' : 'password' } : got ? changeReason({ sent, got, type, column: limits.get(field), created, before: before?.[field] }) : {}) });
   }
   if (sanitized.length) Object.defineProperty(mismatches, 'sanitized', { value: sanitized, enumerable: false });
 
@@ -503,14 +510,20 @@ function metadataModeRefused(app) {
 // rules: ticket, user and group writes are operational data. Fields that are
 // read-only by design, and profiles that refuse a UI session, get no repair
 // advice because the import cannot land them, and neither does a value that was
-// too long or that the instance replaced: the Table API wrote those fields.
+// too long or that the instance replaced: the Table API wrote those fields. Nor
+// does a password, which the import would store as readable text.
 export function reportNotPersisted(mismatches, { action, strict, writeMode, table, sysId, app }) {
   for (const entry of mismatches?.sanitized || []) {
     process.stderr.write(`ℹ field "${entry.field}" was stored with sanitizer changes\n`);
   }
   for (const mismatch of mismatches) {
+    if (mismatch.reason === 'readable') {
+      process.stderr.write(`⚠ field "${mismatch.field}" is a password field and was stored as readable text, not encrypted. Set it again with a profile that can read sys_dictionary, which is how jsn tells a password field\n`);
+      continue;
+    }
     process.stderr.write(`⚠ field "${mismatch.field}" was not persisted (sent: "${mismatch.sent}", got: "${mismatch.got}")${mismatch.reason === 'too_long' ? `: it is too long, the column holds ${mismatch.limit} characters and ${String(mismatch.sent).length} were sent`
-      : mismatch.reason === 'replaced' ? ': the instance stored another value in its place' : ''}\n`);
+      : mismatch.reason === 'replaced' ? ': the instance stored another value in its place'
+        : mismatch.reason === 'password' ? ': the instance left the password as it was, which it does without an error when your account may not write the field' : ''}\n`);
   }
   const catalogScriptVariable = table === 'catalog_script_client' && mismatches.some(mismatch => mismatch.field === 'cat_variable');
   const problemStatus = table === 'sys_update_preview_problem' && mismatches.some(mismatch => mismatch.field === 'status');
@@ -901,7 +914,7 @@ export function parseDataArg(argv) {
 
 export const FIELD_PAIR_HELP = 'Set a field as name=value; repeatable. name=@file reads the value from a file; name=@@text sends @text';
 
-// A write sends -f/--data values exactly as typed, with no sysparm_input_display_value, and the
+// A write sends -f/--data values exactly as typed, with sysparm_input_display_value on passwords only, and the
 // platform stores a date-time with no zone as UTC. Every read prints the user's time zone, so a
 // value copied from jsn's own output moves by the user's offset when written back.
 export const DATE_TIME_WRITE_HELP = 'On the Table API (the default write path), date-times in -f/--data are stored exactly as given, as UTC. Reads print the user\'s time zone; pass --display-values raw to a read for the stored UTC value.';
