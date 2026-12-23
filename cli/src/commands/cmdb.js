@@ -3,7 +3,8 @@
 // relationship BFS walk modeled on @onlyflows/servicenow-mcp
 // relationships.ts (hand-rolled, zero extra deps — jsn's sdk already does
 // Table API GETs). Direction semantics: parent=current → other is child →
-// downstream; child=current → other is parent → upstream.
+// downstream; child=current → other is parent → upstream. An impact walk goes
+// to the parent, or to the child where the parent supplies it (PARENT_SUPPLIES).
 
 import { deferredFamilyDefinition } from '../command-families.js';
 import {
@@ -16,11 +17,12 @@ import {
   interactiveList,
   resolveFieldsParam,
 } from '../helpers.js';
-import { errAmbiguous, errNotFound, errUsage } from '../errors.js';
-import { formatReconcileResult, loadReconcilePayload, reconcileCMDB } from '../cmdb-reconcile.js';
+import { errAmbiguous, errNotFound, errUsage, errUsageHint } from '../errors.js';
+import { formatReconcileResult, loadReconcilePayload, reconcileCMDB, reconcileRows } from '../cmdb-reconcile.js';
 import { listRecords, sysIdTieBreak } from '../records-engine.js';
 
 import { cmdbReconciliationCmd } from './cmdb-reconciliation.js';
+import { cmdbIdentifiersCmd } from './cmdb-identifiers.js';
 import { cmdbSearchCmd } from './cmdb-search.js';
 
 const SYS_ID_RE = /^[0-9a-f]{32}$/i;
@@ -29,6 +31,8 @@ const MAX_HOP_LIMIT = 1000;
 const SHOW_GROUP_CAP = 4;
 const REL_TABLE = 'cmdb_rel_ci';
 const SERVICE_TABLE = 'svc_ci_assoc';
+// Relationship types, by parent descriptor, whose child relies on the parent.
+const PARENT_SUPPLIES = new Set(['used by', 'consumed by', 'provides', 'provides storage for', 'powers', 'feeds', 'cools', 'impacts']);
 const SERVICE_LINK = 'Service association';
 const DEFAULT_CI_COLUMNS = ['name', 'operational_status', 'ip_address'];
 
@@ -132,7 +136,7 @@ function relationshipsBreadcrumbs(sysId, ciClass) {
     {
       action: 'impact',
       cmd: `jsn cmdb relationships --ci ${sysId} --impact`,
-      description: 'Impact analysis: upstream only',
+      description: 'Impact analysis: what relies on this CI',
     },
     {
       action: 'list',
@@ -179,6 +183,7 @@ async function fetchRelRows(app, currentId, { direction = 'both', type, hopLimit
     const parentName = extractDisplay(rec.parent);
     const childName = extractDisplay(rec.child);
     const typeName = extractDisplay(rec.type) || 'Related to';
+    const wanted = !impact ? direction : PARENT_SUPPLIES.has(typeName.split('::')[0].trim().toLowerCase()) ? 'downstream' : 'upstream';
 
     let otherId;
     let otherName;
@@ -196,10 +201,10 @@ async function fetchRelRows(app, currentId, { direction = 'both', type, hopLimit
     }
 
     if (otherId === currentId) continue;
-    if (direction !== 'both' && relDir !== direction) continue;
+    if (wanted !== 'both' && relDir !== wanted) continue;
     if (type && !typeName.toLowerCase().includes(type.toLowerCase())) continue;
 
-    const pairKey = `${otherId}:${relDir}`;
+    const pairKey = impact ? otherId : `${otherId}:${relDir}`;
     if (seen.has(pairKey)) continue;
     seen.add(pairKey);
 
@@ -304,9 +309,10 @@ const linkSource = (row) => row.source === SERVICE_TABLE ? ` (${SERVICE_TABLE})`
  *
  * Built from flat rows carrying `parent` (the CI each row was discovered
  * from). Each CI renders once per section — repeats (cycles) collapse to a
- * ↺ marker instead of re-expanding.
+ * ↺ marker instead of re-expanding. An impact walk has one section, of what
+ * relies on the CI: ↑ is a parent, ↓ a child.
  */
-export function formatCMDBGraph(root, rows, notes = []) {
+export function formatCMDBGraph(root, rows, notes = [], impact = false) {
   const lines = [];
   lines.push('');
   lines.push(`CMDB: ${root.name} (${root.class})`);
@@ -327,14 +333,14 @@ export function formatCMDBGraph(root, rows, notes = []) {
     if (!edges.has(r.parent)) edges.set(r.parent, []);
     edges.get(r.parent).push(r);
   }
-  const ancestorsOf = (id) => (edges.get(id) || []).filter((r) => r.direction === 'upstream');
+  const ancestorsOf = (id) => (edges.get(id) || []).filter((r) => impact || r.direction === 'upstream');
   const descendantsOf = (id) => (edges.get(id) || []).filter((r) => r.direction === 'downstream');
 
   lines.push(`▶ RELATIONSHIPS (${rows.length})`);
   lines.push('─'.repeat(56));
 
   // ── Parents: the ancestor chain, nested upward ──
-  lines.push('▶ PARENTS');
+  lines.push(impact ? '▶ RELIES ON THIS CI' : '▶ PARENTS');
   const parents = ancestorsOf(root.sys_id);
   if (parents.length === 0) {
     lines.push('  (none)');
@@ -344,7 +350,7 @@ export function formatCMDBGraph(root, rows, notes = []) {
       ancestorsOf(id).forEach((p, i) => {
         const last = i === ancestorsOf(id).length - 1;
         const dup = seen.has(p.sys_id);
-        lines.push(`${prefix}${last ? '└─ ' : '├─ '}↑ ${p.name} (${p.class}${p.operational_status ? `, ${p.operational_status}` : ''}) — ${p.type}${linkSource(p)}${dup ? '  ↺' : ''}`);
+        lines.push(`${prefix}${last ? '└─ ' : '├─ '}${p.direction === 'downstream' ? '↓' : '↑'} ${p.name} (${p.class}${p.operational_status ? `, ${p.operational_status}` : ''}) — ${p.type}${linkSource(p)}${dup ? '  ↺' : ''}`);
         if (!dup) {
           seen.add(p.sys_id);
           renderAncestors(p.sys_id, prefix + (last ? '   ' : '│  '));
@@ -358,6 +364,8 @@ export function formatCMDBGraph(root, rows, notes = []) {
   lines.push('');
   lines.push(`**YOU ARE HERE** ${root.name} (${root.class})`);
   lines.push('');
+
+  if (impact) return [...lines, ...notes.map((note) => `⚠ ${note}`)].join('\n') + '\n';
 
   // ── Children: the descendant chain, nested downward ──
   lines.push('▶ CHILDREN');
@@ -441,6 +449,50 @@ export function formatCMDBShow(root, groups, { instanceURL = '', record } = {}) 
   return lines.join('\n') + '\n';
 }
 
+const reconcileTokens = argv => ['cmdb', 'reconcile', argv.payload, ...(argv.source ? ['--source', String(argv.source).trim()] : []), '--yes'];
+
+// identify and reconcile without --yes are the same simulation, so they share this path and its label.
+async function runReconcile(argv, app) {
+  // Validate payload file and options before any network call.
+  if (argv.source !== undefined && !String(argv.source).trim()) {
+    throw errUsage('--source must be a non-empty data source name.');
+  }
+  const payload = loadReconcilePayload(argv.payload);
+  app.requireInstance();
+
+  const result = await reconcileCMDB(app.sdk, payload, {
+    source: argv.source,
+    yes: argv.yes === true,
+  });
+
+  const rerun = result.dry_run ? buildRerunCommand(argv, { rerun: reconcileTokens(argv) }) : null;
+
+  const data = { ...result, ...(rerun ? { rerun } : {}) };
+  Object.defineProperty(data, '_formatted', { value: formatReconcileResult(data), enumerable: false });
+  if (['csv', 'tsv'].includes(app.output.getFormat())) Object.defineProperty(data, 'records', { value: reconcileRows(data), enumerable: false });
+
+  const erroredNames = data.errored_items.map((e) => e.label).join(', ');
+  let summary;
+  if (data.has_error) {
+    const prefix = data.dry_run ? 'Identification found errors, nothing written' : 'IRE reconcile completed with errors';
+    const writtenPart = data.written && data.written_sys_ids.length > 0
+      ? `; written: ${data.written_sys_ids.join(', ')}`
+      : '';
+    summary = `${prefix}: ${erroredNames || 'unknown item'}${writtenPart}`;
+  } else if (data.dry_run) {
+    summary = `${data.items.length} item(s) checked, 0 errors. ${data.mode}`;
+  } else {
+    summary = `IRE reconcile: ${data.items.length} item(s) processed (${data.written_sys_ids.length} written), 0 errors`;
+  }
+
+  const breadcrumbs = data.dry_run && !data.has_error && rerun
+    ? [{ action: 'reconcile', cmd: rerun, description: 'Write CIs through IRE' }]
+    : [];
+
+  app.ok(data, { summary, breadcrumbs });
+  if (data.has_error) process.exitCode = 1;
+}
+
 export function cmdbCmd(wrap) {
   return {
     ...deferredFamilyDefinition('cmdb'),
@@ -465,6 +517,7 @@ export function cmdbCmd(wrap) {
       return yargs
         .command(cmdbSearchCmd(wrap))
         .command(cmdbReconciliationCmd(wrap, resolveCI))
+        .command(cmdbIdentifiersCmd(wrap))
         .command({
           command: 'list',
           describe: 'List CIs from the CMDB (cmdb_ci)',
@@ -614,7 +667,7 @@ export function cmdbCmd(wrap) {
               {
                 action: 'impact',
                 cmd: `jsn cmdb relationships --ci ${root.sys_id} --impact`,
-                description: 'Impact analysis: upstream only',
+                description: 'Impact analysis: what relies on this CI',
               },
               {
                 action: 'list',
@@ -635,11 +688,11 @@ export function cmdbCmd(wrap) {
           describe: 'Traverse CMDB CI relationships (BFS graph walk) — impact analysis and dependency mapping',
           builder: (y) => y
             .option('ci', { type: 'string', demandOption: true, describe: 'Root CI: sys_id or name' })
-            .option('direction', { type: 'string', choices: ['upstream', 'downstream', 'both'], default: 'both', describe: 'Traversal direction' })
+            .option('direction', { type: 'string', choices: ['upstream', 'downstream', 'both'], default: 'both', describe: 'Traversal direction: upstream is to parents, downstream to children' })
             .option('depth', { type: 'number', default: 3, describe: 'How many levels deep to traverse (1-5)' })
             .option('type', { type: 'string', describe: 'Filter by relationship type name (substring match)' })
             .option('class', { type: 'string', describe: 'Filter CIs by class name (substring match)' })
-            .option('impact', { type: 'boolean', default: false, describe: 'Impact analysis mode: walks upstream only, adds services linked in svc_ci_assoc (see --via), and shows operational status' })
+            .option('impact', { type: 'boolean', default: false, describe: 'Impact analysis mode: walks only to what relies on the CI, which is the parent in most relationship types and the child in types such as Used by::Uses; adds services linked in svc_ci_assoc (see --via), and shows operational status' })
             .option('via', { type: 'string', choices: ['relationships', 'associations', 'both'], describe: 'With --impact, how to find services: CI relationships (cmdb_rel_ci), service associations (svc_ci_assoc), or both, the default' })
             .option('limit', { type: 'number', default: 100, describe: 'Max relationships to fetch per hop' }),
           handler: wrap(async (argv, app) => {
@@ -652,8 +705,7 @@ export function cmdbCmd(wrap) {
             }
             if (argv.via && !argv.impact) throw errUsage('--via needs --impact: it picks how an impact walk finds services.');
             if (argv.via === 'associations' && argv.type) throw errUsage(`--type picks ${REL_TABLE} relationship types, which --via associations does not read. Leave one out.`);
-            let direction = argv.direction;
-            if (argv.impact) direction = 'upstream';
+            const direction = argv.impact ? 'impact' : argv.direction;
             const hopLimit = Math.max(1, Math.min(Math.floor(argv.limit) || 100, MAX_HOP_LIMIT));
 
             // ── Resolve root CI (by sys_id or by name) ──
@@ -708,7 +760,7 @@ export function cmdbCmd(wrap) {
               {
                 action: 'impact',
                 cmd: `jsn cmdb relationships --ci ${rootId} --impact`,
-                description: 'Impact analysis: upstream only',
+                description: 'Impact analysis: what relies on this CI',
               },
               {
                 action: 'deeper',
@@ -734,7 +786,7 @@ export function cmdbCmd(wrap) {
               columns: impact ? ['name', 'class', 'operational_status', 'type', 'source', 'direction', 'sys_id', 'depth'] : ['name', 'class', 'type', 'direction', 'sys_id', 'depth'],
               ...(warnings.length ? { warnings } : {}),
               context: { instance_url: app.getEffectiveInstance() },
-              _formatted: formatCMDBGraph({ name: rootName, class: rootClass, sys_id: rootId }, relationships, warnings),
+              _formatted: formatCMDBGraph({ name: rootName, class: rootClass, sys_id: rootId }, relationships, warnings, Boolean(impact)),
             }, {
               summary: `${relationships.length - services} relationship(s)${services ? ` and ${services} service association(s)` : ''} for ${rootName} (${rootClass}) — depth ${depth}, ${direction}`,
               breadcrumbs,
@@ -742,8 +794,28 @@ export function cmdbCmd(wrap) {
           }),
         })
         .command({
+          command: 'identify <payload>',
+          describe: 'Simulate which CI each payload item matches or would create, and why, through the Identification and Reconciliation Engine (IRE); never writes',
+          discoveryTasks: [{ phrases: ['identify ci', 'identification simulator', 'duplicate ci'], args: [], description: 'Simulate which CI each payload item matches or would create, and why; never writes' }],
+          builder: (y) => y
+            .strict()
+            .positional('payload', { type: 'string', describe: 'Path to an IRE JSON payload file' })
+            .option('source', { type: 'string', describe: 'Data source name to identify as (sysparm_data_source)' })
+            // Declared so the refusal can name the command that writes, not call the flag unknown.
+            .option('yes', { type: 'boolean', hidden: true })
+            .epilogue(
+              'jsn cmdb identify payload.json\n'
+              + 'jsn cmdb identify payload.json --source ServiceNow\n'
+              + 'The same request and output as jsn cmdb reconcile <payload> without --yes. A field shown as different may still be held back by a reconciliation rule. To write: jsn cmdb reconcile <payload> --yes',
+            ),
+          handler: wrap((argv, app) => {
+            if (argv.yes === true) throw errUsageHint('cmdb identify always simulates and never writes.', `To write the CIs: ${buildRerunCommand(argv, { rerun: reconcileTokens(argv) })}`);
+            return runReconcile(argv, app);
+          }),
+        })
+        .command({
           command: 'reconcile <payload>',
-          describe: 'Reconcile CIs through the Identification and Reconciliation Engine (IRE); preview by default',
+          describe: 'Write CIs through the Identification and Reconciliation Engine (IRE) with --yes; without it, the same simulation as identify',
           builder: (y) => y
             .strict()
             .positional('payload', { type: 'string', describe: 'Path to an IRE JSON payload file' })
@@ -754,50 +826,10 @@ export function cmdbCmd(wrap) {
               + 'jsn cmdb reconcile payload.json --source ServiceNow\n'
               + 'jsn cmdb reconcile payload.json --source ServiceNow --yes\n'
               + 'Without --yes or --force, sends POST /api/now/identifyreconcile/query (nothing written, so a read-only profile can run it), then reads each matched CI and lists the sent fields that differ, their recorded source (cmdb_datasource_last_update) and the static reconciliation rules that cover them. It warns when two or more sources have a rule for a value with no recorded source, because the lower-priority one can overwrite it.\n'
-              + 'With --yes or --force, sends POST /api/now/identifyreconcile and reports written sys_ids and any fields a reconciliation rule held back. Any item or relation error exits non-zero.',
+              + 'Each item shows the identifier entry it matched (a cmdb_identifier_entry sys_id) and every identification attempt: rule, attributes, table and MATCHED, NO_MATCH, SKIPPED or MULTI_MATCH. Related items show theirs when the reply includes them. --csv and --tsv print one row per attempt, without the field comparison; use --json for both.\n'
+              + 'With --yes or --force, sends POST /api/now/identifyreconcile and reports written sys_ids and any fields a reconciliation rule held back. Any item, related item or relation error exits non-zero.',
             ),
-          handler: wrap(async (argv, app) => {
-            // Validate payload file and options before any network call.
-            if (argv.source !== undefined && !String(argv.source).trim()) {
-              throw errUsage('--source must be a non-empty data source name.');
-            }
-            const payload = loadReconcilePayload(argv.payload);
-            app.requireInstance();
-
-            const result = await reconcileCMDB(app.sdk, payload, {
-              source: argv.source,
-              yes: argv.yes === true,
-            });
-
-            const rerunTokens = ['cmdb', 'reconcile', argv.payload];
-            if (argv.source) rerunTokens.push('--source', String(argv.source).trim());
-            rerunTokens.push('--yes');
-            const rerun = result.dry_run ? buildRerunCommand(argv, { rerun: rerunTokens }) : null;
-
-            const data = { ...result, ...(rerun ? { rerun } : {}) };
-            Object.defineProperty(data, '_formatted', { value: formatReconcileResult(data), enumerable: false });
-
-            const erroredNames = data.errored_items.map((e) => e.label).join(', ');
-            let summary;
-            if (data.has_error) {
-              const prefix = data.dry_run ? 'IRE preview found errors' : 'IRE reconcile completed with errors';
-              const writtenPart = data.written && data.written_sys_ids.length > 0
-                ? `; written: ${data.written_sys_ids.join(', ')}`
-                : '';
-              summary = `${prefix}: ${erroredNames || 'unknown item'}${writtenPart}`;
-            } else if (data.dry_run) {
-              summary = `IRE preview: ${data.items.length} item(s) checked, 0 errors; nothing written`;
-            } else {
-              summary = `IRE reconcile: ${data.items.length} item(s) processed (${data.written_sys_ids.length} written), 0 errors`;
-            }
-
-            const breadcrumbs = data.dry_run && !data.has_error && rerun
-              ? [{ action: 'reconcile', cmd: rerun, description: 'Write CIs through IRE' }]
-              : [];
-
-            app.ok(data, { summary, breadcrumbs });
-            if (data.has_error) process.exitCode = 1;
-          }),
+          handler: wrap(runReconcile),
         });
     },
   };

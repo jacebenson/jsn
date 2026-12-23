@@ -13,6 +13,7 @@ export function discoveryCmd(wrap) {
   }
   return {
     ...deferredFamilyDefinition('discovery'),
+    discoveryTasks: [{ phrases: ['discovery'], description: 'ITOM Discovery: patterns, classifiers, port probes, functions and behaviors' }],
     builder: yargs => {
       yargs.strict();
       for (const [name, { aliases, describe, subcommands }] of nouns) {
