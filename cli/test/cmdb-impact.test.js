@@ -35,7 +35,7 @@ async function cmdb(t, { relationships, associations }) {
 }
 const links = result => result.data.records.map(row => [row.name, row.operational_status, row.source, row.depth]);
 
-test('cmdb relationships --impact lists services linked only through svc_ci_assoc, with where each link came from and its operational status', async t => {
+test('cmdb relationships --impact lists services linked only through svc_ci_assoc, with where each link came from and its operational status, and says what it could not include', async t => {
   // tomcat runs on web01. Payroll is associated with both and also related to tomcat; Old Portal is only associated; Intranet depends on Old Portal.
   const mock = await cmdb(t, { relationships: [[APP, SERVER], [PAYROLL, APP], [INTRANET, OLD]], associations: [[OLD, SERVER], [OLD, APP], [PAYROLL, APP]] });
   const impact = await mock.run(['cmdb', 'relationships', '--ci', 'web01', '--impact']);
@@ -84,9 +84,8 @@ test('cmdb relationships --impact lists services linked only through svc_ci_asso
     assert.notEqual(refused.exit, 0, message);
     assert.deepEqual(none.requests, [], message);
   }
-});
 
-test('cmdb relationships --impact says when service associations are not included, or not all of them', async t => {
+  // It says when service associations are not included, or not all of them.
   const cases = [
     ['denied', failure(403, 'User Not Authorized'), [], /^Service associations \(svc_ci_assoc\) are not included: .*(403|Not Authorized)/, false],
     ['malformed', json({ result: {} }), [], /^Service associations \(svc_ci_assoc\) are not included: Malformed table response/, false],
@@ -109,10 +108,10 @@ test('cmdb relationships --impact says when service associations are not include
   }
 
   // Relationships that cannot be read are said to be missing, and the associations are still read.
-  const mock = await cmdb(t, { relationships: failure(403, 'User Not Authorized'), associations: [[OLD, SERVER]] });
-  const impact = await mock.run(['cmdb', 'relationships', '--ci', SERVER, '--impact']);
-  assert.deepEqual(links(impact), [['Old Portal', 'Retired', 'svc_ci_assoc', 1]]);
-  assert.match(impact.data.warnings[0], /^Relationships \(cmdb_rel_ci\) of 2 CI\(s\) could not be read, so CIs and services above them may be missing: .*403/);
+  const unread = await cmdb(t, { relationships: failure(403, 'User Not Authorized'), associations: [[OLD, SERVER]] });
+  const partial = await unread.run(['cmdb', 'relationships', '--ci', SERVER, '--impact']);
+  assert.deepEqual(links(partial), [['Old Portal', 'Retired', 'svc_ci_assoc', 1]]);
+  assert.match(partial.data.warnings[0], /^Relationships \(cmdb_rel_ci\) of 2 CI\(s\) could not be read, so CIs and services above them may be missing: .*403/);
 
   // With nothing read from any source asked for, the walk fails rather than answering that nothing is affected.
   const denied = failure(403, 'User Not Authorized');

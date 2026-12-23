@@ -1,29 +1,40 @@
 // What an IRE preview would do to each matched CI, field by field. Reads only, and bounded: at most MAX_PREVIEW_CIS CIs, one
 // request per payload class, then one each for class ancestry, static reconciliation rules and recorded sources. A read that
 // fails is reported as unknown; it is never shown as "no rule" or "no recorded source".
+import { AppError, CodeAPI } from './errors.js';
 
 export const MAX_PREVIEW_CIS = 50;
 const MAX_RULES = 500;
 const MAX_SOURCES = 2000;
 const CHAIN = Array.from({ length: 12 }, (_, level) => 'super_class.'.repeat(level));
 const SYS_ID = /^[0-9a-f]{32}$/i;
-const NAME = /^[a-z][a-z0-9_]*$/i;
+export const NAME = /^[a-z][a-z0-9_]*$/i;
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const raw = value => String((isObject(value) && Object.hasOwn(value, 'value') ? value.value : value) ?? '');
+export const raw = value => String((isObject(value) && Object.hasOwn(value, 'value') ? value.value : value) ?? '');
 const shown = value => (isObject(value) && value.display_value != null ? String(value.display_value) : raw(value));
 const sentText = value => (value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''));
-const unique = values => [...new Set(values)];
+export const unique = values => [...new Set(values)];
 // Rules cannot be created for system fields or for the engine's own discovery_source.
 const canHaveRule = field => !field.startsWith('sys_') && field !== 'discovery_source';
 
-async function read(sdk, table, query, fields, limit, display = 'false') {
+export async function read(sdk, table, query, fields, limit, display = 'false') {
   const rows = await sdk.listStrict(table, new URLSearchParams({
     sysparm_query: query, sysparm_fields: fields.join(','), sysparm_limit: String(limit + 1), sysparm_display_value: display, sysparm_exclude_reference_link: 'true',
   }));
   if (rows.some(row => !isObject(row))) throw new Error(`Malformed table response for ${table}`);
   if (rows.length > limit) throw new Error(`${table} returned more than ${limit} rows`);
   return rows;
+}
+
+// For a command that must not answer from a partial read: the same failure, as an API error with a next step.
+export async function readOrFail(work) {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError(CodeAPI, `CMDB rules could not be read in full: ${error?.message || error}`, 'Nothing is reported from a partial read. A hidden table or column usually means the user lacks a CMDB role (sn_cmdb_editor or itil can read the rules).');
+  }
 }
 
 async function attempt(work) {
@@ -40,7 +51,7 @@ function sentValues(item, index, payloadItems) {
 }
 
 // Class to its ancestors, itself first. A class whose ancestry could not be read to the top is left out.
-async function readChains(sdk, classes) {
+export async function readChains(sdk, classes) {
   const chains = new Map();
   for (const row of await read(sdk, 'sys_db_object', `nameIN${classes.join(',')}`, CHAIN.flatMap(prefix => [`${prefix}name`, `${prefix}super_class`]), classes.length)) {
     const names = [];
@@ -63,7 +74,7 @@ const SOURCE_KEY_FIELDS = ['record', 'attribute', 'discovery_source'];
 
 // The Table API leaves out a column the caller may not read. A row missing a field we asked for
 // cannot be read as if that field were empty; callers turn the thrown error into an unknown result.
-function requireFields(table, rows, fields) {
+export function requireFields(table, rows, fields) {
   for (const row of rows) {
     const missing = fields.filter(field => !Object.hasOwn(row, field));
     if (missing.length) throw new Error(`${table} omitted ${missing.join(', ')}`);
