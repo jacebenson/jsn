@@ -20,6 +20,7 @@ import { errAmbiguous, errNotFound, errUsage, errUsageHint } from '../errors.js'
 import { formatReconcileResult, loadReconcilePayload, reconcileCMDB, reconcileRows } from '../cmdb-reconcile.js';
 import { listRecords, sysIdTieBreak } from '../records-engine.js';
 
+import { cmdbReconciliationCmd } from './cmdb-reconciliation.js';
 import { cmdbIdentifiersCmd } from './cmdb-identifiers.js';
 import { cmdbSearchCmd } from './cmdb-search.js';
 
@@ -508,6 +509,7 @@ export function cmdbCmd(wrap) {
     builder: (yargs) => {
       return yargs
         .command(cmdbSearchCmd(wrap))
+        .command(cmdbReconciliationCmd(wrap))
         .command(cmdbIdentifiersCmd(wrap))
         .command({
           command: 'list',

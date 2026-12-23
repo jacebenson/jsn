@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cmdbReconciliationScenarios } from './helpers/cmdb-reconciliation-scenario.js';
 import { createYamlWorkflowMock, failure, json, IDS } from './helpers/yaml-workflow-mock.js';
 import { quoteShellArg } from '../src/helpers.js';
 import { isMutationCommand } from '../src/mutations.js';
@@ -469,6 +470,8 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   const gate = await mock.run(['midservers', 'list', '--query', 'status=Up^validated=true', '--columns', 'sys_id,name,status,validated', '--limit', '1']);
   assert.equal(gate.exit, 0, gate.stdout + gate.stderr);
   assert.equal(gate.envelope.data.count, 0, 'no Up+validated MID Server is the expected BLOCKED prerequisite');
+
+  await cmdbReconciliationScenarios();
 
   const payloadPath = path.join(mock.directory, 'reconcile-preview.json');
   const payload = { items: [{ className: 'cmdb_ci_server', values: { name: `jsn-ire-preview-${RUN}` } }] };
