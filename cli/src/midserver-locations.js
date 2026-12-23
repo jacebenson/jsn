@@ -54,6 +54,12 @@ export function registerMidInstallationDirectory(instanceURL, name, directory, {
   fs.writeFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600, flag: 'wx' });
   return entry;
 }
+// A removed remote deployment keeps its ownership receipt, but beside the directory its name maps to, so the name can be added again.
+export function retireMidReceipt(directory, owner) {
+  const retired = `${path.resolve(directory)}.removed-${owner.slice(0, 8)}`;
+  fs.renameSync(directory, retired);
+  return retired;
+}
 export function forgetMidInstallationDirectory(instanceURL, name, { directory, target = '', homeDirectory = os.homedir() } = {}) {
   const key = identity(instanceURL, name, target), file = locationFile(key, homeDirectory);
   // Read and validate identity and permissions before unlinking; never removes runtime files.
