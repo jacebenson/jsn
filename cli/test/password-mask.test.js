@@ -119,7 +119,67 @@ async function withCli(fn) {
   }
 }
 
-test('no read or write prints a password: each display mode names the field type, a comparison still reports a difference, and printed mask text is refused before any write', async () => {
+// A password jsn saves goes in a write of its own that the instance encrypts, and one it did not store, or stored as readable text, is reported.
+async function savedPasswords() {
+  const secret = ['-f', `pass_phrase_text=${TYPED}`], at = ['--table', TABLE, '--sys-id', ID];
+  const sent = requests => requests.filter(call => call.method !== 'GET').map(({ method, table, id, sent, encrypts }) => [method, table, id, sent, encrypts]);
+  const alone = (table, id) => ['PATCH', table, id, { pass_phrase_text: TYPED }, true];
+  // Only the password goes as a display value: a reference or a date read that way would change. An empty one clears as it always did.
+  for (const [args, expected] of [
+    [['records', 'create', '--table', TABLE, ...secret, '-f', `owner=${OWNER}`], [['POST', TABLE, ID, { owner: OWNER }, false], alone(TABLE, MADE)]],
+    [['records', 'update', ...at, ...secret, '-f', `door_code=${TYPED}`], [['PATCH', TABLE, ID, { pass_phrase_text: TYPED, door_code: TYPED }, true]]],
+    [['records', 'update', ...at, ...secret, '-f', 'door_code=', '-f', `owner=${OWNER}`], [['PUT', TABLE, ID, { door_code: '', owner: OWNER }, false], alone(TABLE, ID)]],
+    [['records', 'update-many', '--table', TABLE, '--data', JSON.stringify([{ sys_id: ID, pass_phrase_text: TYPED, name: 'Door' }]), '--yes'], [['PUT', TABLE, ID, { name: 'Door' }, false], alone(TABLE, ID)]],
+    [['records', 'bulk', '--table', TABLE, '--query', `sys_id=${ID}`, ...secret, '--execute', '--force'], [alone(TABLE, ID)]],
+    [['users', 'create', '--username', 'abel', '--name', 'Abel', ...secret], [['POST', 'sys_user', ID, { user_name: 'abel', name: 'Abel' }, false], alone('sys_user', MADE)]],
+    [['users', 'update', ID, ...secret], [alone('sys_user', ID)]],
+  ]) {
+    const { run, requests, rows } = instance();
+    const { error, stderr, data } = await run(...args);
+    assert.deepEqual([error, sent(requests)], [undefined, expected], args.join(' '));
+    assert.match(rows.find(row => row.sys_id === expected.at(-1)[2]).pass_phrase_text, /^encrypted-/);
+    assert.doesNotMatch(stderr, /not persisted/, args.join(' '));
+    assert.notEqual(data.verified, false, args.join(' '));
+  }
+  // The instance answers and keeps the old password: said, without the XML import, which would store readable text.
+  for (const args of [['update', '--sys-id', ID], ['create']]) {
+    const { run } = instance({ keeps: false });
+    const { error, stderr } = await run('records', args[0], '--table', TABLE, ...args.slice(1), ...secret, '--strict');
+    assert.match(stderr, /field "pass_phrase_text" was not persisted \(.*\): the instance left the password as it was/);
+    assert.doesNotMatch(stderr, /write-mode metadata/);
+    assert.match(error.message, /^Strict mode: 1 field/);
+  }
+  // So is a password the instance cleared or kept as readable text, and any other field it changed on the way.
+  for (const [after, message] of [
+    [row => { row.pass_phrase_text = ''; }, /field "pass_phrase_text" was not persisted/],
+    [row => { row.pass_phrase_text = TYPED; }, /field "pass_phrase_text" is a password field and was stored as readable text, not encrypted/],
+    [row => { row.stars = 'five'; }, /field "stars" was not persisted/],
+  ]) assert.match((await instance({ after }).run('records', 'update', ...at, ...secret, '-f', 'stars=5')).stderr, message);
+  assert.deepEqual(writeBackWarnings([{ field: 'pass_phrase_text', got: '********', reason: 'readable' }]), ['Field "pass_phrase_text" was stored as readable text, not encrypted.']);
+  // The password's own write is refused: the error says what was saved, and which record a create made.
+  {
+    const refuses = (method, body) => method === 'PATCH' && 'pass_phrase_text' in body;
+    const made = await instance({ refuses }).run('records', 'create', '--table', TABLE, '-f', 'name=Gate', ...secret);
+    assert.deepEqual([made.error.message, made.error.hint, made.error.status], [`Created ${TABLE} ${MADE}, but saving its password failed: Operation Failed`, `Do not create it again. Set the password with: jsn records update --table ${TABLE} --sys-id ${MADE} -f pass_phrase_text=<password>`, 403]);
+    const changed = await instance({ refuses }).run('records', 'update', ...at, '-f', 'name=Door', ...secret);
+    assert.equal(changed.error.message, `Saved the other fields of ${TABLE} ${ID}, but saving its password failed: Operation Failed`);
+    assert.equal((await instance({ refuses }).run('records', 'update', ...at, ...secret)).error.message, 'Operation Failed');
+    const silent = await instance({ after: (row, method) => (method === 'PATCH' ? null : row) }).run('records', 'update', ...at, '-f', 'name=Door', ...secret);
+    assert.match(silent.error.message, /^Saved the other fields of .* The instance sent back no record/);
+  }
+  // The XML import stores a password as readable text, so it takes none.
+  for (const args of [['update', '--sys-id', ID], ['create']]) {
+    const { run, requests } = instance();
+    const { error } = await run('records', args[0], '--table', TABLE, ...args.slice(1), ...secret, '-f', 'name=Door', '--write-mode', 'metadata', '--yes');
+    assert.deepEqual([error.code, error.message], ['usage_error', 'The XML import stores a password as readable text, so --write-mode metadata cannot set "pass_phrase_text". Nothing was written.']);
+    assert.deepEqual(sent(requests), []);
+  }
+  // With no readable dictionary the field's name does not say it is a password, so it is sent as any other field.
+  const { run } = instance({ dictionary: false, tables: true });
+  assert.match((await run('records', 'update', ...at, ...secret)).stderr, /field "pass_phrase_text" is a password field and was stored as readable text, not encrypted\. Set it again with a profile that can read sys_dictionary/);
+}
+
+test('no read or write prints a password: each display mode names the field type, a comparison still reports a difference, printed mask text is refused before any write, and a saved password goes in a write of its own that the instance encrypts', async () => {
   const show = ['records', 'show', '--table', TABLE, '--sys-id', ID];
   {
     const { run, requests } = instance();
@@ -234,63 +294,5 @@ test('no read or write prints a password: each display mode names the field type
       assert.deepEqual(Object.keys(JSON.parse(stdout).data).sort(), ['name', 'pass_phrase_text', 'stars', 'sys_id']);
     });
   }
-});
-
-test('a password jsn saves goes in a write of its own that the instance encrypts, and one it did not store, or stored as readable text, is reported', async () => {
-  const secret = ['-f', `pass_phrase_text=${TYPED}`], at = ['--table', TABLE, '--sys-id', ID];
-  const sent = requests => requests.filter(call => call.method !== 'GET').map(({ method, table, id, sent, encrypts }) => [method, table, id, sent, encrypts]);
-  const alone = (table, id) => ['PATCH', table, id, { pass_phrase_text: TYPED }, true];
-  // Only the password goes as a display value: a reference or a date read that way would change. An empty one clears as it always did.
-  for (const [args, expected] of [
-    [['records', 'create', '--table', TABLE, ...secret, '-f', `owner=${OWNER}`], [['POST', TABLE, ID, { owner: OWNER }, false], alone(TABLE, MADE)]],
-    [['records', 'update', ...at, ...secret, '-f', `door_code=${TYPED}`], [['PATCH', TABLE, ID, { pass_phrase_text: TYPED, door_code: TYPED }, true]]],
-    [['records', 'update', ...at, ...secret, '-f', 'door_code=', '-f', `owner=${OWNER}`], [['PUT', TABLE, ID, { door_code: '', owner: OWNER }, false], alone(TABLE, ID)]],
-    [['records', 'update-many', '--table', TABLE, '--data', JSON.stringify([{ sys_id: ID, pass_phrase_text: TYPED, name: 'Door' }]), '--yes'], [['PUT', TABLE, ID, { name: 'Door' }, false], alone(TABLE, ID)]],
-    [['records', 'bulk', '--table', TABLE, '--query', `sys_id=${ID}`, ...secret, '--execute', '--force'], [alone(TABLE, ID)]],
-    [['users', 'create', '--username', 'abel', '--name', 'Abel', ...secret], [['POST', 'sys_user', ID, { user_name: 'abel', name: 'Abel' }, false], alone('sys_user', MADE)]],
-    [['users', 'update', ID, ...secret], [alone('sys_user', ID)]],
-  ]) {
-    const { run, requests, rows } = instance();
-    const { error, stderr, data } = await run(...args);
-    assert.deepEqual([error, sent(requests)], [undefined, expected], args.join(' '));
-    assert.match(rows.find(row => row.sys_id === expected.at(-1)[2]).pass_phrase_text, /^encrypted-/);
-    assert.doesNotMatch(stderr, /not persisted/, args.join(' '));
-    assert.notEqual(data.verified, false, args.join(' '));
-  }
-  // The instance answers and keeps the old password: said, without the XML import, which would store readable text.
-  for (const args of [['update', '--sys-id', ID], ['create']]) {
-    const { run } = instance({ keeps: false });
-    const { error, stderr } = await run('records', args[0], '--table', TABLE, ...args.slice(1), ...secret, '--strict');
-    assert.match(stderr, /field "pass_phrase_text" was not persisted \(.*\): the instance left the password as it was/);
-    assert.doesNotMatch(stderr, /write-mode metadata/);
-    assert.match(error.message, /^Strict mode: 1 field/);
-  }
-  // So is a password the instance cleared or kept as readable text, and any other field it changed on the way.
-  for (const [after, message] of [
-    [row => { row.pass_phrase_text = ''; }, /field "pass_phrase_text" was not persisted/],
-    [row => { row.pass_phrase_text = TYPED; }, /field "pass_phrase_text" is a password field and was stored as readable text, not encrypted/],
-    [row => { row.stars = 'five'; }, /field "stars" was not persisted/],
-  ]) assert.match((await instance({ after }).run('records', 'update', ...at, ...secret, '-f', 'stars=5')).stderr, message);
-  assert.deepEqual(writeBackWarnings([{ field: 'pass_phrase_text', got: '********', reason: 'readable' }]), ['Field "pass_phrase_text" was stored as readable text, not encrypted.']);
-  // The password's own write is refused: the error says what was saved, and which record a create made.
-  {
-    const refuses = (method, body) => method === 'PATCH' && 'pass_phrase_text' in body;
-    const made = await instance({ refuses }).run('records', 'create', '--table', TABLE, '-f', 'name=Gate', ...secret);
-    assert.deepEqual([made.error.message, made.error.hint, made.error.status], [`Created ${TABLE} ${MADE}, but saving its password failed: Operation Failed`, `Do not create it again. Set the password with: jsn records update --table ${TABLE} --sys-id ${MADE} -f pass_phrase_text=<password>`, 403]);
-    const changed = await instance({ refuses }).run('records', 'update', ...at, '-f', 'name=Door', ...secret);
-    assert.equal(changed.error.message, `Saved the other fields of ${TABLE} ${ID}, but saving its password failed: Operation Failed`);
-    assert.equal((await instance({ refuses }).run('records', 'update', ...at, ...secret)).error.message, 'Operation Failed');
-    const silent = await instance({ after: (row, method) => (method === 'PATCH' ? null : row) }).run('records', 'update', ...at, '-f', 'name=Door', ...secret);
-    assert.match(silent.error.message, /^Saved the other fields of .* The instance sent back no record/);
-  }
-  // The XML import stores a password as readable text, so it takes none.
-  for (const args of [['update', '--sys-id', ID], ['create']]) {
-    const { run, requests } = instance();
-    const { error } = await run('records', args[0], '--table', TABLE, ...args.slice(1), ...secret, '-f', 'name=Door', '--write-mode', 'metadata', '--yes');
-    assert.deepEqual([error.code, error.message], ['usage_error', 'The XML import stores a password as readable text, so --write-mode metadata cannot set "pass_phrase_text". Nothing was written.']);
-    assert.deepEqual(sent(requests), []);
-  }
-  // With no readable dictionary the field's name does not say it is a password, so it is sent as any other field.
-  const { run } = instance({ dictionary: false, tables: true });
-  assert.match((await run('records', 'update', ...at, ...secret)).stderr, /field "pass_phrase_text" is a password field and was stored as readable text, not encrypted\. Set it again with a profile that can read sys_dictionary/);
+  await savedPasswords();
 });
