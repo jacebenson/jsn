@@ -4,6 +4,7 @@ import { getCurrentUser, getCurrentApplication } from '../context.js';
 import { runRepl } from '../eval-repl.js';
 import { guardExit, CodeUsage } from '../errors.js';
 import { previewRollback, runRollback } from '../eval-rollback.js';
+import { IMPERSONATE_HELP } from '../impersonation.js';
 
 // The whole command is a mutation surface (runs arbitrary server-side JS):
 // command-families.js declares `mutationSubcommands: ['']` so `jsn eval` itself
@@ -35,6 +36,7 @@ export function evalCmd(wrap) {
         .option('scriptlet', { type: 'boolean', default: false, describe: 'Run as scriptlet with global server-side objects' })
         .option('quota-managed-transaction', { type: 'boolean', default: true, describe: 'Managed transaction limits (--no-quota-managed-transaction to skip)' })
         .option('timeout', { type: 'number', default: 30, describe: 'Seconds to wait for the script before jsn cancels it on the instance (outside --repl, Ctrl-C cancels it too)' })
+        .epilogue(IMPERSONATE_HELP)
         .command({
           command: 'rollback <execution>',
           describe: 'Undo what a background script wrote, from its rollback context; preview by default',

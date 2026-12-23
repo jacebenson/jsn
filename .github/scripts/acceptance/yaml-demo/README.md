@@ -45,10 +45,16 @@ node .github/scripts/acceptance/yaml-demo/run-all.mjs \
 Real non-admin Basic-auth profiles for scenarios that name actors (`profile:
 requester|approver|fulfiller`) come from a private 0600 actors file mapping each
 symbolic name to `{ profile, config_dir }`; `config_dir` is an isolated private
-0700 `XDG_CONFIG_HOME` root. The catalog helper provisions run-owned users,
-grants minimal roles, creates isolated Basic profiles, runs the scenario with
-`--actors-file`, and cleans users, role links, profiles and temp files in
-`finally` without printing passwords:
+0700 `XDG_CONFIG_HOME` root. The catalog helper provisions run-owned human users
+without a direct `web_service_access_only` override, grants the declared minimal
+roles, reads back exact raw identity/`web_service_access_only` plus direct and
+effective role evidence before any Basic login, creates isolated Basic profiles,
+runs the scenario with `--actors-file`, and cleans users, role links, profiles
+and temp files in `finally` without printing passwords. Provisioning failures
+before the callback retain structured allowlisted provisioning/cleanup evidence
+(including the cleanup result) and scrub generated secrets; `run-all.mjs`
+records that evidence as `actor_provisioning`/`actor_cleanup` in the failure
+aggregate.
 
 ```sh
 node .github/scripts/acceptance/yaml-demo/catalog-actors.mjs \
@@ -94,33 +100,34 @@ a failed Git read, a HEAD change during the run, or a SHA mismatch makes
 exits nonzero. Evidence from a dirty or stale checkout is never usable PR or
 release evidence.
 
-### Protected live workflow and release gate
+### Live workflow and release gate
 
 `.github/workflows/yaml-live-acceptance.yml` is the reusable live YAML gate. It
-has only `workflow_call` and `workflow_dispatch`, with one required exact input:
-`sha`, a full 40-character lowercase commit SHA.
+has only `workflow_call`, with one required exact input: `sha`, a full
+40-character lowercase commit SHA.
 
-- **When it runs:** there is no automatic PR or main-push trigger, because
-  ordinary PR CI receives no protected instance secrets. A same-repository PR author/operator
-  manually dispatches the workflow from canonical `main` with the PR head SHA as
-  `sha` after the PR exists. Maintainers may also dispatch it manually for a
-  main SHA. The release prepare workflow (`release-prod.yml`), itself dispatched
-  from canonical `main`, calls it via `workflow_call` for the exact generated
-  release branch commit only after creating the release pull request. No
+- **When it runs:** there is no automatic PR, main-push or standalone manual
+  trigger, because ordinary PR CI receives no protected instance secrets. The
+  manual `Release: Prepare production release` workflow (`release-prod.yml`),
+  dispatched from canonical `main`, calls it via `workflow_call` for the exact
+  generated release branch commit after creating the release pull request. That
+  manual dispatch is the authorization for disposable `vendor-2` test writes;
+  no separate release acceptance approval job or environment is required. No
   automatic lane runs writes on the older acceptance workflow.
 - **Fork limitation:** the workflow is only loadable from canonical
   `jacebenson/jsn` on `refs/heads/main`, and the guard accepts only a commit
   reachable from canonical origin branches (`main` or a same-repository branch).
-  Branch-dispatched YAML is not trusted. Fork PR heads are not present in
-  canonical branch refs and are refused; fork PRs cannot access the protected
-  environment or its secrets automatically. Fork contributors need a maintainer
-  to mirror the commit on a same-repository branch/PR before live evidence can be
-  produced.
-- **Protected environment:** the execution job uses the `vendor-2` environment with
-  required reviewers. Before any credentials are injected the workflow rechecks
-  through the GitHub API that `vendor-2` still has `required_reviewers` with at least
-  one reviewer. The reviewer confirms the target is the disposable vendor-2 target. Secrets
-  are never available to PRs from forks or to the unprivileged validation job.
+  Branch-dispatched YAML is not trusted (this workflow has no dispatch trigger).
+  Fork PR heads are not present in canonical branch refs and are refused; fork
+  PRs cannot access the environment or its secrets automatically. Fork
+  contributors need a maintainer to mirror the commit on a same-repository
+  branch/PR before live evidence can be produced.
+- **Environment and authorization:** the `live-yaml` job depends only on
+  `validate`, uses the `vendor-2` environment only for its existing
+  configuration and secrets, and has no separate reviewer job. Scenario cleanup
+  removes owned rows and restores prior context. Routine acceptance on `vendor-2`
+  stays unattended; the separate `pdi` review rule is unchanged. Secrets are
+  never available to PRs from forks or to the unprivileged validation job.
 - **Configuration:** no new secrets are introduced. The `vendor-2` environment uses
   `JSN_VERIFY_ENABLED=true`, `JSN_INSTANCE_URL`, optional
   `JSN_OAUTH_CLIENT_ID` as variables, and `JSN_OAUTH_TOKEN` (legacy fallback)
@@ -160,16 +167,23 @@ has only `workflow_call` and `workflow_dispatch`, with one required exact input:
   blocked entry, missing pinned `BLOCKED` entry, or any unexpected `BLOCKED`
   path fails the gate, and reported counts/path totals must reconcile with the
   exact expected inventory.
-- **Gate visibility:** in `release-prod.yml` (dispatched from `main`), the
-  reusable workflow is the `Live YAML acceptance gate` job and the final
-  `Record successful release validation` job requires `prepare`,
-  `cli-validation` and `live-acceptance` with no `continue-on-error`. Only after
-  all three pass does it attach `Release validation` and required `Tests` checks
-  to the exact candidate SHA. Ordinary `Tests` on generated release branches
-  refuses to pass without that `Release validation` check, so pending/approved,
-  failed, cancelled or skipped gate state blocks merge. Keep the existing
+- **Gate visibility:** in `Release: Prepare production release`
+  (`release-prod.yml`, dispatched from `main`), the reusable workflow is the
+  `Live YAML acceptance gate` job. After creating the candidate PR, `prepare`
+  creates pending `Release validation` and required `Tests` checks on the exact
+  candidate SHA. The final `Record release validation result` job uses
+  `always()` and requires `prepare`, `cli-validation` and `live-acceptance` with
+  no `continue-on-error`; it updates those same check runs to terminal `success`
+  only when all three pass, otherwise `failure` (and fails the job). Existing
+  pending checks are still finalized to failure when `prepare` partially failed
+  if the candidate SHA is available. Ordinary `ci.yml` keeps the `Tests` job
+  name for normal PRs and uses `Release PR checks` on generated release PRs, so
+  only the release workflow owns the required `Tests` result there. The ordinary
+  aggregate runs affected-application checks only and never invokes the release
+  verifier; required `Tests` remains pending/failed unless release evidence
+  completes it successfully for the exact candidate SHA. Keep the existing
   required `Tests` check in branch protection/rulesets for PR merges; the live
-  gate remains a protected dispatch/release lane, not a normal feature PR check.
+  gate remains a release-only lane, not a normal feature PR check.
 
 ### New coverage rule
 
@@ -274,7 +288,8 @@ picker values and `context_user` unchanged after cleanup.
 
 ```sh
 node --test .github/scripts/acceptance/yaml-demo/runner.test.mjs \
-  .github/scripts/acceptance/yaml-demo/preflight.test.mjs
+  .github/scripts/acceptance/yaml-demo/preflight.test.mjs \
+  .github/scripts/acceptance/yaml-demo/catalog-actors.test.mjs
 ```
 
 The fixture fake CLI returns two profiles with the selected runtime profile
@@ -284,7 +299,11 @@ CLI call, live user mismatch refusal, missing visible admin role refusal, shared
 setup/cases/cleanup call counts and timings, cleanup after a failed case, actor
 profile/env isolation, private actors-file/config-dir permission refusals, and
 expected-denial `expect.ok:false`/`code` behavior including missing-envelope and
-unexpected-success failures. `JSN_YAML_DEMO_CLI` is the test-only CLI path seam.
+unexpected-success failures. Catalog actor tests cover human create payload
+without a direct WSAO override, pre-login identity/WSAO and direct/effective role
+readback evidence, clear mismatch refusal, partial-provisioning failure cleanup
+retention, and scrubbed secrets. `JSN_YAML_DEMO_CLI` is the test-only CLI path
+seam.
 
 
 ## Catalog approval lifecycle scenario

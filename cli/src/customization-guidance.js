@@ -2,19 +2,19 @@
 // Keep this independent of capture/storage so older captures remain readable.
 
 /**
- * The intent-flag sentence printed on the help page of every command whose
- * writes need capture context.
+ * The intent-flag note printed on the help page of every command whose writes
+ * need capture context, above the options: a reader who takes only the first
+ * lines of a page still meets it.
  *
  * The guard message was the only place that named --expect-scope and
  * --expect-update-set, so an operator (or an agent) met the requirement as a
  * failed write. Help is where that requirement belongs: named on the command
  * that needs it, before the write is attempted.
  */
-export const MUTATION_CONTEXT_HELP = [
-  'Customization writes require an intended scope and update set.',
-  'In a non-interactive run, pass --expect-scope and --expect-update-set naming them;',
-  'when another scope or update set is selected, the write selects them first and leaves them selected.',
-  '--force never overrides missing or mismatched intent.',
+export const mutationContextHelp = ({ selects }) => [
+  'Noninteractive customization writes need --expect-scope and --expect-update-set.',
+  ...(selects ? ['jsn selects both first and leaves them selected.'] : []),
+  '--force does not replace either flag.',
 ].join('\n');
 
 export function customizationGuidance() {
