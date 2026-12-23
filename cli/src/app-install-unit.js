@@ -134,6 +134,10 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
       inherit: Object.freeze({ parent_action: 'sys_id' }),
       reason: 'Each Flow Designer action snapshot is its own update member with its own sys_update_name.',
     }),
+    sys_documentation: Object.freeze({
+      placement: 'nested',
+      reason: 'Flow Designer input and output documentation (var__m_sys_hub_action_*) travels nested inside its sys_hub_action_type_definition update document.',
+    }),
   }),
   sys_hub_action_type_snapshot: Object.freeze({
     sys_hub_action_input: Object.freeze({
@@ -150,6 +154,10 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
       placement: 'nested',
       inherit: Object.freeze({ action: 'sys_id' }),
       reason: 'Flow Designer snapshot steps travel nested inside their sys_hub_action_type_snapshot update document.',
+    }),
+    sys_documentation: Object.freeze({
+      placement: 'nested',
+      reason: 'Flow Designer snapshot input and output documentation travels nested inside its sys_hub_action_type_snapshot update document.',
     }),
   }),
   sys_hub_step_instance: Object.freeze({

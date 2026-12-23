@@ -553,8 +553,8 @@ export function appCmd(wrap) {
             + 'instruction (clear a record\'s child rows before writing them again) becomes a scoped cleanup,\n'
             + 'records/<table>/cleanup-<hash>.cleanup.json, which the build ships inside its anchor record\'s\n'
             + 'payload as delete_multiple: the platform clears the query\'s rows, then the build inserts the\n'
-            + 'current ones. An instruction whose query is not plain field=value equality, or names no single\n'
-            + 'converted parent, is refused rather than dropped.\n'
+            + 'current ones. The query may end in the sys_ids to keep (sys_idNOT IN); one that is otherwise not\n'
+            + 'plain field=value equality, or names no single converted parent, is refused rather than dropped.\n'
             + 'Example: jsn app convert ./my-fluent-app --out ./my-jsn-app'),
         handler: wrap(async (argv, app) => {
           const source = path.resolve(argv.dir ?? '.');

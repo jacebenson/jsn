@@ -542,7 +542,9 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
         'Re-run "now-sdk build", or fix the instruction so its query is plain field=value equality scoped to its parent record.');
     }
     const candidates = [];
-    for (const record of converted) {
+    // A record the build deletes can own a cleanup too: the SDK clears a deleted
+    // step's inputs in the same file.
+    for (const record of [...converted, ...tombstones]) {
       if (record.table === instruction.table) continue;
       if (cleanupScopeProblem(record, instruction.table, parsed.terms)) continue;
       candidates.push(record);

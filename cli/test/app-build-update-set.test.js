@@ -815,6 +815,7 @@ function payloadOperations(payload) {
 
 function applyEnvelope(xml, state) {
   const termMatch = (row, query) => query.split('^').every((term) => {
+    if (term.startsWith('sys_idNOT IN')) return !term.slice('sys_idNOT IN'.length).split(',').includes(row.fields.sys_id);
     const equals = term.indexOf('=');
     return String(row.fields?.[term.slice(0, equals)] ?? '') === term.slice(equals + 1);
   });
@@ -834,7 +835,29 @@ function applyEnvelope(xml, state) {
   }
 }
 
-test('two-version rehearsal removes one child, keeps the other and unrelated rows', (t) => {
+/** A Now SDK project as `now-sdk build` leaves it: now.config.json and dist/app/update/*.xml. */
+function writeSdkBuild(t, files) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-sdk-build-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const update = path.join(root, 'sdk', 'dist', 'app', 'update');
+  fs.mkdirSync(update, { recursive: true });
+  fs.writeFileSync(path.join(root, 'sdk', 'now.config.json'),
+    JSON.stringify({ scope: 'x_test_app', scopeId: APP_SYS_ID, name: 'Test App' }));
+  for (const [name, elements] of Object.entries(files)) {
+    fs.writeFileSync(path.join(update, `${name}.xml`),
+      `<?xml version="1.0" encoding="UTF-8"?><record_update table="${name}">${elements.join('')}</record_update>`);
+  }
+  return { sdk: path.join(root, 'sdk'), out: path.join(root, 'out') };
+}
+
+const sdkRow = (table, sysId, fields = {}, action = 'INSERT_OR_UPDATE') => `<${table} action="${action}"><sys_id>${sysId}</sys_id>`
+  + `${Object.entries(fields).map(([name, value]) => `<${name}>${escapeXmlText(value)}</${name}>`).join('')}</${table}>`;
+const sdkClear = (table, query) => `<${table} action="delete_multiple" query="${query}"/>`;
+const runApp = (project, args) => spawnSync(process.execPath, [CLI, 'app', ...args, '--json'], {
+  encoding: 'utf8', timeout: 30000, env: cliEnv(path.dirname(project.out)),
+});
+
+test('an upgrade removes only the children source dropped, for a hand-written project and for a converted Now SDK flow build', (t) => {
   const STEP = 'c'.repeat(32);
   const CHILD_A = 'a'.repeat(32);
   const CHILD_B = 'b'.repeat(32);
@@ -889,6 +912,62 @@ test('two-version rehearsal removes one child, keeps the other and unrelated row
   assert.ok(state.has(`sys_atf_step/${OTHER_PARENT}`), 'an unrelated parent is untouched');
   assert.equal(state.get(`sys_variable_value/${OTHER_CHILD}`).fields.value, 'unrelated');
   assert.equal(state.size, 4);
+
+  // The clears a Now SDK build writes for a flow, its parts and a deleted step.
+  {
+    const id = character => character.repeat(32);
+    const [FLOW, ACTION, STEP, GONE_STEP, KEPT, DROPPED, OTHER] = ['1', '2', '3', '4', '5', '6', '7'].map(id);
+    const project = writeSdkBuild(t, {
+      // The flow names the parts it still has, so the clear leaves them alone.
+      sys_hub_flow: [
+        sdkClear('sys_hub_action_instance_v2', `flow=${FLOW}^sys_idNOT IN${KEPT}`),
+        sdkRow('sys_hub_flow', FLOW, { name: 'Flow' }),
+        sdkClear('sys_element_mapping', `id=${KEPT}`),
+        sdkClear('sys_hub_alias_mapping', `source_id=${KEPT}`),
+        sdkRow('sys_hub_action_instance_v2', KEPT, { flow: FLOW, order: '1' }),
+      ],
+      // A removed step's values are cleared in the file that deletes it.
+      sys_hub_action_type_definition: [
+        sdkRow('sys_hub_action_type_definition', ACTION, { name: 'Action' }),
+        sdkRow('sys_hub_step_instance', STEP, { action: ACTION, label: 'Step' }),
+        sdkRow('sys_documentation', id('a'), { name: `var__m_sys_hub_action_input_${ACTION}`, label: 'Input' }),
+        sdkClear('sys_variable_value', `document_key=${GONE_STEP}`),
+        sdkRow('sys_hub_step_instance', GONE_STEP, {}, 'DELETE'),
+      ],
+    });
+
+    const converted = runApp(project, ['convert', project.sdk, '--out', project.out]);
+    assert.equal(converted.status, 0, converted.stderr);
+    const artifact = path.join(path.dirname(project.out), 'app.xml');
+    const built = runApp(project, ['build', '--dir', project.out, '--out', artifact]);
+    assert.equal(built.status, 0, built.stderr);
+
+    const row = (table, sysId, fields) => [`${table}/${sysId}`, { table, fields: { sys_id: sysId, ...fields } }];
+    const state = new Map([
+      row('sys_hub_action_instance_v2', KEPT, { flow: FLOW }),
+      row('sys_hub_action_instance_v2', DROPPED, { flow: FLOW }),
+      row('sys_hub_action_instance_v2', OTHER, { flow: OTHER }),
+      row('sys_element_mapping', id('b'), { id: KEPT }),
+      row('sys_element_mapping', id('c'), { id: OTHER }),
+      row('sys_hub_alias_mapping', id('d'), { source_id: KEPT }),
+      row('sys_hub_alias_mapping', id('e'), { source_id: OTHER }),
+      row('sys_hub_step_instance', GONE_STEP, { action: ACTION }),
+      row('sys_variable_value', id('f'), { document_key: GONE_STEP }),
+      row('sys_variable_value', id('0'), { document_key: OTHER }),
+    ]);
+    applyEnvelope(fs.readFileSync(artifact, 'utf8'), state);
+    assert.deepEqual([...state.keys()].sort(), [
+      `sys_documentation/${id('a')}`,
+      `sys_element_mapping/${id('c')}`,
+      `sys_hub_action_instance_v2/${KEPT}`,
+      `sys_hub_action_instance_v2/${OTHER}`,
+      `sys_hub_action_type_definition/${ACTION}`,
+      `sys_hub_alias_mapping/${id('e')}`,
+      `sys_hub_flow/${FLOW}`,
+      `sys_hub_step_instance/${STEP}`,
+      `sys_variable_value/${id('0')}`,
+    ]);
+  }
 });
 
 test('a cleanup anchored to a top-level record runs before its nested child inserts', (t) => {
@@ -1022,7 +1101,7 @@ test('a cleanup scoped by a value the anchor merely shares is refused', (t) => {
   assert.throws(() => readAppProject(root), /document_key|references|scoped/);
 });
 
-test('a project whose cleanup anchor is missing is refused before writing', (t) => {
+test('a cleanup with no anchor, a query wider than its parent, or a shipped row it would clear is refused before writing', (t) => {
   const STEP = 'c'.repeat(32);
   const query = `document_key=${STEP}`;
   const root = writeAppProject(t, {
@@ -1037,6 +1116,37 @@ test('a project whose cleanup anchor is missing is refused before writing', (t) 
     },
   });
   assert.throws(() => readAppProject(root), /anchor sys_atf_step\/[a-f0-9]+ is not a live record/);
+
+  {
+    const id = character => character.repeat(32);
+    const flow = query => ({ sys_hub_flow: [sdkClear('sys_hub_action_instance_v2', query), sdkRow('sys_hub_flow', id('1'), { name: 'Flow' })] });
+    const cases = [
+      [flow(`flow=${id('1')}^sys_idNOT IN`), /NOT IN list must hold only sys_ids/],
+      [flow(`flow=${id('1')}^sys_idNOT INjavascript:x`), /NOT IN list must hold only sys_ids/],
+      [flow(`flow=${id('1')}^sys_idIN${id('2')}`), /plain field=value/],
+      [flow(`sys_idNOT IN${id('2')}`), /plain field=value|empty/],
+      [flow(`sys_idNOT IN${id('2')}^flow=${id('1')}`), /plain field=value/],
+      [{
+        sys_hub_action_type_definition: [
+          sdkRow('sys_hub_action_type_definition', id('2'), { name: 'Action' }),
+          sdkClear('sys_variable_value', `document_key=${id('4')}`),
+          sdkRow('sys_variable_value', id('5'), { document_key: id('4'), value: 'still here' }),
+          sdkRow('sys_hub_step_instance', id('4'), {}, 'DELETE'),
+        ],
+      }, /still holds a sys_variable_value row/],
+    ];
+    for (const [files, reason] of cases) {
+      const project = writeSdkBuild(t, files);
+      const converted = runApp(project, ['convert', project.sdk, '--out', project.out]);
+      const result = converted.status === 0
+        ? runApp(project, ['build', '--dir', project.out, '--out', path.join(path.dirname(project.out), 'app.xml')])
+        : converted;
+      assert.notEqual(result.status, 0, String(reason));
+      assert.match(result.stdout + result.stderr, reason);
+      assert.ok(!fs.existsSync(path.join(path.dirname(project.out), 'app.xml')), 'no update set is written');
+      if (converted.status !== 0) assert.ok(!fs.existsSync(project.out), 'no project is written');
+    }
+  }
 });
 
 test('a cleanup anchored below a snapshot is read and ordered by its install unit', (t) => {

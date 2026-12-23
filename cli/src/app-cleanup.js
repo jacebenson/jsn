@@ -15,7 +15,9 @@
 //   * one or more `field=value` terms joined by `^` — all ANDed, never `^OR`
 //     or `^NQ`;
 //   * no range/operator terms (`LIKE`, `STARTSWITH`, `IN`, `>`, …), so a typo
-//     cannot widen the delete;
+//     cannot widen the delete. One exception, last in the query:
+//     `sys_idNOT IN<sys_id>,<sys_id>`, which the SDK writes for a flow's parts.
+//     It names rows to keep, so it can only narrow the delete;
 //   * an explicit anchor record (table + sys_id) from the project, and query
 //     terms that name the field by which the cleaned rows reference that
 //     anchor, with the anchor's own identity as the value. A cleanup therefore
@@ -31,6 +33,7 @@ import { INSTALL_UNIT_DECISIONS } from './app-install-unit.js';
 
 export const CLEANUP_QUERY_MAX = 1024;
 export const CLEANUP_TERMS_MAX = 20;
+export const CLEANUP_KEEP_MAX = 1000;
 export const CLEANUP_EXTENSION = '.cleanup.json';
 
 const FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_.]*$/;
@@ -38,6 +41,8 @@ const FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_.]*$/;
 // whitespace. SDK-generated keys and sys_ids satisfy this. A value that needs
 // any of those is not an equality-safe cleanup term.
 const SIMPLE_VALUE = /^[^=^%<>!~\s]+$/;
+const KEEP_TERM = /\^sys_idNOT IN([^^]*)$/;
+const SYS_ID = /^[a-f0-9]{32}$/;
 
 /** True for `records/<table>/<slug>.cleanup.json` — a scoped child cleanup. */
 export function isCleanupFile(name) {
@@ -50,10 +55,14 @@ export function cleanupKey(table, query) {
 }
 
 /**
- * Parse a cleanup query into equality terms.
+ * Parse a cleanup query into equality terms and the rows it keeps.
+ *
+ * `keep` holds the sys_ids of a closing `sys_idNOT IN` list. The length limit
+ * covers the equality terms; the list has its own, because a flow names every
+ * part it still has.
  *
  * @param {string} query
- * @returns {{ok: true, terms: Array<{field: string, value: string}>}
+ * @returns {{ok: true, terms: Array<{field: string, value: string}>, keep: string[]}
  *   | {ok: false, reason: string}}
  */
 export function parseCleanupQuery(query) {
@@ -63,7 +72,16 @@ export function parseCleanupQuery(query) {
   if (query !== query.trim()) {
     return { ok: false, reason: 'query has leading or trailing whitespace' };
   }
-  if (query.length > CLEANUP_QUERY_MAX) {
+  const kept = KEEP_TERM.exec(query);
+  const keep = kept ? kept[1].split(',') : [];
+  if (keep.length > CLEANUP_KEEP_MAX) {
+    return { ok: false, reason: `query keeps more than ${CLEANUP_KEEP_MAX} rows` };
+  }
+  if (!keep.every(sysId => SYS_ID.test(sysId))) {
+    return { ok: false, reason: 'its sys_idNOT IN list must hold only sys_ids separated by commas' };
+  }
+  const scope = kept ? query.slice(0, kept.index) : query;
+  if (scope.length > CLEANUP_QUERY_MAX) {
     return { ok: false, reason: `query is longer than ${CLEANUP_QUERY_MAX} characters` };
   }
   for (const character of query) {
@@ -71,7 +89,7 @@ export function parseCleanupQuery(query) {
       return { ok: false, reason: 'query contains a line break or tab' };
     }
   }
-  const parts = query.split('^');
+  const parts = scope.split('^');
   if (parts.length > CLEANUP_TERMS_MAX) {
     return { ok: false, reason: `query has more than ${CLEANUP_TERMS_MAX} terms` };
   }
@@ -92,8 +110,16 @@ export function parseCleanupQuery(query) {
     }
     terms.push({ field, value });
   }
-  return { ok: true, terms };
+  return { ok: true, terms, keep };
 }
+
+// Child tables whose parent can be a record of any table, and the field that
+// holds that parent's sys_id: a step's inputs, its pills, a flow's connections.
+const ANY_PARENT_FIELDS = Object.freeze({
+  sys_variable_value: 'document_key',
+  sys_element_mapping: 'id',
+  sys_hub_alias_mapping: 'source_id',
+});
 
 /**
  * The fields by which a row of `childTable` references a record of
@@ -101,9 +127,9 @@ export function parseCleanupQuery(query) {
  *
  * Two sources are authoritative: the install-unit table's `inherit` map (the
  * same fields a grouped child inherits) and a project's custom `grouping` rule.
- * `sys_variable_value` additionally references any parent by `document_key`;
- * its sys_id is globally unique, so `document_key=<anchor sys_id>` can only
- * name that one record. A table with no declared relationship has no safe
+ * The tables in ANY_PARENT_FIELDS additionally reference a parent of any table
+ * by its sys_id, which is globally unique, so `document_key=<anchor sys_id>`
+ * can only name that one record. A table with no declared relationship has no safe
  * cleanup: guessing one from a shared value is exactly the defect this
  * function prevents.
  */
@@ -114,7 +140,7 @@ function cleanupRelationships(parentTable, childTable, grouping) {
   }
   const custom = grouping?.[parentTable]?.[childTable];
   if (custom?.fk) return [{ field: custom.fk, source: 'sys_id' }];
-  if (childTable === 'sys_variable_value') return [{ field: 'document_key', source: 'sys_id' }];
+  if (Object.hasOwn(ANY_PARENT_FIELDS, childTable)) return [{ field: ANY_PARENT_FIELDS[childTable], source: 'sys_id' }];
   return null;
 }
 

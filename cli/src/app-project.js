@@ -466,6 +466,10 @@ export function validateAppProject(dir = '.') {
   for (const record of projectRecords(project)) {
     liveByIdentity.set(`${record.table}\u0000${record.sys_id}`, record);
   }
+  // The build also ships a deleted record's cleanup, in its DELETE member.
+  for (const tombstone of project.tombstones) {
+    liveByIdentity.set(`${tombstone.table}\u0000${tombstone.sys_id}`, tombstone);
+  }
   const seenCleanups = new Map();
   for (const pending of pendingCleanups) {
     const cleanup = validateCleanup({ ...pending, root, errors, liveByIdentity, seenCleanups, grouping: project.grouping });

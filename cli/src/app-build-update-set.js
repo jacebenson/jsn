@@ -168,10 +168,11 @@ function recordPayloadElements(record) {
  * delete while the payload says INSERT_OR_UPDATE, or the importer would apply
  * whichever half it read last.
  */
-export function buildDeletePayload(tombstone) {
+export function buildDeletePayload(tombstone, cleanups = []) {
   const table = tombstone.table;
   const parts = [
     `<record_update table="${escapeXmlAttribute(table)}">`,
+    ...cleanups.map(buildCleanupElement),
     `<${table} action="DELETE">`,
     `<sys_id>${escapeXmlText(tombstone.sys_id)}</sys_id>`,
     `</${table}>`,
@@ -185,8 +186,8 @@ export function buildDeletePayload(tombstone) {
  *
  * `<table action="delete_multiple" query="…"/>` is what `now-sdk build` writes
  * and what a retrieved update set carries; the platform deletes every row the
- * query matches. The query is already validated as plain, scoped equality by
- * app-cleanup.js, so there is no operator to widen it here.
+ * query matches. The query is already validated by app-cleanup.js as plain,
+ * scoped equality that at most names rows to keep, so nothing widens it here.
  */
 export function buildCleanupElement(cleanup) {
   return `<${cleanup.table} action="delete_multiple" `
@@ -293,19 +294,25 @@ function insertsClearedRow(record, table, terms) {
  * two anchors are disjoint, so a row under one never matches the other's
  * query.
  *
+ * A deleted record can anchor a cleanup too. Its DELETE member is written after
+ * every live record, so a live row its query matches would be written and then
+ * removed: that project is refused.
+ *
  * The order is a stable topological sort — records without a constraint keep
  * their project order — and a constraint cycle is a writer defect, never
  * guessed around.
  *
  * @returns {{records: object[], cleanupsByOwner: Map<string, object[]>}}
  */
-function orderForCleanups(records, cleanups, grouping = null) {
+function orderForCleanups(records, cleanups, grouping = null, tombstones = []) {
   const { owner, found } = indexInstallUnits(records);
+  const deleted = new Map(tombstones.map(tombstone => [recordIdentity(tombstone), tombstone]));
   const predecessors = new Map(records.map(record => [recordIdentity(record), new Set()]));
   const cleanupsByOwner = new Map();
   for (const cleanup of cleanups) {
     const anchorKey = `${cleanup.anchor_table}\u0000${cleanup.anchor_sys_id}`;
-    if (!found.has(anchorKey)) {
+    const anchor = found.get(anchorKey) ?? deleted.get(anchorKey);
+    if (!anchor) {
       throw new AppError('writer_error',
         `cleanup for ${cleanup.table} names anchor ${cleanup.anchor_table}/${cleanup.anchor_sys_id}, `
         + 'which is not a live record in the project',
@@ -319,14 +326,14 @@ function orderForCleanups(records, cleanups, grouping = null) {
     // Which rows this query clears, in the anchor's own terms. Unknown here
     // means the reader's declared-relationship check was bypassed, so refuse
     // rather than guess an order that could delete a row this build ships.
-    const terms = cleanupAnchorTerms(found.get(anchorKey), cleanup.table, grouping);
+    const terms = cleanupAnchorTerms(anchor, cleanup.table, grouping);
     if (!terms) {
       throw new AppError('writer_error',
         `cleanup for ${cleanup.table} names anchor ${cleanup.anchor_table}/${cleanup.anchor_sys_id}, `
         + 'but the pair declares no reference field to scope the query',
         'This is a jsn defect, not a project problem. Nothing was written.');
     }
-    const ownerKey = owner.get(anchorKey);
+    const ownerKey = owner.get(anchorKey) ?? anchorKey;
     const owned = cleanupsByOwner.get(ownerKey) ?? [];
     owned.push(cleanup);
     cleanupsByOwner.set(ownerKey, owned);
@@ -335,6 +342,12 @@ function orderForCleanups(records, cleanups, grouping = null) {
       // The instruction runs before this payload's own inserts.
       if (targetKey === ownerKey) continue;
       if (!insertsClearedRow(record, cleanup.table, terms)) continue;
+      if (!found.has(anchorKey)) {
+        throw new AppError('invalid_project',
+          `${cleanup.file ?? `cleanup for ${cleanup.table}`}: the project deletes ${cleanup.anchor_table}/${cleanup.anchor_sys_id} `
+          + `but still holds a ${cleanup.table} row that belongs to it (in ${record.file ?? targetKey.replace('\u0000', '/')}). Nothing was written.`,
+          'Remove that row, or remove the deletion.');
+      }
       predecessors.get(targetKey).add(ownerKey);
     }
   }
@@ -532,12 +545,13 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
   // cleanup's query matches. Instructions are emitted before the unit's own
   // records so a nested child insert cannot be deleted by a cleanup in the same
   // payload.
-  const { records: orderedRecords, cleanupsByOwner } = orderForCleanups(installRecords, cleanups, project.grouping);
+  const { records: orderedRecords, cleanupsByOwner } = orderForCleanups(installRecords, cleanups, project.grouping, tombstones);
   const members = [
     ...orderedRecords.map(record => memberOf(record, 'INSERT_OR_UPDATE',
       buildRecordPayload(record, cleanupsByOwner.get(recordIdentity(record)) ?? []))),
     ...choiceSetMembers,
-    ...tombstones.map(tombstone => memberOf(tombstone, 'DELETE', buildDeletePayload(tombstone))),
+    ...tombstones.map(tombstone => memberOf(tombstone, 'DELETE',
+      buildDeletePayload(tombstone, cleanupsByOwner.get(recordIdentity(tombstone)) ?? []))),
   ];
 
   return {
