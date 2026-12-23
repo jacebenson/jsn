@@ -31,12 +31,14 @@ const ROW_ATTRIBUTES = new Map([
 /** The attributes this record's row element needs: a supplied value first, then the record as it stands. */
 function rowAttributes({ table, data, record }) {
   const attributes = {}, missing = [];
+  const value = field => String(raw(data?.[field] ?? record?.[field]) ?? '');
+  // A table's own label and dictionary row have no element, and that row's type is collection.
+  const optional = table === 'sys_documentation' || value('internal_type') === 'collection' ? 'element' : '';
   for (const [attribute, field] of Object.entries(ROW_ATTRIBUTES.get(table) || {})) {
-    attributes[attribute] = String(raw(data?.[field] ?? record?.[field]) ?? '');
-    // A table's own dictionary row and label have no element.
-    if (!attributes[attribute] && field !== 'element') missing.push(field);
+    attributes[attribute] = value(field);
+    if (!attributes[attribute] && field !== optional) missing.push(field);
   }
-  if (missing.length) throw errUsage(`A ${table} record needs ${missing.join(' and ')}: without it the XML import files the change under no table. Nothing was written.`);
+  if (missing.length) throw errUsage(`A ${table} record needs ${missing.join(' and ')}: the XML import files the change under the names the record gives. Nothing was written.`);
   return attributes;
 }
 

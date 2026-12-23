@@ -238,10 +238,10 @@ export function parseSerializedSnapshot(xml, { table, sysId }) {
   return parseStrictRecordXml(xml, { table, sysId, snapshot: true });
 }
 
-function compareCapturedFields(captured, snapshot, { table, sysId, expectedFields = [], exempt = [] }) {
+function compareCapturedFields(captured, snapshot, { table, sysId, expectedFields = [], supplied = [], exempt = [] }) {
   const differences = [];
   for (const field of new Set([...Object.keys(captured.fields), ...Object.keys(snapshot.fields)])) {
-    if (exempt.includes(field) && !Object.hasOwn(captured.fields, field)) continue;
+    if (exempt.includes(field) && !supplied.includes(field) && !Object.hasOwn(captured.fields, field)) continue;
     if (!Object.hasOwn(captured.fields, field) || !Object.hasOwn(snapshot.fields, field)
       || captured.fields[field] !== snapshot.fields[field]) differences.push(field);
   }
@@ -274,7 +274,7 @@ function snapshotFromOutput(text) {
 }
 
 /** Run the recapture script and prove the selected set holds the current complete record. */
-export async function captureRecordUpdate(sdk, { table, sysId, set, expectedFields = [] }) {
+export async function captureRecordUpdate(sdk, { table, sysId, set, expectedFields = [], supplied = expectedFields }) {
   if (!set?.sys_id) throw new Error(`No update set is selected to capture ${table} ${sysId}.`);
   if (typeof sdk.runBackgroundScript !== 'function') throw new Error('the profile cannot run the background script that recaptures the record.');
   const script = captureScript({ table, sysId, set });
@@ -308,6 +308,6 @@ export async function captureRecordUpdate(sdk, { table, sysId, set, expectedFiel
   const captured = parseCapturedRecord(payload, { table, sysId });
   const snapshot = parseSerializedSnapshot(snapshotFromOutput(text), { table, sysId });
   const exempt = (/JSN_CAPTURE_EXEMPT ([a-z0-9_,]+)/.exec(text)?.[1] || '').split(',');
-  compareCapturedFields(captured, snapshot, { table, sysId, expectedFields, exempt });
+  compareCapturedFields(captured, snapshot, { table, sysId, expectedFields, supplied, exempt });
   return { name: reported.name, update_set: set.name || set.sys_id, sys_id: raw(stored.sys_id) };
 }

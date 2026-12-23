@@ -274,7 +274,16 @@ test('a metadata write to a column, a label or a table is filed under its own na
     const partial = platform({ drop: table === 'sys_db_object' ? 'label' : 'name' });
     await assert.rejects(partial.run('update', { table, 'sys-id': id(n), field: [`${field}=changed`] }), /capture does not match the live record snapshot .*\(field\(s\): (label|name)\)/);
   }
+  // A supplied column the manager never saves is not in the update set, whatever its name starts with.
+  for (const field of ['sizeclass', 'sys_mod_count']) {
+    await assert.rejects(platform().run('update', { table: 'sys_dictionary', 'sys-id': id(1), field: [`${field}=20`] }), new RegExp(`capture could not be completed .*${field}`));
+  }
+  // Without its names a create would be filed under no table, or as the table's own row.
   const p = platform();
-  await assert.rejects(p.run('create', { table: 'sys_dictionary', field: ['element=lost', 'comments=x'] }), /A sys_dictionary record needs name: .*Nothing was written/);
+  for (const [table, field, needs] of [
+    ['sys_dictionary', ['element=lost', 'comments=x'], 'name'],
+    ['sys_dictionary', [`name=${LOAN}`, 'internal_type=string'], 'element'],
+    ['sys_documentation', [`name=${LOAN}`, 'label=x'], 'language'],
+  ]) await assert.rejects(p.run('create', { table, field }), new RegExp(`A ${table} record needs ${needs}: .*Nothing was written`));
   assert.deepEqual(p.uploads, []);
 });

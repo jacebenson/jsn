@@ -121,9 +121,9 @@ async function prepareMetadataCapture(app, table) {
   return set;
 }
 
-async function finishMetadataCapture(app, { table, sysId, set, action, expectedFields }) {
+async function finishMetadataCapture(app, { table, sysId, set, action, recordData, mismatches }) {
   if (!set) return;
-  try { await captureRecordUpdate(app.sdk, { table, sysId, set, expectedFields }); }
+  try { await captureRecordUpdate(app.sdk, { table, sysId, set, expectedFields: persistedSuppliedFields(recordData, mismatches), supplied: Object.keys(recordData || {}) }); }
   catch (error) { throw errUsage(`Record ${table} ${sysId} was ${action}, but its update-set capture could not be completed and may be partial: ${error.message || error}`); }
 }
 
@@ -605,7 +605,7 @@ export function recordsCmd(wrap) {
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
             .option('yes', { ...confirmFlag(argv => argv['write-mode'] === 'metadata'), describe: 'With --write-mode metadata: confirm the system-context write' })
-            .epilogue(withDateTimeWriteHelp('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the record through the same XML import the UI\'s Import XML uses (system context, business rules skipped), so those fields land. For an update-tracked table (sys_metadata), after the write it asks the platform\'s update manager, in a background script, to recapture the live record into the verified selected update set and verifies the stored update XML against the live record XML snapshot, so a stale or incomplete entry cannot pass; a capture failure names the created record and warns that the capture may be partial. It refuses before writing when the capture path or session update set cannot be verified. It needs the admin role, a UI session, background script access on tracked tables, and --yes. The session requires a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass authentication. Only failed password logins count toward glide.user.max_unlock_attempts and can lock the account; this refusal spends no attempt, so run the instance\'s Import XML manually instead.\n' + IMPERSONATE_HELP)),
+            .epilogue(withDateTimeWriteHelp('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the record through the same XML import the UI\'s Import XML uses (system context, business rules skipped), so those fields land. For an update-tracked table (sys_metadata), after the write it asks the platform\'s update manager, in a background script, to recapture the live record into the verified selected update set and verifies the stored update XML against the live record XML snapshot, so a stale or incomplete entry cannot pass (columns the platform never saves to an update set are skipped unless you supply them); a capture failure names the created record and warns that the capture may be partial. It refuses before writing when the capture path or session update set cannot be verified. A sys_dictionary create needs name and element, and a sys_documentation create needs name and language. It needs the admin role, a UI session, background script access on tracked tables, and --yes. The session requires a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass authentication. Only failed password logins count toward glide.user.max_unlock_attempts and can lock the account; this refusal spends no attempt, so run the instance\'s Import XML manually instead.\n' + IMPERSONATE_HELP)),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
             const warnings = checkDerivedFields(argv.table, recordData);
@@ -619,7 +619,7 @@ export function recordsCmd(wrap) {
               const sysID = newRecordSysId();
               const verify = () => verifyWriteBack(app, argv.table, sysID, recordData);
               const { mismatches } = await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: recordData, verify });
-              await finishMetadataCapture(app, { table: argv.table, sysId: sysID, set: captureSet, action: 'created', expectedFields: persistedSuppliedFields(recordData, mismatches) });
+              await finishMetadataCapture(app, { table: argv.table, sysId: sysID, set: captureSet, action: 'created', recordData, mismatches });
               invalidateAfterMutation(app, argv.table);
               reportNotPersisted(mismatches, { action: 'create', strict: argv.strict, writeMode: 'metadata', table: argv.table, sysId: sysID, app });
               const record = await getRecord(app.sdk, { table: argv.table, identifier: sysID });
@@ -668,7 +668,7 @@ export function recordsCmd(wrap) {
               const sysID = unwrapSysId(resolved);
               const verify = () => verifyWriteBack(app, argv.table, sysID, recordData);
               const { mismatches } = await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: recordData, record: resolved, verify });
-              await finishMetadataCapture(app, { table: argv.table, sysId: sysID, set: captureSet, action: 'updated', expectedFields: persistedSuppliedFields(recordData, mismatches) });
+              await finishMetadataCapture(app, { table: argv.table, sysId: sysID, set: captureSet, action: 'updated', recordData, mismatches });
               invalidateAfterMutation(app, argv.table);
               reportNotPersisted(mismatches, { action: 'update', strict: argv.strict, writeMode: 'metadata', table: argv.table, sysId: sysID, app });
               const record = await getRecord(app.sdk, { table: argv.table, identifier: sysID });
