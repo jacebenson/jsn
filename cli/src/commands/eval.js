@@ -35,7 +35,7 @@ export function evalCmd(wrap) {
         .option('sandbox', { type: 'boolean', default: false, describe: 'Sandbox mode (KittyScript: one expression, no DB writes). It prints nothing and refuses gs.print, so it shows only whether the expression runs; a rejected one is an error' })
         .option('scriptlet', { type: 'boolean', default: false, describe: 'Run as scriptlet with global server-side objects' })
         .option('quota-managed-transaction', { type: 'boolean', default: true, describe: 'Managed transaction limits (--no-quota-managed-transaction to skip)' })
-        .option('timeout', { type: 'number', default: 30, describe: 'Seconds to wait for the script before jsn cancels it on the instance (outside --repl, Ctrl-C cancels it too)' })
+        .option('timeout', { type: 'number', default: 30, describe: 'Seconds to wait for the script before jsn cancels it on the instance (outside --repl, Ctrl-C cancels it too). On a hosted instance the load balancer drops the request at 300, and the script runs on without jsn' })
         .epilogue(IMPERSONATE_HELP)
         .command({
           command: 'rollback <execution>',
