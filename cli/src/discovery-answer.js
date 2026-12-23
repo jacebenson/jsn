@@ -10,10 +10,10 @@ import { midNameFromAgent } from './midserver-queue.js';
 // gzip can shrink repeated text a thousandfold, so a small answer could otherwise fill memory.
 const MAX_LOG_BYTES = 32 * 1024 * 1024;
 const FAILED = 20, WARNINGS = 10, ROWS = 500, TEXT = 300, PARTS = 100;
-const QUEUE_FIELDS = 'sys_id,queue,topic,name,source,agent,state,error_string,payload,response_to,sys_created_on';
+export const QUEUE_FIELDS = 'sys_id,queue,topic,name,source,agent,state,error_string,payload,response_to,sys_created_on';
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const clip = text => { const line = text.replace(/\s+/g, ' ').trim(); return line.length > TEXT ? `${line.slice(0, TEXT)}…` : line; };
+export const clip = text => { const line = text.replace(/\s+/g, ' ').trim(); return line.length > TEXT ? `${line.slice(0, TEXT)}…` : line; };
 // A run that worked is SUCCEED, and a step that did is SUCCESS.
 export const succeeded = status => /^succe(ss|ed)$/i.test(status);
 // NOP is a step its condition skipped; MIXED is a parent whose children ended differently, and the child says what failed.
