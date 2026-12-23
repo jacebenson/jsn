@@ -25,14 +25,17 @@ export const off = r => r.active === false ? ', inactive' : '';
 /** One line per related list: none is an answer, and a list that could not be read is not. */
 export const section = (title, rows, line) => rows === null ? `${title}: not read`
   : rows.length ? `${title}:\n${rows.map(row => `  ${line(row)}`).join('\n')}` : `${title}: none`;
-const notes = data => [...(data.truncated ? [`Cut at --limit: ${data.truncated.join(', ')}.`] : []), ...(data.missing_tables ? [`Tables not on this instance: ${data.missing_tables.join(', ')}.`] : []),
+/** What a reply had to leave out, a line each. */
+export const notes = data => [...(data.truncated ? [`Cut at --limit: ${data.truncated.join(', ')}.`] : []), ...(data.missing_tables ? [`Tables not on this instance: ${data.missing_tables.join(', ')}.`] : []),
   ...Object.entries(data.unreadable ?? {}).map(([key, ids]) => `In ${key} but not readable or gone: ${ids.join(', ')}.`), ...(data.warnings ?? [])];
 
 /** `show` for one noun: read(sdk, input, options) returns the record; lines(data) is its human text, a line or section each. */
-export function showCommand(noun, what, describe, read, lines, breadcrumbs = () => []) {
+export function showCommand(noun, what, describe, read, lines, breadcrumbs = () => [], related = true) {
   return { command: 'show <identifier>', aliases: ['get'], describe,
-    builder: y => y.positional('identifier', { type: 'string', describe: `Name or sys_id of the ${what}` })
-      .option('limit', { alias: 'l', type: 'number', default: 10, describe: 'Most rows to read for each related list, 1 to 100' }),
+    builder: y => {
+      y.positional('identifier', { type: 'string', describe: `Name or sys_id of the ${what}` });
+      return related ? y.option('limit', { alias: 'l', type: 'number', default: 10, describe: 'Most rows to read for each related list, 1 to 100' }) : y;
+    },
     handler: async (argv, app) => {
       const data = await read(app.sdk, argv.identifier, argv);
       respond(app, data, d => [...lines(d), ...notes(d)].join('\n'), `${what} ${data.name}${data.missing_tables || data.unreadable || data.warnings ? ', some related records were not read' : ''}`, breadcrumbs(data));
