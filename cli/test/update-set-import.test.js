@@ -13,7 +13,7 @@ import '../src/cli.js';
 import { yargs } from '../src/cli-adapter.js';
 import { updateSetsCmd } from '../src/commands/updatesets.js';
 import { App } from '../src/app.js';
-import { createYamlWorkflowMock, html, json } from './helpers/yaml-workflow-mock.js';
+import { createYamlWorkflowMock, failure, html, json } from './helpers/yaml-workflow-mock.js';
 const id = 'a'.repeat(32), source = 'b'.repeat(32), memberID = 'c'.repeat(32);
 const xml = `<unload><sys_remote_update_set action="INSERT_OR_UPDATE"><name>Example &amp; test</name><sys_id>${id}</sys_id><remote_sys_id>${source}</remote_sys_id><state>loaded</state></sys_remote_update_set><sys_update_xml action="INSERT_OR_UPDATE"><sys_id>${memberID}</sys_id><name>sys_properties_example</name><remote_update_set>${id}</remote_update_set><action>DELETE</action><target_name>Example</target_name><payload><![CDATA[<record_update><sys_properties action="DELETE"><name>example</name></sys_properties></record_update>]]></payload></sys_update_xml></unload>`;
 
@@ -238,7 +238,14 @@ const promotionMock = async (t, { problems = [], found = problems, state = 'load
 test('a preview that finds problems lists them, a skipped collision counts as resolved, and a preview that did not run still fails', async t => {
   const found = [problem('1'), problem('2', { type: labelled('warning', 'Warning'), description: 'Could not find a record in sysevent_email_template', remote_update: labelled(MISSING, 'sysevent_email_action_mail') }),
     problem('3', { status: labelled('skip_collision', 'Skip (Collision)') })];
-  const mock = await promotionMock(t, { found });
+  let denied = false;
+  const mock = await promotionMock(t, { found, route: (req, app) => {
+    if (denied && req.pathname === '/api/now/table/sys_update_preview_xml') return failure(403);
+    if (!req.pathname.startsWith('/api/sn_cicd/update_set/commit')) return undefined;
+    app.table('sys_remote_update_set')[0].state = 'committed';
+    return json({ result: { status: '2', status_label: 'Successful', percent_complete: 100 } });
+  } });
+  const previewReads = () => mock.requests.filter(req => req.pathname === '/api/now/table/sys_update_preview_xml').length;
   const ok = t.mock.method(App.prototype, 'ok');
   const previewed = await mock.run(['updatesets', 'preview', 'Passes', '--yes']);
   assert.equal(previewed.exit, 0, previewed.stdout);
@@ -252,6 +259,52 @@ test('a preview that finds problems lists them, a skipped collision counts as re
   assert.match(refused.envelope.error, /2 of 3 preview problem\(s\) are unresolved[^]*Running preview again discards/);
   for (const row of mock.table('sys_update_preview_problem')) row.status = labelled('skip_collision', 'Skip (Collision)');
   assert.equal((await mock.run(['updatesets', 'problems', 'Passes'])).data.unresolved, 0);
+
+  // Commit acts on the update, not on the status: a skip the preview does not hold is refused on both commit forms before anything is sent.
+  const commits = () => mock.requests.filter(req => req.pathname.startsWith('/api/sn_cicd/update_set/commit')).length;
+  const proposes = (...rows) => mock.tables.set('sys_update_preview_xml', rows.map(([remote_update, proposed_action], n) => ({ sys_id: String(n).repeat(32), remote_update, proposed_action })));
+  const mail = mock.table('sys_update_preview_problem')[1];
+  for (const [rows, error] of [
+    [[[UPDATE, 'commit'], [MISSING, 'skip']], /2 preview problem\(s\) read as skipped, but the preview does not show their updates being left out[^]*\[sys_script_include_fees\] 1{32} \(skip_collision\): commit will "commit" it\n[^]* 3{32} \(skip_collision\): commit will "commit" it\n[^]*Proposed action to Skip in ServiceNow, or preview the set again[^]*jsn updatesets resolve <set> <problem sys_id> --skip\.$/],
+    [[[UPDATE, 'commit'], [UPDATE, 'skip'], [MISSING, 'skip']], /2 preview problem\(s\) read as skipped/],
+    [[[UPDATE, 'skip']], /1 preview problem\(s\) read as skipped[^]* 2{32} \(skip_collision\): jsn could not read what commit will do with it\nWhere jsn could not read it, check that this account can read sys_update_preview_xml, or/],
+    [[[UPDATE, 'commit'], [MISSING, '']], /Writing a problem's status does not skip its update[^]*\nWhere jsn could not read it/],
+    [Array(500).fill([UPDATE, 'skip']), /list of what commit would do with the skipped updates is truncated/],
+  ]) {
+    proposes(...rows);
+    for (const form of [[], ['--ordered']]) {
+      const kept = await mock.run(['updatesets', 'commit', 'Passes', ...form, '--yes']);
+      assert.notEqual(kept.exit, 0, JSON.stringify(rows));
+      assert.match(kept.envelope.error, error);
+    }
+  }
+  proposes([UPDATE, 'skip'], [MISSING, 'skip_collision'], ['', 'skip']);
+  mail.remote_update = '';
+  assert.match((await mock.run(['updatesets', 'commit', 'Passes', '--yes'])).envelope.error, /\[no update named\] 2{32}[^\n]*could not read what commit will do/);
+  mail.remote_update = labelled(MISSING, 'sysevent_email_action_mail');
+  denied = true;
+  for (const form of [[], ['--ordered']]) {
+    const unread = await mock.run(['updatesets', 'commit', 'Passes', ...form, '--yes']);
+    assert.deepEqual([unread.exit === 0, unread.envelope.code === 'usage_error'], [false, false], unread.stdout);
+  }
+  denied = false;
+  assert.equal(commits(), 0);
+  // A skip the preview holds still commits, and a set with no skipped problem needs no second read.
+  for (const [form, status] of [[[], 'skip_collision'], [['--ordered'], 'skipped'], [[], 'ignored']]) {
+    for (const row of mock.table('sys_update_preview_problem')) row.status = labelled(status, status);
+    mock.table('sys_remote_update_set')[0].state = 'previewed';
+    const before = [commits(), previewReads()];
+    const committed = await mock.run(['updatesets', 'commit', 'Passes', ...form, '--yes']);
+    assert.equal(committed.exit, 0, committed.stdout);
+    assert.deepEqual([commits() - before[0], previewReads() - before[1]], [1, status === 'ignored' ? 0 : 1]);
+  }
+  // Many skipped updates are read in parts, so no request outgrows its URL.
+  const many = Array.from({ length: 101 }, (_, n) => n.toString(16).padStart(32, '0'));
+  mock.table('sys_update_preview_problem').splice(0, Infinity, ...many.map(update => problem('4', { status: labelled('skipped', 'Skipped'), remote_update: labelled(update, 'sys_script') })));
+  proposes(...many.map(update => [update, 'skip']));
+  mock.table('sys_remote_update_set')[0].state = 'previewed';
+  const reads = previewReads(), all = await mock.run(['updatesets', 'commit', 'Passes', '--yes']);
+  assert.deepEqual([all.exit, previewReads() - reads], [0, 2], all.stdout);
 
   // A preview that failed for another reason leaves the set unpreviewed, or only the problems an earlier preview found. A cancelled one is never a result.
   for (const options of [{ tracker: { state: 'loaded' } }, { tracker: { status: '4' }, found }, { state: 'previewed', problems: [problem('1')] }, {}]) {
