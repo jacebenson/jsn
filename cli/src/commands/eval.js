@@ -45,12 +45,13 @@ export function evalCmd(wrap) {
             .option('yes', { type: 'boolean', default: false, describe: 'Run the rollback' })
             .epilogue('Without --yes, shows the operations its rollback context recorded, by table, without writes; --json adds the script.\nWith --yes, starts the platform rollback (AJAXRollbackWorker, as the Rollback Script Execution action does), waits up to two minutes, and succeeds only when the context reads Rolled back. Records changed by anything else since are left as they are. Needs admin.'),
           handler: wrap(async (argv, app) => {
+            app.requireInstance();
             const plan = await previewRollback(app.sdk, argv.execution);
             const { number } = plan.rollback_context;
             if (!argv.yes) {
               return app.ok({ ...plan, rolled_back: false }, {
                 summary: `Preview: rolling back ${number} (script run by ${plan.executed_by} at ${plan.started}) reverts ${plan.total} recorded operation(s): ${plan.operations.map(op => `${op.table} ${op.operation} ${op.count}`).join(', ')}`,
-                breadcrumbs: [{ action: 'rollback', cmd: `jsn eval rollback ${argv.execution} --yes`, description: 'Run this rollback' }],
+                breadcrumbs: [{ action: 'rollback', cmd: `jsn eval rollback ${argv.execution} --yes`, description: 'Run this rollback, with --expect-scope and --expect-update-set unless your project config names them' }],
               });
             }
             app.ok(await runRollback(app.sdk, plan), { summary: `Rolled back ${number}: its context now reads Rolled back (${plan.total} operation(s) recorded; records changed since by anything else are left as they are)` });
