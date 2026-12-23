@@ -381,6 +381,22 @@ unknown too, never as an empty value, so a rule without its columns is not read 
 whole-class or unfiltered and a source row without `discovery_source` is not "none
 recorded". Values are compared as stored text.
 
+`cmdb identify` is that same simulation as a command that cannot write: both run
+`runReconcile`, and `identify` refuses `--yes` and `--force` before any request. `mode`
+says what the answer covers. It reads "Identification only" unless the reply carries
+`maskedAttributes`: ServiceNow does not document whether `/query` evaluates reconciliation,
+so jsn says only what the reply reports. Both commands read a payload file on the host, so
+MCP refuses them.
+
+Each item carries `identifier_entry` (the reply's
+`identifierEntrySysId`, a `cmdb_identifier_entry` sys_id, or ServiceNow's own text
+"Unknown" when nothing matched, or "dynamic" for a class that Dynamic IRE identifies
+without rules, matched or not) and `attempts`, the engine's `identificationAttempts`
+in its order. Related items carry both too, but ServiceNow documents only their class and
+position for this endpoint. What the reply leaves out is null, never an empty list. An
+error on a related item fails the run as an item's does. CSV and TSV print one row per
+attempt; an entry with none, and each relation, keeps one row.
+
 `held_back` comes only from the reply's `maskedAttributes`, which ServiceNow documents
 for the IdentificationEngine script API but not for REST. On the Brazil release the
 write reply carries it and the query reply omits it, so previews there show null and
@@ -401,6 +417,77 @@ gap closes once the highest-priority source writes it. The table's `class` is th
 table, so rows are matched by record. Rows an ACL hides look the same as none recorded,
 so the state is `none_found`. An update that would change the record's class is not
 compared.
+
+## CI reconciliation rules
+
+`cmdb reconciliation show <class>` orders the sources that may update each attribute, from the
+active rules on the class and every class it extends. The order follows ServiceNow's
+documentation: a rule that names the attribute, then a rule for the whole class; within each,
+the nearest class; at the same class a dynamic rule, then static rules by priority. Dynamic
+rules count only while `glide.identification_engine.multisource_enabled` is not false.
+Attributes with the same order and refresh rules share a row, and the rules that lose are in
+`overridden` with the class whose rule beat them.
+
+Sources compete by priority inside one `level` only, and sources that share a priority share a
+`rank`. The next level is listed where every rule before it has a filter, because the filter is
+shown and not evaluated, or where the CMDB 360 property cannot be read, so a dynamic rule may be
+off. Staleness never moves a CI from one level to the next.
+
+A data refresh rule (`cmdb_datasource_staleness`) stores its duration as a date counted from
+1970-01-01. The one on the nearest class is used, and `refresh_rules` says why one has no effect.
+ServiceNow's documentation does not say whether a class inherits a parent's refresh rule, so a
+warning goes with one that is used that way. It does not settle one other case either: a dynamic
+rule that names an attribute on a parent class, against a static rule for the whole child class.
+There the rule that names the attribute is listed as the winner.
+
+`cmdb reconciliation data <ci>` holds that order against one CI. The source that set a value is
+the latest `cmdb_datasource_last_update` row for the attribute, and each source's own value comes
+from its `cmdb_multisource_data` row: the `json` column, then the `colN` columns that
+`cmdb_multisource_column_metadata` maps to attributes. ServiceNow does not document the shape of
+that JSON, so anything but an object that names an attribute of the CI is reported as not
+readable in full. `not_from_top_source` is true or false only where the rules settle it. It is
+null where no rule covers the attribute, and null with a note where the rules do not settle it: a
+filter, a dynamic rule, no recorded update or report from a source they allow, or a refresh rule
+with no recorded update to measure. With no recorded source, the reported values decide it. A
+value from a source that ranked first and has since gone stale is not flagged, because a refresh
+rule only opens the attribute to the next update.
+
+`cmdb reconciliation recompute` starts ServiceNow's own Recompute through
+`/api/now/multisource_recompute`, the endpoint the CI Class Manager page uses. It is not in
+the public REST reference. `mutationWriteFlags` names only `execute`, so the dry run is a read
+to every guard; `--no-dry-run` alone never starts anything. ServiceNow counts the CIs that
+have a stored report, not every CI of the class, takes no filter, and begins as soon as the
+task is posted. That is why `--query` only picks the CIs the dry run samples and is refused with
+`--execute`. ServiceNow answers 0 for a source name it does not know, so the name is checked
+against the stored reports.
+
+The sample is jsn's own comparison of stored reports with the rules, and differs from
+`reconciliation data` in one way seen live: a recompute ignores data refresh rules, so the
+top-ranked source wins even when it is stale. An attribute no source reported stays as it is,
+and so does `last_discovered`; anything else a source reported is overwritten, whether or not a
+rule covers it. The sample gives no value where a dynamic rule, a filter or a tie decides between
+different reports, and counts those CIs as `not_settled`. Reports of CIs deleted since stay in the
+table, so the count of reports for a source can be above the count of CIs.
+
+`cmdb reconciliation export <class>` prints the rules a class owns as one JSON object: `class`,
+`rules` (static), `dynamic_rules` and `refresh_rules`. Rules it inherits stay with the class that
+owns them. `plan`, `apply` and `remove` work as they do for identification rules, with the same
+answer for a write that stops part way. A refresh period is written as `7d`, `12h`, `1d 12h` or
+`0`. The platform calculates the `name` of all three kinds of rule, so a file never holds one.
+
+The checks add the platform's own rules: a source must be on the instance's discovery source
+list, an attribute can be in one dynamic rule of a class only, and a dynamic rule needs CMDB 360.
+jsn adds one of its own: two active rules may not rank one source for the same attribute and
+filter, because the rules would then not say which rank counts.
+
+Two platform rules would otherwise stop an apply part way. A new refresh rule is taken only while
+the application that owns the class's table is selected, Global included. And each save of a
+dynamic rule is refused while another dynamic rule's attributes hold the text of one of its names,
+so `os` clashes with `os_version`. The writes go in an order that avoids this, and a plan that no
+order gets through, such as two rules that swap an attribute, is refused with the two steps to take.
+
+A plan warns about inherited rules that lose, sources that tie, and how many classes extend this
+one and change with it. Writing a rule does not recompute any CI: the new order applies from the next update.
 
 ## CI identification rules
 
@@ -465,48 +552,6 @@ to, the classes that inherit this one or may fall back to it, and the dependent 
 it as a parent. A rule that is not in force, because it is inactive or has no active entry, is
 reported as such: removing it changes no class. The answer keeps the whole rule under `removed`,
 and `apply` takes that saved answer to make it again. In a terminal the same file is printed.
-
-## CI reconciliation rules
-
-`cmdb reconciliation show <class>` orders the sources that may update each attribute, from the
-active rules on the class and every class it extends. The order follows ServiceNow's
-documentation: a rule that names the attribute, then a rule for the whole class; within each,
-the nearest class; at the same class a dynamic rule, then static rules by priority. Dynamic
-rules count only while `glide.identification_engine.multisource_enabled` is not false.
-Attributes with the same order and refresh rules share a row, and the rules that lose are in
-`overridden` with the class whose rule beat them.
-
-Sources compete by priority inside one `level` only, and sources that share a priority share a
-`rank`. The next level is listed where every rule before it has a filter, because the filter is
-shown and not evaluated, or where the CMDB 360 property cannot be read, so a dynamic rule may be
-off. Staleness never moves a CI from one level to the next.
-
-A data refresh rule (`cmdb_datasource_staleness`) stores its duration as a date counted from
-1970-01-01. The one on the nearest class is used, and `refresh_rules` says why one has no effect.
-ServiceNow's documentation does not say whether a class inherits a parent's refresh rule, so a
-warning goes with one that is used that way. It does not settle one other case either: a dynamic
-rule that names an attribute on a parent class, against a static rule for the whole child class.
-There the rule that names the attribute is listed as the winner.
-
-`cmdb reconciliation export <class>` prints the rules a class owns as one JSON object: `class`,
-`rules` (static), `dynamic_rules` and `refresh_rules`. Rules it inherits stay with the class that
-owns them. `plan`, `apply` and `remove` work as they do for identification rules, with the same
-answer for a write that stops part way. A refresh period is written as `7d`, `12h`, `1d 12h` or
-`0`. The platform calculates the `name` of all three kinds of rule, so a file never holds one.
-
-The checks add the platform's own rules: a source must be on the instance's discovery source
-list, an attribute can be in one dynamic rule of a class only, and a dynamic rule needs CMDB 360.
-jsn adds one of its own: two active rules may not rank one source for the same attribute and
-filter, because the rules would then not say which rank counts.
-
-Two platform rules would otherwise stop an apply part way. A new refresh rule is taken only while
-the application that owns the class's table is selected, Global included. And each save of a
-dynamic rule is refused while another dynamic rule's attributes hold the text of one of its names,
-so `os` clashes with `os_version`. The writes go in an order that avoids this, and a plan that no
-order gets through, such as two rules that swap an attribute, is refused with the two steps to take.
-
-A plan warns about inherited rules that lose, sources that tie, and how many classes extend this
-one and change with it. Writing a rule does not recompute any CI: the new order applies from the next update.
 
 ## Record metadata reader
 

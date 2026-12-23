@@ -14,7 +14,7 @@ feature references named by `site/data/showcase-data.json` on their feature page
 - [SDK and JSN development](guides/sdk-development.md)
 - [Workflow preferences](guides/preferences.md)
 - [Flows](guides/flows.md), [records](guides/records.md),
-  [update sets](guides/updatesets.md), [MID Server](guides/midservers.md),
+  [update sets](guides/updatesets.md), [MID Server](guides/midservers.md), [Discovery](guides/discovery.md),
   [Store applications](guides/store.md), [app packages](guides/app-packages.md)
 
 ## Feature references

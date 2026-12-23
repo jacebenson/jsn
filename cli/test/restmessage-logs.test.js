@@ -81,6 +81,14 @@ test('endpoints whose host is a variable, or that are not http, are reported and
     { endpoint: 'https://ok.example.com/a^b/c', reason: 'holds characters an encoded query cannot match' },
   ]);
   assert.equal(sdk.calls.at(-1).params.sysparm_query, 'urlSTARTSWITHhttps://good.example.com/^urlLIKE/v2/^ORDERBYDESCsys_created_on^ORDERBYDESCsequence');
+
+  // endpointScope takes the host and the directory of the part before a variable, query or fragment.
+  assert.deepEqual(endpointScope('https://i.example.com/t/payroll/status.do'), { endpoint: 'https://i.example.com/t/payroll/status.do', host: 'https://i.example.com/', directory: '/t/payroll/' });
+  assert.deepEqual(endpointScope('https://a.example.com/x/${id}/y?q=1'), { endpoint: 'https://a.example.com/x/${id}/y?q=1', host: 'https://a.example.com/', directory: '/x/' });
+  assert.deepEqual(endpointScope('https://g.example.com/v1.0'), { endpoint: 'https://g.example.com/v1.0', host: 'https://g.example.com/', directory: '/v1.0' });
+  assert.deepEqual(endpointScope('HTTP://A.example.com:8443#frag'), { endpoint: 'HTTP://A.example.com:8443#frag', host: 'HTTP://A.example.com:8443/', directory: '/' });
+  assert.deepEqual(endpointScope('https://api-${env}.example.com/a/'), { endpoint: 'https://api-${env}.example.com/a/', reason: 'the host is a variable' });
+  assert.equal(endpointScope('  '), null);
 });
 
 test('the message endpoint counts only while a method has none, and a base URL keeps its one segment', async () => {
@@ -120,27 +128,17 @@ test('credential headers and query values are redacted in every format the log m
   assert.equal(row.response_headers, 'Set-Cookie: [redacted]');
   assert.equal(row.request_query, 'api_key=[redacted]&page=1');
   assert.doesNotMatch(JSON.stringify(row), /c2VjcmV0|glide_user=abc|api_key=k|token=abc/);
-});
 
-test('a user and password in an endpoint or a logged URL never come back', async () => {
-  const sdk = fixtureSdk(world({
+  // A user and password in an endpoint or a logged URL never come back.
+  const signedIn = fixtureSdk(world({
     sys_rest_message_fn: [method('a', 'https://bob:pw1@creds.example.com/v3/${id}'), method('b', 'ftp://u:pw2@files.example.com/x?key=pw3')],
     sys_outbound_http_log: [call(200, 'https://bob:pw1@creds.example.com/v3/1')],
   }));
-  const data = await readRestMessageLogs(sdk, 'Payroll API');
+  const data = await readRestMessageLogs(signedIn, 'Payroll API');
   assert.deepEqual(data.match.hosts, ['https://[redacted]@creds.example.com/']);
   assert.deepEqual(data.unmatched_endpoints, [{ endpoint: 'ftp://[redacted]@files.example.com/x?key=[redacted]', reason: 'not an http or https URL' }]);
   assert.equal(data.calls[0].url, 'https://[redacted]@creds.example.com/v3/1');
   assert.doesNotMatch(JSON.stringify(data) + formatRestMessageLogs(data), /pw[123]/);
-});
-
-test('endpointScope takes the host and the directory of the part before a variable, query or fragment', () => {
-  assert.deepEqual(endpointScope('https://i.example.com/t/payroll/status.do'), { endpoint: 'https://i.example.com/t/payroll/status.do', host: 'https://i.example.com/', directory: '/t/payroll/' });
-  assert.deepEqual(endpointScope('https://a.example.com/x/${id}/y?q=1'), { endpoint: 'https://a.example.com/x/${id}/y?q=1', host: 'https://a.example.com/', directory: '/x/' });
-  assert.deepEqual(endpointScope('https://g.example.com/v1.0'), { endpoint: 'https://g.example.com/v1.0', host: 'https://g.example.com/', directory: '/v1.0' });
-  assert.deepEqual(endpointScope('HTTP://A.example.com:8443#frag'), { endpoint: 'HTTP://A.example.com:8443#frag', host: 'HTTP://A.example.com:8443/', directory: '/' });
-  assert.deepEqual(endpointScope('https://api-${env}.example.com/a/'), { endpoint: 'https://api-${env}.example.com/a/', reason: 'the host is a variable' });
-  assert.equal(endpointScope('  '), null);
 });
 
 test('a sys_id finds the message and a status class becomes a range; rejected input, or a message with no endpoint to match, reads no log rows', async () => {
