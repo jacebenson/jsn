@@ -379,7 +379,13 @@ reported as unknown, never as "no rule" or "no recorded source", and does not fa
 the preview. A column ServiceNow omits because the user cannot read it is treated as
 unknown too, never as an empty value, so a rule without its columns is not read as
 whole-class or unfiltered and a source row without `discovery_source` is not "none
-recorded". Values are compared as stored text.
+recorded". Values are compared as stored text, with three exceptions, because Discovery
+sends them that way: a reference sent as its display value, a date-time with zero
+fractions of a second, and in a number column an equal number written another way
+(1960 and 1960.0). `sys_dictionary` supplies the column type, and is read only when a
+value needs it, for the record's own class and the ones it extends. Without a type the field
+stays shown as different and a warning says why. A name is not always unique, so a warning
+lists the references that matched by name alone.
 
 `cmdb identify` is that same simulation as a command that cannot write: both run
 `runReconcile`, and `identify` refuses `--yes` and `--force` before any request. `mode`
