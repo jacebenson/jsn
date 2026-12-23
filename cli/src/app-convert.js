@@ -14,9 +14,10 @@
 //
 // Two things are deliberately not guessed:
 //
-//   * an element is lifted into `code/` only when its name is one the pull
-//     lifts (`script`, `client_script`, …). No dictionary is read here, so an
-//     unknown column stays a field rather than being mis-lifted.
+//   * an element is lifted into a file of its own only when its table and name
+//     are ones the pull lifts (`script`, `sys_module.content`, …). No dictionary
+//     is read here, so an unknown column stays a field rather than being
+//     mis-lifted.
 //   * `sys_update_name` and `sys_scope` are dropped: both are rebuilt from the
 //     record identity and the application, so carrying the SDK's copy would
 //     give a deploy two sources for one value.
@@ -34,7 +35,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { SaxesParser } from 'saxes';
 import { AppError, errUsage } from './errors.js';
-import { SCRIPT_ELEMENTS } from './app-pull.js';
+import { isScriptColumn } from './app-pull.js';
 import { cleanupKey, cleanupScopeProblem, parseCleanupQuery } from './app-cleanup.js';
 
 export const CONFIG_FILE = 'now.config.json';
@@ -497,7 +498,7 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
         recordDropped(record.table, element);
         continue;
       }
-      if (SCRIPT_ELEMENTS.includes(element)) code[element] = value;
+      if (isScriptColumn(record.table, element)) code[element] = value;
       else fields[element] = value;
     }
     // A column, not the table's own row, that the build left without a length.

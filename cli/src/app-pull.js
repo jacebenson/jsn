@@ -120,6 +120,37 @@ export const SCRIPT_ELEMENTS = Object.freeze([
   'run_script', 'processing_script', 'action_script', 'condition_script',
 ]);
 
+// Script columns with a name of their own, by the table that declares them, for
+// a reader with no dictionary to ask (`app convert`).
+const SCRIPT_COLUMNS = Object.freeze({
+  catalog_ui_policy: ['script_false', 'script_true'],
+  item_option_new: ['post_insert_script', 'read_script', 'save_script'],
+  sc_cat_item: ['delivery_plan_script', 'entitlement_script'],
+  sc_cat_item_producer: ['delivery_plan_script', 'entitlement_script', 'post_insert_script', 'save_script'],
+  sc_category: ['entitlement_script'],
+  sp_instance: ['placeholder_dimensions_script'],
+  sp_rectangle_menu_item: ['record_script'],
+  sp_widget: ['link'],
+  sys_alias_templates: ['on_edit_script', 'post_process_script', 'pre_edit_script'],
+  sys_data_source: ['data_loader', 'parallel_loading_script', 'parsing_script'],
+  sys_dictionary: ['calculation'],
+  sys_extension_point: ['example'],
+  sys_module: ['content'],
+  sys_relationship: ['apply_to', 'insert_callback', 'query_from', 'query_with'],
+  sys_transform_entry: ['source_script'],
+  sys_ui_action: ['client_script_v2'],
+  sys_ui_context_menu: ['dynamic_actions_script', 'on_show_script'],
+  sys_ui_list_control: ['columns_condition', 'edit_condition', 'empty_condition', 'filter_condition', 'link_condition', 'new_condition'],
+  sys_ui_policy: ['script_false', 'script_true'],
+  sysevent_email_action: ['advanced_condition'],
+});
+
+/** True when a column holds a script, judged from its table and name alone. */
+export function isScriptColumn(table, element) {
+  return SCRIPT_ELEMENTS.includes(element)
+    || (Object.hasOwn(SCRIPT_COLUMNS, table) && SCRIPT_COLUMNS[table].includes(element));
+}
+
 const APP_FIELDS = 'sys_id,name,scope,version,short_description';
 const META_FIELDS = 'sys_id,sys_class_name,sys_update_name,sys_name';
 const SLUG_CLEAN = /[^A-Za-z0-9._-]+/g;
@@ -516,7 +547,7 @@ export function splitRecordFields(table, values, types) {
     const key = `${table}.${element}`;
     if (defaults && defaults.get(key) === value) continue;
     const type = types.get(key);
-    const lift = type ? CODE_TYPES.includes(type) : SCRIPT_ELEMENTS.includes(element);
+    const lift = type ? CODE_TYPES.includes(type) : isScriptColumn(table, element);
     if (lift) {
       // An empty script is a value, not an absence: the column exists on the
       // instance and holds nothing, so the record keeps it and the writers emit
@@ -1916,7 +1947,7 @@ export function planProjectFiles(model, {
             sys_id: record.sys_id,
             table: record.table,
             fields: sortedObject(fields),
-            [claim.field]: claim.name,
+            ...claimedCode(claim),
             ...(children.length ? { children } : {}),
           };
           files.set(
@@ -1980,8 +2011,9 @@ export function planProjectFiles(model, {
       sys_id: record.sys_id,
       table: record.table,
       fields: sortedObject(record.fields),
-      ...(keepsBody ? { [claim.field]: claim.name } : {}),
-      ...(Object.keys(code).length ? { code: sortedObject(code) } : {}),
+      ...(keepsBody && claim.field === 'script' ? claimedCode(claim) : {}),
+      ...(Object.keys(code).length || (keepsBody && claim.field !== 'script')
+        ? { code: sortedObject({ ...code, ...(keepsBody ? claimedCode(claim).code : {}) }) } : {}),
       ...(children.length ? { children } : {}),
     };
     const location = parent ? parent.file : `records/${record.table}/${slug}.json`;
@@ -2140,12 +2172,21 @@ function jsValue(value, indent, comments = null, hoistParameter = null) {
 function singleFileRecordText(parent, document, claim) {
   const separator = String(parent.body ?? '').endsWith('\r\n') ? '\r\n' : '\n';
   const body = parent.body ? `${parent.body}${separator}` : '';
-  const entries = Object.entries(document).map(([key, value]) => (
-    claim && key === claim.field && value === claim.name
-      ? `  ${JSON.stringify(key)}: ${claim.name},`
-      : `  ${JSON.stringify(key)}: ${jsValue(value, 2)},`
-  ));
+  const claims = (key, value) => claim && key === claim.field && value === claim.name;
+  const entries = Object.entries(document).map(([key, value]) => {
+    if (claims(key, value)) return `  ${JSON.stringify(key)}: ${claim.name},`;
+    if (key === 'code' && claim && claims(claim.field, value[claim.field])) {
+      return `  "code": {\n${Object.entries(value).map(([field, target]) => (
+        `    ${JSON.stringify(field)}: ${claims(field, target) ? target : JSON.stringify(target)},`)).join('\n')}\n  },`;
+    }
+    return `  ${JSON.stringify(key)}: ${jsValue(value, 2)},`;
+  });
   return `${body}export default {\n${entries.join('\n')}\n};\n`;
+}
+
+/** Where a record names the declaration in its own body: `script` has a key of its own, any other column goes under `code`. */
+function claimedCode(claim) {
+  return claim.field === 'script' ? { script: claim.name } : { code: { [claim.field]: claim.name } };
 }
 
 /** A record file whose `children` array is source layout, as the project states it. */

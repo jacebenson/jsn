@@ -918,6 +918,7 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
   {
     const id = character => character.repeat(32);
     const [FLOW, ACTION, STEP, GONE_STEP, KEPT, DROPPED, OTHER, INPUT, RULES] = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(id);
+    const OFFERS = 'const Offers = {};\nmodule.exports = Offers;';
     const project = writeSdkBuild(t, {
       // The flow names the parts it still has, so the clear leaves them alone.
       sys_hub_flow: [
@@ -943,10 +944,19 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
         sdkRow('sys_hub_action_status_metadata', RULES, { action_type_id: ACTION }),
         sdkClear('sys_hub_status_condition', `action_status_metadata_id=${RULES}`),
       ],
+      // Script in a column that is not called `script`: a file with one declaration, and one with none.
+      sys_module: [sdkRow('sys_module', id('ab').slice(32), { path: 'src/offers.js', content: OFFERS })],
+      sys_ui_policy: [sdkRow('sys_ui_policy', id('ac').slice(32), { short_description: 'Hide', script_true: 'g_form.setDisplay(1);' })],
     });
 
     const converted = runApp(project, ['convert', project.sdk, '--out', project.out]);
     assert.equal(converted.status, 0, converted.stderr);
+    const scripts = readAppProject(project.out).records.flatMap(({ table, slug, code }) => (
+      Object.entries(code).map(([field, script]) => [`${table}.${field}`, script.path.replace(`records/${table}/${slug}`, '<record>'), script.text])));
+    assert.deepEqual(scripts, [
+      ['sys_module.content', '<record>.js', OFFERS],
+      ['sys_ui_policy.script_true', './script_true.js', 'g_form.setDisplay(1);'],
+    ]);
     const artifact = path.join(path.dirname(project.out), 'app.xml');
     const built = runApp(project, ['build', '--dir', project.out, '--out', artifact]);
     assert.equal(built.status, 0, built.stderr);
@@ -970,6 +980,7 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       ...[[DROPPED, RULES], [OTHER, OTHER]].map(([sysId, parent]) => row('sys_hub_status_condition', sysId, { action_status_metadata_id: parent })),
     ]);
     applyEnvelope(fs.readFileSync(artifact, 'utf8'), state);
+    assert.equal(state.get(`sys_module/${id('ab').slice(32)}`).fields.content, OFFERS);
     assert.deepEqual([...state.keys()].sort(), [
       `sys_documentation/${id('a')}`,
       `sys_element_mapping/${id('c')}`,
@@ -987,6 +998,8 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       `sys_hub_step_ext_input/${KEPT}`,
       `sys_hub_step_ext_input/${OTHER}`,
       `sys_hub_step_instance/${STEP}`,
+      `sys_module/${id('ab').slice(32)}`,
+      `sys_ui_policy/${id('ac').slice(32)}`,
       `sys_variable_value/${id('0')}`,
     ].sort());
   }
