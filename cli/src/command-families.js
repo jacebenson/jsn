@@ -117,6 +117,9 @@ const PA_TABLES = { indicators: "pa_indicators", sources: "pa_cubes", breakdowns
   indicatorbreakdowns: "pa_indicator_breakdowns", matrixexclusions: "pa_indicator_breakdown_excl", timeseriesexclusions: "pa_indicator_aggregate_excl", jobexclusions: "pa_job_indicator_breakdown_ex",
   manualelements: "pa_manual_breakdowns", elementfilters: "pa_filters" };
 
+// jsn discovery nouns and the table each reads.
+const DISCOVERY_TABLES = { classifiers: "discovery_classy", portprobes: "discovery_port_probe" };
+
 const deferredFamilies = {
 // Profile-backed families: identity and capability policy derive from
 // record-command-profiles.js; nothing restates their signature or aliases.
@@ -291,9 +294,10 @@ const deferredFamilies = {
       queryTable: "cmdb_ci",
       mutationSubcommands: ["reconcile", "identifiers apply", "identifiers remove", "reconciliation apply", "reconciliation remove"],
       mutationContextExemptSubcommands: ["reconcile"],
+      mutationWriteFlags: { reconcile: ["yes"] },
       mutationReadOnlyFlags: { "identifiers remove": ["dry-run"], "reconciliation remove": ["dry-run"] },
       operations: { "identifiers apply": applyOperation, "identifiers remove": "delete", "reconciliation apply": applyOperation, "reconciliation remove": "delete" },
-      mcpUnavailableSubcommands: ["identifiers plan", "identifiers apply", "reconciliation plan", "reconciliation apply"],
+      mcpUnavailableSubcommands: ["reconcile", "identifiers plan", "identifiers apply", "reconciliation plan", "reconciliation apply"],
     },
     module: "./commands/cmdb.js", exportName: "cmdbCmd",
   },
@@ -1168,6 +1172,14 @@ const deferredFamilies = {
       executionSubcommands: ["jobs run", "diagnostics run"],
     },
     module: "./commands/pa.js", exportName: "paCmd",
+  },
+  "discovery": {
+    definition: {
+      command: "discovery [subcommand]",
+      describe: "ITOM Discovery configuration: classifiers and port probes, and what each connects to (read-only)",
+    },
+    capabilities: { queryTable: argv => DISCOVERY_TABLES[argv._?.[1]] || "discovery_classy", mutationSubcommands: [] },
+    module: "./commands/discovery.js", exportName: "discoveryCmd",
   },
   "pawidgets": {
     definition: {

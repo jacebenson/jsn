@@ -59,7 +59,7 @@ jsn -p test updatesets commit "My Feature" --yes
 
 `export` changes no state. When the set is still In progress it reports `state` and a `complete_command`, and its `note` says the set is not ready to transfer: ServiceNow marks a set Complete before it goes to another instance, and changes captured after the export are not in the file. The note also says when the set is still your current update set; on plain stdout it goes to stderr so the XML stays clean. When `complete` closes the selected set and has no earlier set to go back to, its `note` says where the selection is now (an instance can move it to the scope's Default, where later changes are captured).
 
-`preview` lists each problem it finds with the update it is about and its sys_id; `jsn updatesets problems "My Feature"` lists them again. `commit` refuses while any is unresolved. Accepted, skipped and skipped-collision problems count as resolved. Previewing the set again makes the problems anew and discards those decisions.
+`preview` lists each problem it finds with the update it is about and its sys_id; `jsn updatesets problems "My Feature"` lists them again. `commit` refuses while any is unresolved. Accepted, skipped and skipped-collision problems count as resolved. A problem that reads skipped while the preview would still commit its update also stops the commit: set that update's Proposed action to Skip in ServiceNow, or preview the set again and skip the problem as below. Previewing the set again makes the problems anew and discards those decisions.
 
 Decide the problems in ServiceNow, or record one decision at a time here:
 

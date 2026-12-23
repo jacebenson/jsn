@@ -78,30 +78,7 @@ jsn records list --table incident --query "active=true" --json
 
 The agent should use `sys_id` for mutations, identify the target profile, and ask for approval before creating, updating, deleting, or executing anything that changes an instance.
 
-## Hermes, OpenCode, Claude Code, Cursor, and Codex
-
-These harnesses can use the installed skill as local instructions. The normal workflow is:
-
-```bash
-jsn skill install --target hermes
-jsn skill install --target opencode
-jsn skill install --target claude
-jsn skill install --target cursor
-jsn skill install --target codex
-```
-
-Run only the targets you use. Re-running the command refreshes the installed skill from the current JSN release.
-
-## VS Code and GitHub Copilot
-
-Install the VS Code instruction target or the Copilot target depending on how your workspace is configured:
-
-```bash
-jsn skill install --target vscode
-jsn skill install --target copilot
-```
-
-The CLI writes the ServiceNow instructions into the corresponding user-level instruction location. The agent still calls the local `jsn` executable; the instruction file is the guide, not a second API.
+Re-running `jsn skill install --target <target>` refreshes the installed skill from the current JSN release. For VS Code and GitHub Copilot, the CLI writes the ServiceNow instructions into the user-level instruction location; the agent still calls the local `jsn` executable.
 
 ## Any other language-model harness
 
