@@ -106,14 +106,3 @@ Commands run in a worker thread with a deadline (default 120 seconds,
 `JSN_MCP_COMMAND_TIMEOUT_MS` to change it); a cancellation or stdin close
 terminates the worker, so a background poller cannot outlive the request. The
 process exits when the client closes stdin.
-
-## Verification scope
-
-The repository tests drive both the in-process MCP boundary and a real spawned
-`jsn mcp` stdio client against a loopback fixture profile. They prove startup,
-discovery, description, an allowed read, an exact intended edit request,
-refusal paths with no record writes or host-file writes, approval requests that
-are accepted, declined, cancelled and left unanswered, protocol framing,
-oversized requests, a hanging-command deadline, malformed requests and
-credential-free errors. Data is synthetic. A real ServiceNow acceptance run
-needs a separately approved disposable target.

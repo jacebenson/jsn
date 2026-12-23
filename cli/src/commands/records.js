@@ -7,9 +7,10 @@ import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { inferPositionalMatchField } from '../identifier-field.js';
 import { findDeletedRecord, restoreDeletedRecord, previewRelatedUndelete, runRelatedUndelete } from '../record-undelete.js';
 import { listDeleted, deletedBreadcrumb, formatDeleted } from '../record-deleted.js';
-import { errAPI, errUsage, errUsageHint, isErrorCode, CodeConfirmationRequired } from '../errors.js';
+import { errAPI, errUsage, errUsageHint, guardExit, isErrorCode, CodeConfirmationRequired } from '../errors.js';
 import { collectCapabilities, queryTable } from '../capabilities.js';
 import { LARGE_LIST_HELP } from '../profile-command-definitions.js';
+import { IMPERSONATE_HELP } from '../impersonation.js';
 
 function specializedCommandBreadcrumbs(table) {
   const owners = [];
@@ -174,12 +175,16 @@ async function inferMatchField(app, argv, lookup) {
   return lookup;
 }
 
-// `records get <table> <record>`, the order records history, versions and revert take. With --table, one positional only.
+// `records get|update <table> <record>`, the order records history, versions and revert take. With --table, one positional only.
 function tableFromPositionals(argv) {
   let extra = argv._extraPositionals || [];
   if (argv.table === undefined && argv.record !== undefined && (extra.length || argv['sys-id'] !== undefined || argv.identifier !== undefined)) [argv.table, argv.record, extra] = [argv.record, extra[0], extra.slice(1)];
   if (extra.length) throw errUsage(`Unexpected argument${extra.length > 1 ? 's' : ''}: ${extra.join(' ')}. This command takes <table> <record>, or <record> with --table. Quote any value that has spaces.`);
-  if (argv.table === undefined) throw errUsageHint('Missing required argument: --table', 'Example: jsn records show incident INC0010001');
+  if (argv.table === undefined) throw errUsageHint('Missing required argument: --table', `Example: jsn records ${argv._?.[1] === 'update' ? 'update incident INC0010001 -f state=2' : 'show incident INC0010001'}`);
+}
+// A write takes the words before its handler, because the write-context guard reads argv.table first.
+function tableBeforeGuard(argv) {
+  try { tableFromPositionals(argv); } catch ({ code, message, hint }) { guardExit(argv, { code, message, hint }); }
 }
 
 // The command that owns this table's rows (removeRow in command-families.js), built from the
@@ -306,6 +311,7 @@ export function recordsCmd(wrap) {
               'number, name, title, short_description, label and sys_updated_on that it has.',
               'Discover fields with: jsn columns list --table incident',
               'Date-times print in the user\'s time zone (a warning names the offset); --display-values raw prints them in UTC.',
+              IMPERSONATE_HELP,
             ].join('\n')),
           handler: wrap(async (argv, app) => {
             const table = argv.table;
@@ -599,7 +605,7 @@ export function recordsCmd(wrap) {
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
             .option('yes', { ...confirmFlag(argv => argv['write-mode'] === 'metadata'), describe: 'With --write-mode metadata: confirm the system-context write' })
-            .epilogue(withDateTimeWriteHelp('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the record through the same XML import the UI\'s Import XML uses (system context, business rules skipped), so those fields land. For an update-tracked table (sys_metadata), after the write it asks the platform\'s update manager, in a background script, to recapture the live record into the verified selected update set and verifies the stored update XML against the live record XML snapshot, so a stale or incomplete entry cannot pass; a capture failure names the created record and warns that the capture may be partial. It refuses before writing when the capture path or session update set cannot be verified. It needs the admin role, a UI session, background script access on tracked tables, and --yes. The session requires a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass authentication. Only failed password logins count toward glide.user.max_unlock_attempts and can lock the account; this refusal spends no attempt, so run the instance\'s Import XML manually instead.')),
+            .epilogue(withDateTimeWriteHelp('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the record through the same XML import the UI\'s Import XML uses (system context, business rules skipped), so those fields land. For an update-tracked table (sys_metadata), after the write it asks the platform\'s update manager, in a background script, to recapture the live record into the verified selected update set and verifies the stored update XML against the live record XML snapshot, so a stale or incomplete entry cannot pass; a capture failure names the created record and warns that the capture may be partial. It refuses before writing when the capture path or session update set cannot be verified. It needs the admin role, a UI session, background script access on tracked tables, and --yes. The session requires a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass authentication. Only failed password logins count toward glide.user.max_unlock_attempts and can lock the account; this refusal spends no attempt, so run the instance\'s Import XML manually instead.\n' + IMPERSONATE_HELP)),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
             const warnings = checkDerivedFields(argv.table, recordData);
@@ -629,10 +635,12 @@ export function recordsCmd(wrap) {
         })
         .command({
           command: 'update [record]',
+          extraPositionals: true, // `update <table> <record>`: the record arrives as an extra word
           describe: 'Update an existing record',
           builder: (y) => y
+            .middleware(tableBeforeGuard)
             .positional('record', { type: 'string', describe: 'Record sys_id, number, or identifier value' })
-            .option('table', { type: 'string', demandOption: true, describe: 'Table name' })
+            .option('table', { type: 'string', demandOption: true, describe: 'Table name, here or before the record' })
             .option('sys-id', { type: 'string', describe: 'Full record sys_id (including legacy IDs)' })
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id for flags); disambiguates names and legacy sys_ids' })
@@ -643,7 +651,7 @@ export function recordsCmd(wrap) {
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
             .option('yes', { ...confirmFlag(argv => argv['write-mode'] === 'metadata'), describe: 'With --write-mode metadata: confirm the system-context write' })
-            .epilogue(withDateTimeWriteHelp('Updates one record. To update several, run jsn records update-many --table <table> --data <json> when each record gets its own values, or jsn records bulk --table <table> --query <query> -f <field>=<value> when every match gets the same values. Both preview first; then write with --yes (update-many) or --execute (bulk).\nThe Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the supplied fields through the XML import, which merges them into the existing record, so those fields land. For an update-tracked table (sys_metadata), after the write it asks the platform\'s update manager, in a background script, to recapture the live complete record into the verified selected update set and verifies the stored update XML against the live record XML snapshot, so it includes untouched fields and concurrent changes instead of only the supplied fields and a stale or incomplete entry cannot pass; a capture failure names the record and warns that the capture may be partial. It refuses before writing when the capture path or session update set cannot be verified. It needs the admin role, a UI session, background script access on tracked tables, and --yes. The session requires a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass authentication. Only failed password logins count toward glide.user.max_unlock_attempts and can lock the account; this refusal spends no attempt, so run the instance\'s Import XML manually instead.\nTo undo a change to a record update sets track, such as a business rule or an SLA definition, revert it to the version before the change instead of writing the old values back: jsn records versions <table> <sys_id> lists them, and jsn records revert <table> <sys_id> --version <version> reverts to one. Revert restores that whole version, so it also undoes any later change, and it needs admin and background script access.')),
+            .epilogue(withDateTimeWriteHelp('Updates one record. To update several, run jsn records update-many --table <table> --data <json> when each record gets its own values, or jsn records bulk --table <table> --query <query> -f <field>=<value> when every match gets the same values. Both preview first; then write with --yes (update-many) or --execute (bulk).\nExample: jsn records update incident INC0010001 -f state=2\nExample: jsn records update --table incident --sys-id <sys_id> -f state=2\nThe Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the supplied fields through the XML import, which merges them into the existing record, so those fields land. For an update-tracked table (sys_metadata), after the write it asks the platform\'s update manager, in a background script, to recapture the live complete record into the verified selected update set and verifies the stored update XML against the live record XML snapshot, so it includes untouched fields and concurrent changes instead of only the supplied fields and a stale or incomplete entry cannot pass; a capture failure names the record and warns that the capture may be partial. It refuses before writing when the capture path or session update set cannot be verified. It needs the admin role, a UI session, background script access on tracked tables, and --yes. The session requires a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass authentication. Only failed password logins count toward glide.user.max_unlock_attempts and can lock the account; this refusal spends no attempt, so run the instance\'s Import XML manually instead.\nTo undo a change to a record update sets track, such as a business rule or an SLA definition, revert it to the version before the change instead of writing the old values back: jsn records versions <table> <sys_id> lists them, and jsn records revert <table> <sys_id> --version <version> reverts to one. Revert restores that whole version, so it also undoes any later change, and it needs admin and background script access.\n' + IMPERSONATE_HELP)),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
             const lookup = recordLookup(argv, { allowPositional: true });
@@ -749,7 +757,7 @@ export function recordsCmd(wrap) {
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id for flags); disambiguates names and legacy sys_ids' })
             .option('yes', CONFIRM_FLAG)
-            .epilogue('Deletes one record. To delete several, run jsn records delete-many --table <table> --query "sys_idIN<sys_id>,<sys_id>": it previews them, then deletes them in one call with --yes and --expect-count. A comma list of sys_ids here is refused with that preview command.\nTo see what uses the record first, run jsn records references <table> <identifier>: it lists the data records that point at it, or configuration with --mode system, and ends with what was not searched.'),
+            .epilogue('Deletes one record. To delete several, run jsn records delete-many --table <table> --query "sys_idIN<sys_id>,<sys_id>": it previews them, then deletes them in one call with --yes and --expect-count. A comma list of sys_ids here is refused with that preview command.\nTo see what uses the record first, run jsn records references <table> <identifier>: it lists the data records that point at it, or configuration with --mode system, and ends with what was not searched.\n' + IMPERSONATE_HELP),
           handler: wrap(async (argv, app) => {
             refuseSeveralDeletes(argv);
             const lookup = await inferMatchField(app, argv, recordLookup(argv, { allowPositional: true }));

@@ -144,7 +144,7 @@ describe('ticket, user and group writes check what the instance stored', () => {
     assert.equal((await run(['incidents', 'update', 'INC0010001', '-f', 'state=6', '--get', 'data.assigned_to'])).json, ABEL);
     // records update read the record first, so a field the platform moved shows; so does the human output, with what it leaves out.
     fake.db.incident[0] = { ...fake.db.incident[0], state: '2', resolved_at: '' };
-    const moved = await run(['records', 'update', '--table', 'incident', '--sys-id', INC, '-f', 'state=6']);
+    const moved = await run(['records', 'update', 'incident', INC, '-f', 'state=6']);
     assert.deepEqual(moved.json.data, { sys_id: INC, number: 'INC0010001', state: '6', resolved_at: '2026-12-06 10:00:00' });
     // A long value that landed as sent is counted; one that landed differently is shown.
     const long = 'x'.repeat(501);
