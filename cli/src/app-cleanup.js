@@ -113,12 +113,17 @@ export function parseCleanupQuery(query) {
   return { ok: true, terms, keep };
 }
 
-// Child tables whose parent can be a record of any table, and the field that
-// holds that parent's sys_id: a step's inputs, its pills, a flow's connections.
-const ANY_PARENT_FIELDS = Object.freeze({
-  sys_variable_value: 'document_key',
-  sys_element_mapping: 'id',
-  sys_hub_alias_mapping: 'source_id',
+// Fields that hold the sys_id of a row's parent, whatever table the parent is
+// on: a value by its step or by the variable it sets, a step's extended inputs,
+// its pills, a flow's connections, an action's error rules.
+const PARENT_ID_FIELDS = Object.freeze({
+  sys_variable_value: ['document_key', 'variable'],
+  sys_element_mapping: ['id'],
+  sys_hub_alias_mapping: ['source_id'],
+  sys_hub_step_ext_input: ['model_id'],
+  sys_hub_step_ext_output: ['model_id'],
+  sys_hub_action_status_metadata: ['action_type_id'],
+  sys_hub_status_condition: ['action_status_metadata_id'],
 });
 
 /**
@@ -127,21 +132,22 @@ const ANY_PARENT_FIELDS = Object.freeze({
  *
  * Two sources are authoritative: the install-unit table's `inherit` map (the
  * same fields a grouped child inherits) and a project's custom `grouping` rule.
- * The tables in ANY_PARENT_FIELDS additionally reference a parent of any table
+ * The tables in PARENT_ID_FIELDS additionally reference a parent of any table
  * by its sys_id, which is globally unique, so `document_key=<anchor sys_id>`
- * can only name that one record. A table with no declared relationship has no safe
- * cleanup: guessing one from a shared value is exactly the defect this
- * function prevents.
+ * can only name that one record. When a pair has more than one, the one whose
+ * fields the query names is the one it is held to. A table with no declared
+ * relationship has no safe cleanup: guessing one from a shared value is exactly
+ * the defect this function prevents.
  */
-function cleanupRelationships(parentTable, childTable, grouping) {
-  const declared = INSTALL_UNIT_DECISIONS[parentTable]?.[childTable]?.inherit;
-  if (declared && Object.keys(declared).length) {
-    return Object.entries(declared).map(([field, source]) => ({ field, source }));
-  }
-  const custom = grouping?.[parentTable]?.[childTable];
-  if (custom?.fk) return [{ field: custom.fk, source: 'sys_id' }];
-  if (Object.hasOwn(ANY_PARENT_FIELDS, childTable)) return [{ field: ANY_PARENT_FIELDS[childTable], source: 'sys_id' }];
-  return null;
+function cleanupRelationships(parentTable, childTable, grouping, terms) {
+  const declared = INSTALL_UNIT_DECISIONS[parentTable]?.[childTable]?.inherit ?? {};
+  const custom = grouping?.[parentTable]?.[childTable]?.fk;
+  const known = [
+    Object.entries(declared).map(([field, source]) => ({ field, source })),
+    custom ? [{ field: custom, source: 'sys_id' }] : [],
+    ...(Object.hasOwn(PARENT_ID_FIELDS, childTable) ? PARENT_ID_FIELDS[childTable] : []).map(field => [{ field, source: 'sys_id' }]),
+  ].filter(fields => fields.length);
+  return known.find(fields => fields.every(({ field }) => terms.some(term => term.field === field))) ?? known[0] ?? null;
 }
 
 /** The anchor's value for one relationship source (`sys_id` or `fields.<name>`). */
@@ -175,7 +181,7 @@ export function cleanupScopeProblem(anchor, cleanupTable, terms, grouping = null
   if (anchor.table === cleanupTable) {
     return `a cleanup for ${cleanupTable} is anchored to the same table, so it would clear its own record`;
   }
-  const relationships = cleanupRelationships(anchor.table, cleanupTable, grouping);
+  const relationships = cleanupRelationships(anchor.table, cleanupTable, grouping, terms);
   if (!relationships) {
     return `a ${cleanupTable} row is not a declared child of ${anchor.table}, so no query term references that anchor`;
   }
@@ -208,13 +214,14 @@ export function cleanupScopeProblem(anchor, cleanupTable, terms, grouping = null
  *
  * @param {{table: string, sys_id: string, fields?: object}} anchor
  * @param {string} cleanupTable
+ * @param {string} query — the cleanup's query, which picks the relationship
  * @param {object|null} [grouping] — the project's custom grouping rules
  * @returns {Array<{field: string, value: string}>|null}
  */
-export function cleanupAnchorTerms(anchor, cleanupTable, grouping = null) {
+export function cleanupAnchorTerms(anchor, cleanupTable, query, grouping = null) {
   if (!anchor || typeof anchor !== 'object' || !anchor.table || !anchor.sys_id) return null;
   if (anchor.table === cleanupTable) return null;
-  const relationships = cleanupRelationships(anchor.table, cleanupTable, grouping);
+  const relationships = cleanupRelationships(anchor.table, cleanupTable, grouping, parseCleanupQuery(query).terms ?? []);
   if (!relationships) return null;
   const terms = [];
   for (const { field, source } of relationships) {

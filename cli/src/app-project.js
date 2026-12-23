@@ -819,8 +819,8 @@ function validateCleanup({ root, table, tableDir, file, errors, liveByIdentity, 
     } else {
       anchor = liveByIdentity.get(`${anchorTable}\u0000${anchorSysId}`) ?? null;
       if (!anchor) {
-        errors.push(`${display}: anchor ${anchorTable}/${anchorSysId} is not a live record in this project; ` +
-          'a cleanup must belong to a record the build ships');
+        errors.push(`${display}: anchor ${anchorTable}/${anchorSysId} is not a record this project ships or deletes; ` +
+          'a cleanup must belong to one of them');
       }
     }
   }

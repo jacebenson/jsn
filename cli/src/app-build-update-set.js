@@ -315,7 +315,7 @@ function orderForCleanups(records, cleanups, grouping = null, tombstones = []) {
     if (!anchor) {
       throw new AppError('writer_error',
         `cleanup for ${cleanup.table} names anchor ${cleanup.anchor_table}/${cleanup.anchor_sys_id}, `
-        + 'which is not a live record in the project',
+        + 'which is not a record the project ships or deletes',
         'This is a jsn defect, not a project problem. Nothing was written.');
     }
     if (cleanup.anchor_table === cleanup.table) {
@@ -326,7 +326,7 @@ function orderForCleanups(records, cleanups, grouping = null, tombstones = []) {
     // Which rows this query clears, in the anchor's own terms. Unknown here
     // means the reader's declared-relationship check was bypassed, so refuse
     // rather than guess an order that could delete a row this build ships.
-    const terms = cleanupAnchorTerms(anchor, cleanup.table, grouping);
+    const terms = cleanupAnchorTerms(anchor, cleanup.table, cleanup.query, grouping);
     if (!terms) {
       throw new AppError('writer_error',
         `cleanup for ${cleanup.table} names anchor ${cleanup.anchor_table}/${cleanup.anchor_sys_id}, `

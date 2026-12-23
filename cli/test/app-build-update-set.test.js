@@ -27,6 +27,7 @@ import {
 } from '../src/app-build-update-set.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
+import { planFluentConversion } from '../src/app-convert.js';
 import { appCmd } from '../src/commands/app.js';
 import {
   writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SIMPLE_RULE, SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_JS,
@@ -916,7 +917,7 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
   // The clears a Now SDK build writes for a flow, its parts and a deleted step.
   {
     const id = character => character.repeat(32);
-    const [FLOW, ACTION, STEP, GONE_STEP, KEPT, DROPPED, OTHER] = ['1', '2', '3', '4', '5', '6', '7'].map(id);
+    const [FLOW, ACTION, STEP, GONE_STEP, KEPT, DROPPED, OTHER, INPUT, RULES] = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(id);
     const project = writeSdkBuild(t, {
       // The flow names the parts it still has, so the clear leaves them alone.
       sys_hub_flow: [
@@ -933,6 +934,13 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
         sdkRow('sys_documentation', id('a'), { name: `var__m_sys_hub_action_input_${ACTION}`, label: 'Input' }),
         sdkClear('sys_variable_value', `document_key=${GONE_STEP}`),
         sdkRow('sys_hub_step_instance', GONE_STEP, {}, 'DELETE'),
+        // SDK 4.15.0: an input's default, a step's extended inputs and the action's error rules.
+        sdkRow('sys_hub_action_input', INPUT, { model: ACTION, element: 'd' }),
+        sdkClear('sys_variable_value', `variable=${INPUT}`),
+        sdkClear('sys_hub_step_ext_input', `model_id=${STEP}^sys_idNOT IN${KEPT}`),
+        sdkClear('sys_hub_action_status_metadata', `action_type_id=${ACTION}^sys_idNOT IN${RULES}`),
+        sdkRow('sys_hub_action_status_metadata', RULES, { action_type_id: ACTION }),
+        sdkClear('sys_hub_status_condition', `action_status_metadata_id=${RULES}`),
       ],
     });
 
@@ -954,6 +962,10 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       row('sys_hub_step_instance', GONE_STEP, { action: ACTION }),
       row('sys_variable_value', id('f'), { document_key: GONE_STEP }),
       row('sys_variable_value', id('0'), { document_key: OTHER }),
+      row('sys_variable_value', DROPPED, { document_key: OTHER, variable: INPUT }),
+      ...[[KEPT, STEP], [DROPPED, STEP], [OTHER, OTHER]].map(([sysId, parent]) => row('sys_hub_step_ext_input', sysId, { model_id: parent })),
+      ...[[DROPPED, ACTION], [OTHER, OTHER]].map(([sysId, parent]) => row('sys_hub_action_status_metadata', sysId, { action_type_id: parent })),
+      ...[[DROPPED, RULES], [OTHER, OTHER]].map(([sysId, parent]) => row('sys_hub_status_condition', sysId, { action_status_metadata_id: parent })),
     ]);
     applyEnvelope(fs.readFileSync(artifact, 'utf8'), state);
     assert.deepEqual([...state.keys()].sort(), [
@@ -961,12 +973,18 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       `sys_element_mapping/${id('c')}`,
       `sys_hub_action_instance_v2/${KEPT}`,
       `sys_hub_action_instance_v2/${OTHER}`,
+      `sys_hub_action_status_metadata/${RULES}`,
+      `sys_hub_action_status_metadata/${OTHER}`,
+      `sys_hub_action_input/${INPUT}`,
       `sys_hub_action_type_definition/${ACTION}`,
       `sys_hub_alias_mapping/${id('e')}`,
       `sys_hub_flow/${FLOW}`,
+      `sys_hub_status_condition/${OTHER}`,
+      `sys_hub_step_ext_input/${KEPT}`,
+      `sys_hub_step_ext_input/${OTHER}`,
       `sys_hub_step_instance/${STEP}`,
       `sys_variable_value/${id('0')}`,
-    ]);
+    ].sort());
   }
 });
 
@@ -1115,37 +1133,32 @@ test('a cleanup with no anchor, a query wider than its parent, or a shipped row 
       }, null, 2)}\n`,
     },
   });
-  assert.throws(() => readAppProject(root), /anchor sys_atf_step\/[a-f0-9]+ is not a live record/);
+  assert.throws(() => readAppProject(root), /anchor sys_atf_step\/[a-f0-9]+ is not a record this project ships or deletes/);
 
   {
     const id = character => character.repeat(32);
     const flow = query => ({ sys_hub_flow: [sdkClear('sys_hub_action_instance_v2', query), sdkRow('sys_hub_flow', id('1'), { name: 'Flow' })] });
-    const cases = [
-      [flow(`flow=${id('1')}^sys_idNOT IN`), /NOT IN list must hold only sys_ids/],
-      [flow(`flow=${id('1')}^sys_idNOT INjavascript:x`), /NOT IN list must hold only sys_ids/],
-      [flow(`flow=${id('1')}^sys_idIN${id('2')}`), /plain field=value/],
-      [flow(`sys_idNOT IN${id('2')}`), /plain field=value|empty/],
-      [flow(`sys_idNOT IN${id('2')}^flow=${id('1')}`), /plain field=value/],
-      [{
-        sys_hub_action_type_definition: [
-          sdkRow('sys_hub_action_type_definition', id('2'), { name: 'Action' }),
-          sdkClear('sys_variable_value', `document_key=${id('4')}`),
-          sdkRow('sys_variable_value', id('5'), { document_key: id('4'), value: 'still here' }),
-          sdkRow('sys_hub_step_instance', id('4'), {}, 'DELETE'),
-        ],
-      }, /still holds a sys_variable_value row/],
-    ];
-    for (const [files, reason] of cases) {
-      const project = writeSdkBuild(t, files);
-      const converted = runApp(project, ['convert', project.sdk, '--out', project.out]);
-      const result = converted.status === 0
-        ? runApp(project, ['build', '--dir', project.out, '--out', path.join(path.dirname(project.out), 'app.xml')])
-        : converted;
-      assert.notEqual(result.status, 0, String(reason));
-      assert.match(result.stdout + result.stderr, reason);
-      assert.ok(!fs.existsSync(path.join(path.dirname(project.out), 'app.xml')), 'no update set is written');
-      if (converted.status !== 0) assert.ok(!fs.existsSync(project.out), 'no project is written');
-    }
+    for (const [query, reason] of [
+      [`flow=${id('1')}^sys_idNOT IN`, /NOT IN list must hold only sys_ids/],
+      [`flow=${id('1')}^sys_idNOT INjavascript:x`, /NOT IN list must hold only sys_ids/],
+      [`flow=${id('1')}^sys_idIN${id('2')}`, /is not a field=value equality/],
+      [`sys_idNOT IN${id('2')}`, /is not a field=value equality/],
+      [`sys_idNOT IN${id('2')}^flow=${id('1')}`, /is not a field=value equality/],
+      [`flow=${id('3')}`, /names no record this build converts/],
+    ]) assert.throws(() => planFluentConversion({ dir: writeSdkBuild(t, flow(query)).sdk }), reason, query);
+
+    // A project that deletes a step and still ships one of its values has no safe order.
+    const gone = tombstoneMetadata({ sys_id: id('4'), table: 'sys_hub_step_instance' });
+    const deletes = `document_key=${id('4')}`;
+    const contradiction = readAppProject(writeAppProject(t, {
+      records: { 'sys_variable_value/kept': { sys_id: id('5'), table: 'sys_variable_value', fields: { document_key: id('4'), value: 'still here' } } },
+      raw: {
+        'records/sys_hub_step_instance/step.deleted.json': `${JSON.stringify(gone, null, 2)}\n`,
+        [cleanupFile('sys_variable_value', deletes)]: `${JSON.stringify({ table: 'sys_variable_value', cleanup: true, query: deletes,
+          anchor_table: 'sys_hub_step_instance', anchor_sys_id: id('4') }, null, 2)}\n`,
+      },
+    }));
+    assert.throws(() => buildAppUpdateSet(contradiction, { now: NOW }), /still holds a sys_variable_value row/);
   }
 });
 
@@ -1153,7 +1166,7 @@ test('a cleanup anchored below a snapshot is read and ordered by its install uni
   // A pulled Flow action nests action → snapshot → step → value, and the
   // snapshot is a standalone install member whose step is nested. The reader
   // has to resolve the anchor at that depth just as the writer does, or a
-  // valid project is refused with "anchor is not a live record".
+  // valid project is refused with "anchor is not a record this project ships".
   const ACTION = '1'.repeat(32);
   const SNAP = '2'.repeat(32);
   const STEP = 'c'.repeat(32);
