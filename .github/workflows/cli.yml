@@ -1,7 +1,7 @@
 name: "Internal: CLI Tests (called by CI)"
 # PR/main CI runs the full offline suite on Ubuntu and focused platform-specific
-# tests on macOS/Windows. Manual validation asks for the full suite on all three;
-# release and production-publish callers pass full_suite: true.
+# tests on macOS/Windows. Release prepare and production-publish callers pass
+# full_suite: true for all three OS runners.
 on:
   workflow_call:
     inputs:
@@ -15,7 +15,6 @@ on:
         required: false
         type: string
         default: ''
-  workflow_dispatch:
 permissions:
   contents: read
 env:
@@ -44,7 +43,7 @@ jobs:
       run:
         working-directory: cli
     env:
-      JSN_CI_FULL_SUITE: ${{ github.event_name == 'workflow_dispatch' || inputs.full_suite == true }}
+      JSN_CI_FULL_SUITE: ${{ inputs.full_suite == true }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -95,7 +94,7 @@ jobs:
         if: matrix.lint
         run: node ../.github/scripts/check-test-budget.mjs "${{ runner.temp }}/jsn-test-count.json" 1000
       - name: Verify YAML acceptance runner
-        run: node --test ../.github/scripts/acceptance/yaml-demo/preflight.test.mjs ../.github/scripts/acceptance/yaml-demo/runner.test.mjs
+        run: node --test ../.github/scripts/acceptance/yaml-demo/preflight.test.mjs ../.github/scripts/acceptance/yaml-demo/runner.test.mjs ../.github/scripts/acceptance/yaml-demo/catalog-actors.test.mjs
       - if: matrix.lint
         run: npm run lint
       - name: Verify npm package contents

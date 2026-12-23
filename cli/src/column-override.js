@@ -11,6 +11,7 @@ const TABLE = 'sys_dictionary_override';
 const ASPECTS = [['default', 'default_value', 'default value', 512], ['mandatory', 'mandatory', 'mandatory'], ['referenceQual', 'reference_qual', 'reference qualifier', 255], ['attributes', 'attributes', 'attributes', 1000]];
 const COLUMN = /^([a-z0-9_]+)\.([a-z0-9_]+)$/;
 const NOTHING = 'Nothing was written.';
+const NO_ATTRIBUTES = 'With no attributes, the override leaves the inherited ones in force. Give at least one to replace them.';
 const raw = value => String((value && typeof value === 'object' ? value.value : value) ?? '');
 const label = field => ASPECTS.find(([, name]) => name === field)?.[2] || field;
 
@@ -68,7 +69,7 @@ export async function planColumnOverride(sdk, argv, context) {
   // What the table has now: the nearest table's say, where an override beats that table's own copy of the column.
   const inherited = field => {
     for (const name of names) {
-      const override = name !== table && overrides.find(row => raw(row.name) === name && raw(row[`${field}_override`]) === 'true');
+      const override = name !== table && overrides.find(row => raw(row.name) === name && raw(row[`${field}_override`]) === 'true' && !(field === 'attributes' && !raw(row[field]).trim())); // blank attributes leave the inherited ones in force
       if (override) return { value: raw(override[field]), name };
       const entry = rows.find(row => raw(row.name) === name);
       if (entry) return { value: dictionaryValue(entry, field), name };
@@ -89,7 +90,7 @@ export async function planColumnOverride(sdk, argv, context) {
   set('base_table', baseTable);
   if (!existing) Object.assign(payload, { name: table, element });
   return { column: { table, element, base_table: baseTable }, action: !existing ? 'create' : Object.keys(payload).length ? 'update' : 'none',
-    override: existing ? { sys_id: unwrapSysId(existing) } : null, changes, ...(existing && payload.base_table ? { base_table_repaired: true } : {}), payload };
+    override: existing ? { sys_id: unwrapSysId(existing) } : null, changes, ...(existing && payload.base_table ? { base_table_repaired: true } : {}), ...(wanted.some(([field, value]) => field === 'attributes' && !value.trim()) ? { note: NO_ATTRIBUTES } : {}), payload };
 }
 
 export async function writeColumnOverride(sdk, plan) {
@@ -117,7 +118,8 @@ export function formatColumnOverride(data) {
   const lines = [`${verb} the override of ${table}.${element}, a column from ${base_table}${data.override ? ` (${TABLE} ${data.override.sys_id})` : ''}:`];
   for (const c of data.changes) lines.push(`  ${label(c.field)}: ${value(c.from ?? c.inherited)}${c.from === null ? ` (from ${c.inherited_from})` : ''} -> ${value(c.to)}`);
   if (data.base_table_repaired) lines.push(`  base table: ${base_table}; the override named no table that holds the column, so it had no effect`);
-  if (data.changes.some(c => c.field === 'attributes')) lines.push('These attributes replace every attribute the column inherits.');
+  const attributes = data.changes.find(c => c.field === 'attributes');
+  if (attributes) lines.push(data.note ?? 'These attributes replace every attribute the column inherits.');
   lines.push(`Tables that extend ${table} get it too; ${base_table} keeps its own.`);
   if (data.rerun) lines.push('', `Run: ${data.rerun}`);
   return lines.join('\n');

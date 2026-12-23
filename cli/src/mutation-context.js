@@ -8,7 +8,7 @@ import { confirm } from './prompts.js';
 import { AppError, CodeConfirmationRequired, approvable, errUsage, errUsageHint, unknownTableHint } from './errors.js';
 import { CONTEXT_HINT, contextFailure, exactContextRecord, intendedContext, readWriteContext, sendRead } from './intended-context.js';
 import { mcpContextApproved } from './mcp/pin.js';
-import { readEffectiveUpdateSet, requestSessionPicker, refreshSharedSession, setCurrentApplication, setCurrentUpdateSet } from './context.js';
+import { ensureCurrentUpdateSet, requestSessionPicker, refreshSharedSession, setCurrentApplication } from './context.js';
 
 const raw = (row, key) => row?.[key]?.value ?? row?.[key];
 
@@ -305,16 +305,17 @@ async function selectNamedPair(app, { context: current, effectiveSet }, { sentSc
   if (!['in progress', 'in_progress'].includes(String(pair.state).toLowerCase())) throw contextFailure(`Intended update set "${pair.name}" is ${pair.state || 'in an unknown state'}, not in progress, so it cannot capture this write and was not selected.`);
   if (needsApproval({ scope: pair.scope, update_set: { name: pair.name } })) throw contextFailure('Intended Global + Default needs approval for each write, so it is never selected for one. Select it with jsn updatesets set, then rerun with --force once the write is approved.');
   if (sentTransactionScope && raw(await sentTransactionScope, 'sys_id') !== pair.scopeId) throw contextFailure('Command transaction scope differs from verified intended scope.');
-  const previous = { name: getStringField(await app.sdk.get('sys_update_set', effectiveSet.sysId).catch(() => null), 'name') || effectiveSet.name || effectiveSet.sysId, sys_id: effectiveSet.sysId };
+  // The session can already capture into this set while the saved preference names another: then no other set was in use before.
+  const previous = effectiveSet.sysId !== pair.setId && { name: getStringField(await app.sdk.get('sys_update_set', effectiveSet.sysId).catch(() => null), 'name') || effectiveSet.name || effectiveSet.sysId, sys_id: effectiveSet.sysId };
   try {
     await setCurrentApplication(app.sdk, current.user.sys_id, pair.scopeId);
-    if ((await readEffectiveUpdateSet(app.sdk)).sys_id !== pair.setId) await setCurrentUpdateSet(app.sdk, current.user.sys_id, pair.setId);
+    await ensureCurrentUpdateSet(app.sdk, current.user.sys_id, pair.setId);
   } catch (error) {
     throw contextFailure(`Could not select scope ${pair.scope} and update set "${pair.name}" for this write: ${error.message}`, 'Nothing was written, but the selection may have changed: check it with jsn updatesets current, then select the pair with jsn updatesets set and retry.');
   }
-  const switchBack = `jsn updatesets set ${previous.sys_id}`;
-  const message = `Selected scope ${pair.scope} and update set "${pair.name}" for this write, the pair its intent names. They stay selected; "${previous.name}" was selected before (${switchBack} selects it again).`;
-  return { code: 'selection_switched', severity: 'info', message, scope: pair.scope, update_set: { name: pair.name, sys_id: pair.setId }, previous_update_set: previous, switch_back: switchBack };
+  const switchBack = previous && `jsn updatesets set ${previous.sys_id}`;
+  const message = `Selected scope ${pair.scope} and update set "${pair.name}" for this write, the pair its intent names. They stay selected${previous ? `; "${previous.name}" was selected before (${switchBack} selects it again)` : ''}.`;
+  return { code: 'selection_switched', severity: 'info', message, scope: pair.scope, update_set: { name: pair.name, sys_id: pair.setId }, ...(previous ? { previous_update_set: previous, switch_back: switchBack } : {}) };
 }
 
 // Failure path only. The hint offers the set's own application first, since the task may have named the set. Bounded reads

@@ -105,25 +105,14 @@ jobs:
     uses: ./.github/workflows/docs-site.yml
 
   test:
-    name: Tests
+    name: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/v') && 'Release PR checks' || 'Tests' }}
     if: always()
     needs: [target, changes, cli, workflows, site, docs]
     runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      checks: read
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Require successful release validation for generated release branches
-        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: node .github/scripts/verify-release-gate.mjs "$RELEASE_SHA" "$PR_NUMBER"
+      # Ordinary changed-component result only. Required Tests on generated
+      # release PRs is produced solely by release-prod evidence for the exact
+      # candidate SHA, so this aggregate must never wait on or verify it.
       - name: Require successful checks for affected applications
         env:
           TARGET: ${{ needs.target.result }}
