@@ -453,7 +453,8 @@ its rule gets the inherited one written as a new rule of its own, without sys_id
 compares an edited file with what is stored and only reads, so it works on a read-only profile.
 It lists every problem in one refusal, then shows each change in the order it has to be written,
 the selected scope and update set, and the rule the class would use afterwards. A row with a
-sys_id changes that row, and a row without one is added. A column the file leaves out keeps its
+sys_id changes that row, and a row without one is added, unless the same row is stored already:
+that is refused, so a file applied twice does not add its rows twice. A column the file leaves out keeps its
 value. A stored row the file leaves out is kept and listed. With `--delete-missing` it is planned
 as a delete, but only for a list the file holds: a file with no `related_entries` deletes none.
 
@@ -463,8 +464,23 @@ dependent rule with no containment or hosting rule. A related entry may point at
 the rule's own, as the shipped hardware rule does. One that points at any other CI class is a
 warning, because IRE never uses it. A file exported from one class and renamed to another is
 refused while an entry still names the first class. The platform also excludes some attributes
-from identification. That list is not readable, so a plan cannot find one. Containment and
-hosting rules are read for the checks and are not in the file.
+from identification. That list is not readable, so only the write finds one. Containment and
+hosting rules are read for the checks and never written.
+
+`apply <file>` plans again from what is stored at that moment, then writes one row at a time and
+reads each back. The first refusal, difference or missing answer stops the rest and exits 1. A
+refused write is `failed`; one that got no clear answer is `unconfirmed`, because it may have been
+written. `not_tried` lists the rest and `restore` the commands that put the written rows back,
+last one first. A profile that turned off `operations.create`, `update` or `delete` gets no row
+written when the plan holds one of those, whichever operation the command itself counts as. A new rule is inserted inactive and switched on after its entries, so a failure
+part way leaves the class on the rule it had.
+
+`remove <class>` deletes the rule a class owns, then checks that no row of it is left. The
+platform deletes the entries with the rule. `--dry-run` shows the rule the class would fall back
+to, the classes that inherit this one or may fall back to it, and the dependent classes that name
+it as a parent. A rule that is not in force, because it is inactive or has no active entry, is
+reported as such: removing it changes no class. The answer keeps the whole rule under `removed`,
+and `apply` takes that saved answer to make it again. In a terminal the same file is printed.
 
 ## Record metadata reader
 

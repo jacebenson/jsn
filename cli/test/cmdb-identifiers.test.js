@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { identifiersApply } from './helpers/cmdb-identifiers-apply-scenario.js';
 import { identifiersFile } from './helpers/cmdb-identifiers-file-scenario.js';
 import { createYamlWorkflowMock, failure } from './helpers/yaml-workflow-mock.js';
 
@@ -176,5 +177,5 @@ test('cmdb identifiers show lists the rule that applies, own or inherited, with 
     assert.match(result.stdout + result.stderr, new RegExp(`${column[0]} omitted ${column[1]}`));
   }
 
-  await identifiersFile(t);
+  await identifiersApply(await identifiersFile(t));
 });

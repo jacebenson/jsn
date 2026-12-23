@@ -290,10 +290,13 @@ const deferredFamilies = {
     },
     capabilities: {
       queryTable: "cmdb_ci",
-      mutationContext: "operational",
-      mutationSubcommands: ["reconcile"],
+      mutationSubcommands: ["reconcile", "identifiers apply", "identifiers remove"],
+      mutationContextExemptSubcommands: ["reconcile"],
       mutationWriteFlags: { reconcile: ["yes"] },
-      mcpUnavailableSubcommands: ["identify", "reconcile", "identifiers plan"],
+      mutationReadOnlyFlags: { "identifiers remove": ["dry-run"] },
+      // One rule file can change, add and, only with --delete-missing, delete rows.
+      operations: { "identifiers apply": argv => (argv.deleteMissing === true ? "delete" : "update"), "identifiers remove": "delete" },
+      mcpUnavailableSubcommands: ["identify", "reconcile", "identifiers plan", "identifiers apply"],
     },
     module: "./commands/cmdb.js", exportName: "cmdbCmd",
   },

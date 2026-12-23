@@ -378,6 +378,7 @@ test('MCP refuses host-file, streaming and session commands before any request o
     ['cmdb', 'identify', secret],
     ['cmdb', 'reconcile', secret],
     ['cmdb', 'identifiers', 'plan', secret],
+    ['cmdb', 'identifiers', 'apply', secret, '--yes'],
     ['updatesets', 'export', 'some-set'],
     ['flows', 'export', 'some-flow'],
     ['elevate', 'enable', 'security_admin'],
