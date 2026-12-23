@@ -20,6 +20,7 @@ import { errAmbiguous, errNotFound, errUsage, errUsageHint } from '../errors.js'
 import { formatReconcileResult, loadReconcilePayload, reconcileCMDB, reconcileRows } from '../cmdb-reconcile.js';
 import { listRecords, sysIdTieBreak } from '../records-engine.js';
 
+import { cmdbIdentifiersCmd } from './cmdb-identifiers.js';
 import { cmdbSearchCmd } from './cmdb-search.js';
 
 const SYS_ID_RE = /^[0-9a-f]{32}$/i;
@@ -507,6 +508,7 @@ export function cmdbCmd(wrap) {
     builder: (yargs) => {
       return yargs
         .command(cmdbSearchCmd(wrap))
+        .command(cmdbIdentifiersCmd(wrap))
         .command({
           command: 'list',
           describe: 'List CIs from the CMDB (cmdb_ci)',
