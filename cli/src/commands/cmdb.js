@@ -3,7 +3,8 @@
 // relationship BFS walk modeled on @onlyflows/servicenow-mcp
 // relationships.ts (hand-rolled, zero extra deps — jsn's sdk already does
 // Table API GETs). Direction semantics: parent=current → other is child →
-// downstream; child=current → other is parent → upstream.
+// downstream; child=current → other is parent → upstream. An impact walk goes
+// to the parent, or to the child where the parent supplies it (PARENT_SUPPLIES).
 
 import { deferredFamilyDefinition } from '../command-families.js';
 import {
@@ -30,6 +31,8 @@ const MAX_HOP_LIMIT = 1000;
 const SHOW_GROUP_CAP = 4;
 const REL_TABLE = 'cmdb_rel_ci';
 const SERVICE_TABLE = 'svc_ci_assoc';
+// Relationship types, by parent descriptor, whose child relies on the parent.
+const PARENT_SUPPLIES = new Set(['used by', 'consumed by', 'provides', 'provides storage for', 'powers', 'feeds', 'cools', 'impacts']);
 const SERVICE_LINK = 'Service association';
 const DEFAULT_CI_COLUMNS = ['name', 'operational_status', 'ip_address'];
 
@@ -133,7 +136,7 @@ function relationshipsBreadcrumbs(sysId, ciClass) {
     {
       action: 'impact',
       cmd: `jsn cmdb relationships --ci ${sysId} --impact`,
-      description: 'Impact analysis: upstream only',
+      description: 'Impact analysis: what relies on this CI',
     },
     {
       action: 'list',
@@ -180,6 +183,7 @@ async function fetchRelRows(app, currentId, { direction = 'both', type, hopLimit
     const parentName = extractDisplay(rec.parent);
     const childName = extractDisplay(rec.child);
     const typeName = extractDisplay(rec.type) || 'Related to';
+    const wanted = !impact ? direction : PARENT_SUPPLIES.has(typeName.split('::')[0].trim().toLowerCase()) ? 'downstream' : 'upstream';
 
     let otherId;
     let otherName;
@@ -197,10 +201,10 @@ async function fetchRelRows(app, currentId, { direction = 'both', type, hopLimit
     }
 
     if (otherId === currentId) continue;
-    if (direction !== 'both' && relDir !== direction) continue;
+    if (wanted !== 'both' && relDir !== wanted) continue;
     if (type && !typeName.toLowerCase().includes(type.toLowerCase())) continue;
 
-    const pairKey = `${otherId}:${relDir}`;
+    const pairKey = impact ? otherId : `${otherId}:${relDir}`;
     if (seen.has(pairKey)) continue;
     seen.add(pairKey);
 
@@ -305,9 +309,10 @@ const linkSource = (row) => row.source === SERVICE_TABLE ? ` (${SERVICE_TABLE})`
  *
  * Built from flat rows carrying `parent` (the CI each row was discovered
  * from). Each CI renders once per section — repeats (cycles) collapse to a
- * ↺ marker instead of re-expanding.
+ * ↺ marker instead of re-expanding. An impact walk has one section, of what
+ * relies on the CI: ↑ is a parent, ↓ a child.
  */
-export function formatCMDBGraph(root, rows, notes = []) {
+export function formatCMDBGraph(root, rows, notes = [], impact = false) {
   const lines = [];
   lines.push('');
   lines.push(`CMDB: ${root.name} (${root.class})`);
@@ -328,14 +333,14 @@ export function formatCMDBGraph(root, rows, notes = []) {
     if (!edges.has(r.parent)) edges.set(r.parent, []);
     edges.get(r.parent).push(r);
   }
-  const ancestorsOf = (id) => (edges.get(id) || []).filter((r) => r.direction === 'upstream');
+  const ancestorsOf = (id) => (edges.get(id) || []).filter((r) => impact || r.direction === 'upstream');
   const descendantsOf = (id) => (edges.get(id) || []).filter((r) => r.direction === 'downstream');
 
   lines.push(`▶ RELATIONSHIPS (${rows.length})`);
   lines.push('─'.repeat(56));
 
   // ── Parents: the ancestor chain, nested upward ──
-  lines.push('▶ PARENTS');
+  lines.push(impact ? '▶ RELIES ON THIS CI' : '▶ PARENTS');
   const parents = ancestorsOf(root.sys_id);
   if (parents.length === 0) {
     lines.push('  (none)');
@@ -345,7 +350,7 @@ export function formatCMDBGraph(root, rows, notes = []) {
       ancestorsOf(id).forEach((p, i) => {
         const last = i === ancestorsOf(id).length - 1;
         const dup = seen.has(p.sys_id);
-        lines.push(`${prefix}${last ? '└─ ' : '├─ '}↑ ${p.name} (${p.class}${p.operational_status ? `, ${p.operational_status}` : ''}) — ${p.type}${linkSource(p)}${dup ? '  ↺' : ''}`);
+        lines.push(`${prefix}${last ? '└─ ' : '├─ '}${p.direction === 'downstream' ? '↓' : '↑'} ${p.name} (${p.class}${p.operational_status ? `, ${p.operational_status}` : ''}) — ${p.type}${linkSource(p)}${dup ? '  ↺' : ''}`);
         if (!dup) {
           seen.add(p.sys_id);
           renderAncestors(p.sys_id, prefix + (last ? '   ' : '│  '));
@@ -359,6 +364,8 @@ export function formatCMDBGraph(root, rows, notes = []) {
   lines.push('');
   lines.push(`**YOU ARE HERE** ${root.name} (${root.class})`);
   lines.push('');
+
+  if (impact) return [...lines, ...notes.map((note) => `⚠ ${note}`)].join('\n') + '\n';
 
   // ── Children: the descendant chain, nested downward ──
   lines.push('▶ CHILDREN');
@@ -660,7 +667,7 @@ export function cmdbCmd(wrap) {
               {
                 action: 'impact',
                 cmd: `jsn cmdb relationships --ci ${root.sys_id} --impact`,
-                description: 'Impact analysis: upstream only',
+                description: 'Impact analysis: what relies on this CI',
               },
               {
                 action: 'list',
@@ -681,11 +688,11 @@ export function cmdbCmd(wrap) {
           describe: 'Traverse CMDB CI relationships (BFS graph walk) — impact analysis and dependency mapping',
           builder: (y) => y
             .option('ci', { type: 'string', demandOption: true, describe: 'Root CI: sys_id or name' })
-            .option('direction', { type: 'string', choices: ['upstream', 'downstream', 'both'], default: 'both', describe: 'Traversal direction' })
+            .option('direction', { type: 'string', choices: ['upstream', 'downstream', 'both'], default: 'both', describe: 'Traversal direction: upstream is to parents, downstream to children' })
             .option('depth', { type: 'number', default: 3, describe: 'How many levels deep to traverse (1-5)' })
             .option('type', { type: 'string', describe: 'Filter by relationship type name (substring match)' })
             .option('class', { type: 'string', describe: 'Filter CIs by class name (substring match)' })
-            .option('impact', { type: 'boolean', default: false, describe: 'Impact analysis mode: walks upstream only, adds services linked in svc_ci_assoc (see --via), and shows operational status' })
+            .option('impact', { type: 'boolean', default: false, describe: 'Impact analysis mode: walks only to what relies on the CI, which is the parent in most relationship types and the child in types such as Used by::Uses; adds services linked in svc_ci_assoc (see --via), and shows operational status' })
             .option('via', { type: 'string', choices: ['relationships', 'associations', 'both'], describe: 'With --impact, how to find services: CI relationships (cmdb_rel_ci), service associations (svc_ci_assoc), or both, the default' })
             .option('limit', { type: 'number', default: 100, describe: 'Max relationships to fetch per hop' }),
           handler: wrap(async (argv, app) => {
@@ -698,8 +705,7 @@ export function cmdbCmd(wrap) {
             }
             if (argv.via && !argv.impact) throw errUsage('--via needs --impact: it picks how an impact walk finds services.');
             if (argv.via === 'associations' && argv.type) throw errUsage(`--type picks ${REL_TABLE} relationship types, which --via associations does not read. Leave one out.`);
-            let direction = argv.direction;
-            if (argv.impact) direction = 'upstream';
+            const direction = argv.impact ? 'impact' : argv.direction;
             const hopLimit = Math.max(1, Math.min(Math.floor(argv.limit) || 100, MAX_HOP_LIMIT));
 
             // ── Resolve root CI (by sys_id or by name) ──
@@ -754,7 +760,7 @@ export function cmdbCmd(wrap) {
               {
                 action: 'impact',
                 cmd: `jsn cmdb relationships --ci ${rootId} --impact`,
-                description: 'Impact analysis: upstream only',
+                description: 'Impact analysis: what relies on this CI',
               },
               {
                 action: 'deeper',
@@ -780,7 +786,7 @@ export function cmdbCmd(wrap) {
               columns: impact ? ['name', 'class', 'operational_status', 'type', 'source', 'direction', 'sys_id', 'depth'] : ['name', 'class', 'type', 'direction', 'sys_id', 'depth'],
               ...(warnings.length ? { warnings } : {}),
               context: { instance_url: app.getEffectiveInstance() },
-              _formatted: formatCMDBGraph({ name: rootName, class: rootClass, sys_id: rootId }, relationships, warnings),
+              _formatted: formatCMDBGraph({ name: rootName, class: rootClass, sys_id: rootId }, relationships, warnings, Boolean(impact)),
             }, {
               summary: `${relationships.length - services} relationship(s)${services ? ` and ${services} service association(s)` : ''} for ${rootName} (${rootClass}) — depth ${depth}, ${direction}`,
               breadcrumbs,
