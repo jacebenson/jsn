@@ -14,9 +14,31 @@
 import crypto from 'node:crypto';
 import { SaxesParser } from 'saxes';
 import { errUsage } from './errors.js';
+import { rawFieldValue as raw } from './query-parse.js';
 import { importUnloadXML, planUnloadImport, TABLE_NAME } from './record-xml.js';
 
 const FIELD_NAME = /^[a-z][a-z0-9_]*$/i;
+
+// The import names the update row of a column or a label from attributes on the row element (attribute: field), as the
+// platform's own update XML has them, never from the fields inside it. Without them it files the change under
+// sys_dictionary_null_null or sys_documentation_null__null, and a column row that also lacks its name leaves a
+// sys_db_object record with no name, which then stops its app being deleted (dev516729).
+const ROW_ATTRIBUTES = new Map([
+  ['sys_dictionary', { element: 'element', table: 'name' }],
+  ['sys_documentation', { element: 'element', language: 'language', table: 'name' }],
+]);
+
+/** The attributes this record's row element needs: a supplied value first, then the record as it stands. */
+function rowAttributes({ table, data, record }) {
+  const attributes = {}, missing = [];
+  for (const [attribute, field] of Object.entries(ROW_ATTRIBUTES.get(table) || {})) {
+    attributes[attribute] = String(raw(data?.[field] ?? record?.[field]) ?? '');
+    // A table's own dictionary row and label have no element.
+    if (!attributes[attribute] && field !== 'element') missing.push(field);
+  }
+  if (missing.length) throw errUsage(`A ${table} record needs ${missing.join(' and ')}: without it the XML import files the change under no table. Nothing was written.`);
+  return attributes;
+}
 
 /** A fresh 32-hex sys_id, so an imported create keeps a verifiable identity. */
 export function newRecordSysId() {
@@ -41,7 +63,7 @@ function escapeXML(value) {
  * Values must be scalars: a reference is its sys_id string, because the import
  * reads text nodes and cannot take a nested object.
  */
-export function buildRecordXML({ table, sysId, data }) {
+export function buildRecordXML({ table, sysId, data, attributes = {} }) {
   if (!TABLE_NAME.test(table || '')) throw errUsage(`Invalid table name: ${table}`);
   if (!/^[a-f0-9]{32}$/i.test(sysId || '')) throw errUsage('A 32-character sys_id is required to write through the XML import.');
   const entries = [];
@@ -61,7 +83,7 @@ export function buildRecordXML({ table, sysId, data }) {
   }
   if (!entries.length) throw errUsage('No fields to write; the XML import needs at least one field besides sys_id.');
   return ['<?xml version="1.0" encoding="UTF-8"?>', '<unload>',
-    `<${table} action="INSERT_OR_UPDATE">`, `<sys_id>${sysId}</sys_id>`, ...entries,
+    `<${table} action="INSERT_OR_UPDATE"${Object.entries(attributes).map(([name, value]) => ` ${name}="${escapeXML(value)}"`).join('')}>`, `<sys_id>${sysId}</sys_id>`, ...entries,
     `</${table}>`, '</unload>', ''].join('\n');
 }
 
@@ -72,7 +94,7 @@ export function buildRecordXML({ table, sysId, data }) {
  * before any byte is uploaded. Mirror of `inspectUnloadXML`, which only keeps
  * sys_* fields for its post-write re-read.
  */
-export function verifyRecordXML(xml, { table, sysId, data }) {
+export function verifyRecordXML(xml, { table, sysId, data, attributes = {} }) {
   const parser = new SaxesParser();
   const records = [];
   let depth = 0, record = null, field = '';
@@ -80,7 +102,7 @@ export function verifyRecordXML(xml, { table, sysId, data }) {
   parser.on('opentag', tag => {
     depth++;
     if (depth === 1 && tag.name !== 'unload') throw errUsage('Expected unload XML with an <unload> root');
-    if (depth === 2) record = { table: tag.name, action: tag.attributes.action || '', fields: {} };
+    if (depth === 2) record = { table: tag.name, action: tag.attributes.action || '', attributes: { ...tag.attributes }, fields: {} };
     // An empty element emits no text event, so seed the value here; otherwise
     // clearing a field to "" would read back as a missing field.
     if (depth === 3 && record) { field = tag.name; record.fields[field] = ''; }
@@ -96,6 +118,10 @@ export function verifyRecordXML(xml, { table, sysId, data }) {
   if (landed.table !== table) throw errUsage(`Generated unload XML names ${landed.table}, not ${table}.`);
   if (landed.action !== 'INSERT_OR_UPDATE') throw errUsage(`Generated unload XML uses action "${landed.action}".`);
   if (landed.fields.sys_id !== sysId) throw errUsage(`Generated unload XML carries sys_id "${landed.fields.sys_id}", not ${sysId}.`);
+
+  for (const [name, value] of Object.entries(attributes)) {
+    if (landed.attributes[name] !== value) throw errUsage(`Generated unload XML does not carry attribute "${name}" faithfully.`);
+  }
 
   const intended = new Map();
   for (const [name, value] of Object.entries(data || {})) {
@@ -128,11 +154,13 @@ export function verifyRecordXML(xml, { table, sysId, data }) {
  *   so the value check is what separates "uploaded, reply lost" from "failed".
  *
  * `verify` returns the caller's own write-back mismatches; without it an
- * upload error is never reconciled.
+ * upload error is never reconciled. An update passes the current `record`, which
+ * names a column or label whose own name is not among the supplied fields.
  */
-export async function writeRecordViaImport(sdk, { table, sysId, data, verify }) {
-  const xml = buildRecordXML({ table, sysId, data });
-  verifyRecordXML(xml, { table, sysId, data });
+export async function writeRecordViaImport(sdk, { table, sysId, data, record, verify }) {
+  const attributes = rowAttributes({ table, data, record });
+  const xml = buildRecordXML({ table, sysId, data, attributes });
+  verifyRecordXML(xml, { table, sysId, data, attributes });
   const records = planUnloadImport(xml);
   const result = await importUnloadXML(sdk, xml, records);
   const problems = result.problems || [];

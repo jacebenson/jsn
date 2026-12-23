@@ -667,7 +667,7 @@ export function recordsCmd(wrap) {
               const captureSet = await prepareMetadataCapture(app, argv.table);
               const sysID = unwrapSysId(resolved);
               const verify = () => verifyWriteBack(app, argv.table, sysID, recordData);
-              const { mismatches } = await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: recordData, verify });
+              const { mismatches } = await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: recordData, record: resolved, verify });
               await finishMetadataCapture(app, { table: argv.table, sysId: sysID, set: captureSet, action: 'updated', expectedFields: persistedSuppliedFields(recordData, mismatches) });
               invalidateAfterMutation(app, argv.table);
               reportNotPersisted(mismatches, { action: 'update', strict: argv.strict, writeMode: 'metadata', table: argv.table, sysId: sysID, app });

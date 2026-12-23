@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { recordsCmd } from '../src/commands/records.js';
 import { isMutationCommand } from '../src/mutations.js';
@@ -147,7 +148,7 @@ test('import posts the file to sys_upload.do and reports success only when every
   assert.deepEqual(f.calls.reads.map(r => [r.table, r.fields]), [['incident', 'sys_id,sys_updated_on,sys_mod_count'], ['sys_journal_field', 'sys_id,sys_updated_on,sys_mod_count']]);
 });
 
-test('an upload the instance answered but did not load is never reported as success', async () => {
+test('an upload is judged by the re-read: answered but not loaded is never success, and a lost reply reports what landed', async () => {
   const xml = unload([row('incident', 1), row('incident', 2), row('incident', 3, { action: 'DELETE' })]);
   // Record 2 exists but differs from the file; record 3 should have been deleted.
   const f = fixture({ upload: 'noop', db: { incident: [{ sys_id: id(2), sys_updated_on: '2025-01-01 00:00:00', sys_mod_count: '3' }, { sys_id: id(3) }] } });
@@ -156,16 +157,14 @@ test('an upload the instance answered but did not load is never reported as succ
   assert.equal(f.data.value.landed, 0);
   assert.deepEqual(f.data.value.problems.map(p => [p.sys_id, p.status]), [[id(1), 'missing'], [id(2), 'differs'], [id(3), 'still_present']]);
   assert.match(f.data.meta.summary, /^Import incomplete or unverified: 0 of 3 record\(s\) landed; 1 missing, 1 differs, 1 still present/);
-});
 
-test('a transport error after the upload still re-reads, and reports what landed', async () => {
-  const xml = unload([row('incident', 1)]);
+  const one = unload([row('incident', 1)]);
   const landed = fixture({ upload: 'apply-then-throw' });
-  assert.equal(await landed.run({ file: write(xml) }), undefined);
+  assert.equal(await landed.run({ file: write(one) }), undefined);
   assert.equal(landed.data.value.verified, true);
   assert.equal(landed.data.value.upload_error, 'socket hang up');
   const lost = fixture({ upload: 'throw' });
-  assert.equal(await lost.run({ file: write(xml) }), 1);
+  assert.equal(await lost.run({ file: write(one) }), 1);
   assert.equal(lost.data.value.verified, false);
   assert.equal(lost.data.value.upload_error, 'fetch failed');
   assert.deepEqual(lost.data.value.problems.map(p => p.status), ['missing']);
@@ -189,4 +188,93 @@ test('import is a mutation that read-only profiles refuse, its dry run is local,
   });
   assert.equal(result.status, 0, result.stderr);
   for (const text of ['--yes', '--dry-run', 'action="DELETE"', 'business rules', 'exits nonzero']) assert.ok(result.stdout.includes(text), text);
+});
+
+// The XML import and the update manager as dev516729 has them. The import names a column's or label's update row from
+// attributes on the row element, and a column row with neither those nor a name leaves a table with no name. The manager
+// files a column under its table and name whatever its sys_update_name says, wraps a label's record in a second element,
+// and leaves out the columns whose dictionary attribute is saver_exempt=exempt_always.
+const SET = id(900), LOAN = 'x_1_demo_loan';
+const EXEMPT = { sys_dictionary: ['sizeclass', 'sys_mod_count'], sys_db_object: ['sys_class_path'], sys_documentation: [] };
+function platform({ drop = '' } = {}) {
+  const db = {
+    sys_dictionary: [{ sys_id: id(1), name: LOAN, element: 'borrower', comments: '', sizeclass: '10', sys_mod_count: '0', sys_update_name: `NULL_${id(1)}` }],
+    sys_documentation: [{ sys_id: id(2), name: LOAN, element: 'borrower', language: 'en', label: 'Borrower', hint: '', sys_update_name: `sys_documentation_${LOAN}_borrower_en` }],
+    sys_db_object: [{ sys_id: id(3), name: LOAN, label: 'Loan', access: 'public', sys_class_path: '/!!', sys_update_name: `sys_db_object_${id(3)}` }],
+    sys_update_xml: [], sys_update_set: [{ sys_id: SET, name: 'work', state: 'in progress' }],
+  };
+  const uploads = [];
+  const updateName = (table, r) => table === 'sys_db_object' ? `${table}_${r.sys_id}` : [table, r.name, r.element, r.language].filter(Boolean).join('_');
+  const fields = (r, skip = []) => Object.entries(r).filter(([k]) => !skip.includes(k)).map(([k, v]) => `<${k}>${v}</${k}>`).join('');
+  const file = (name, payload) => { db.sys_update_xml = [...db.sys_update_xml.filter(r => r.name !== name), { sys_id: id(800 + db.sys_update_xml.length), name, update_set: SET, payload }]; };
+  const upload = xml => {
+    uploads.push(xml);
+    const [, table, attributes, body] = /<(\w+) action="INSERT_OR_UPDATE"([^>]*)>(.*)<\/\1>/s.exec(xml);
+    const sent = Object.fromEntries([...body.matchAll(/<(\w+)>(.*?)<\/\1>/gs)].map(m => [m[1], m[2]]));
+    Object.assign(db[table].find(r => r.sys_id === sent.sys_id), sent);
+    if (table === 'sys_db_object') return;
+    const named = name => new RegExp(` ${name}="([^"]*)"`).exec(attributes)?.[1] ?? null;
+    if (table === 'sys_dictionary' && !named('table') && !sent.name) db.sys_db_object.push({ sys_id: id(700), name: '' });
+    file([table, named('table'), named('element'), ...(table === 'sys_documentation' ? [named('language')] : [])].join('_'), `<record_update>${xml}</record_update>`);
+  };
+  class GlideRecord {
+    constructor(table) { this.table = table; this.query_ = []; }
+    get(sysId) { this.row = db[this.table].find(r => r.sys_id === sysId); return Boolean(this.row); }
+    getValue(field) { return this.row[field] ?? null; }
+    getFields() {
+      const list = Object.keys(this.row).map(name => ({ getName: () => name, getED: () => ({ getAttribute: () => EXEMPT[this.table].includes(name) ? 'exempt_always' : null }) }));
+      return { size: () => list.length, get: i => list[i] };
+    }
+    addQuery(field, value) { this.query_.push([field, value]); }
+    query() { this.rows = db[this.table].filter(r => this.query_.every(([f, v]) => r[f] === v)); }
+    next() { this.row = this.rows.shift(); return Boolean(this.row); }
+  }
+  class GlideUpdateManager2 {
+    getUpdateName(gr) { return updateName(gr.table, gr.row); }
+    saveRecord({ table, row: r }) {
+      const inner = `<${table} action="INSERT_OR_UPDATE">${fields(r, [...EXEMPT[table], drop])}</${table}>`;
+      file(updateName(table, r), `<record_update>${table === 'sys_documentation' ? `<${table} element="${r.element}" label="${r.label}" language="${r.language}" table="${r.name}">${inner}</${table}>` : inner}</record_update>`);
+    }
+  }
+  const runBackgroundScript = async script => {
+    const out = [];
+    vm.runInNewContext(script, { GlideRecord, GlideUpdateManager2,
+      GlideRecordXMLSerializer: class { serialize(gr) { return `<${gr.table}>${fields(gr.row)}</${gr.table}>`; } },
+      GlideStringUtil: { base64Encode: text => Buffer.from(text).toString('base64') },
+      gs: { info: line => out.push(line), getPreference: () => SET } });
+    return { output: out.join('\n') };
+  };
+  const list = async (table, params) => (db[table] || []).filter(r => (params.get('sysparm_query') || '').split('^').every(term => {
+    const [, field, value] = /^(\w+?)(?:=|IN)(.*)$/.exec(term) || [];
+    return !field || String(r[field] ?? '') === value;
+  }));
+  const commands = [];
+  recordsCmd(fn => fn).builder({ command(c) { commands.push(c); return this; } });
+  const app = {
+    requireInstance() {}, ok(value, meta) { app.done = meta.summary; }, mutationContext: { verified: true, update_set: { sys_id: SET, name: 'work' } },
+    sdk: { list, listStrict: list, get: async (table, sysId) => db[table].find(r => r.sys_id === sysId), runBackgroundScript, _warmSession: async () => '',
+      rawRequest: async (url, opts) => { if (opts.method === 'GET') return FORM; upload(await opts.body.get('attachFile').text()); return ''; } },
+  };
+  return { app, db, uploads, run: (command, args) => commands.find(c => c.command.startsWith(command)).handler({ yes: true, 'write-mode': 'metadata', ...args }, app) };
+}
+
+test('a metadata write to a column, a label or a table is filed under its own name, leaves nothing stray and proves its capture', async () => {
+  for (const [table, n, field, name] of [
+    ['sys_dictionary', 1, 'comments', `sys_dictionary_${LOAN}_borrower`],
+    ['sys_documentation', 2, 'hint', `sys_documentation_${LOAN}_borrower_en`],
+    ['sys_db_object', 3, 'access', `sys_db_object_${id(3)}`],
+  ]) {
+    const p = platform();
+    await p.run('update', { table, 'sys-id': id(n), field: [`${field}=changed`] });
+    assert.equal(p.app.done, `Updated record in ${table} through the XML import`);
+    assert.deepEqual(p.db.sys_update_xml.map(r => r.name), [name], 'one update row, under the record\'s own name');
+    assert.match(p.db.sys_update_xml[0].payload, new RegExp(`<${field}>changed</${field}>`));
+    assert.deepEqual(p.db.sys_db_object.map(r => r.name), [LOAN], 'no table without a name');
+    // A column the manager does save, missing from what it saved, still fails.
+    const partial = platform({ drop: table === 'sys_db_object' ? 'label' : 'name' });
+    await assert.rejects(partial.run('update', { table, 'sys-id': id(n), field: [`${field}=changed`] }), /capture does not match the live record snapshot .*\(field\(s\): (label|name)\)/);
+  }
+  const p = platform();
+  await assert.rejects(p.run('create', { table: 'sys_dictionary', field: ['element=lost', 'comments=x'] }), /A sys_dictionary record needs name: .*Nothing was written/);
+  assert.deepEqual(p.uploads, []);
 });
