@@ -116,7 +116,7 @@ const PA_TABLES = { indicators: "pa_indicators", sources: "pa_cubes", breakdowns
 
 // jsn discovery nouns and the table each reads.
 const DISCOVERY_TABLES = { classifiers: "discovery_classy", portprobes: "discovery_port_probe", patterns: "sa_pattern", prepost: "sa_pattern_prepost_script",
-  customops: "sa_custom_operation", customparsers: "sa_custom_parsing_strategy", functions: "discovery_function_def", behaviors: "discovery_behavior" };
+  customops: "sa_custom_operation", customparsers: "sa_custom_parsing_strategy", functions: "discovery_function_def", behaviors: "discovery_behavior", runs: "discovery_status" };
 
 const deferredFamilies = {
 // Profile-backed families: identity and capability policy derive from
@@ -1172,7 +1172,7 @@ const deferredFamilies = {
   "discovery": {
     definition: {
       command: "discovery [subcommand]",
-      describe: "ITOM Discovery configuration: patterns, classifiers, port probes, functions and behaviors, and what each connects to; run a pattern",
+      describe: "ITOM Discovery: runs and the devices each scanned, and the patterns, classifiers, port probes, functions and behaviors behind them; run a pattern",
     },
     capabilities: { queryTable: argv => DISCOVERY_TABLES[argv._?.[1]] || "discovery_classy", mutationSubcommands: ["patterns test"], operations: { "patterns test": "create" },
       executionSubcommands: ["patterns test"], mutationContextExemptSubcommands: ["patterns test"], mcpUnavailableSubcommands: ["patterns pull"] },
