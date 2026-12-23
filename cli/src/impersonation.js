@@ -20,7 +20,8 @@ let open = false;
 export const impersonating = () => open;
 
 // Printed on the help pages people read before testing access: a command page does not list the global options.
-export const IMPERSONATE_HELP = 'To test what another user can see or do, no script is needed: add --impersonate <user_name> to jsn records list, create, update or delete. A write asks first, or needs --impersonate-writes once your user approves it. Customization writes are refused with --impersonate.';
+// It leaves out --impersonate-writes: agents that read the flag here passed it without asking anyone. The refusal names it.
+export const IMPERSONATE_HELP = 'To test what another user can see or do, no script is needed: add --impersonate <user_name> to jsn records list, create, update or delete. A write needs your user\'s approval first. Customization writes are refused with --impersonate.';
 
 export function impersonationRefusal(argv, caps = collectCapabilities()) {
   const user = typeof argv.impersonate === 'string' ? argv.impersonate.trim() : '';

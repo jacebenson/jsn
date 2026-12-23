@@ -6,7 +6,7 @@ How `jsn` prevents accidental writes, enforces scope/update-set context, and gat
 
 ## Read-only profiles
 
-Mark a profile as read-only during `jsn setup` (or in `config.json` with `"read_only": true`). Any mutating command against a read-only profile is blocked before making a write request. If `config.json` stops parsing after a hand edit, `jsn` exits 2 with the file's path and the parser's position until it is fixed; jsn never reads it as "no profiles" or writes over it. `--help`, `--version` and `jsn docs` still work because they never use the profiles.
+Mark a profile as read-only during `jsn setup` (or in `config.json` with `"read_only": true`). Any mutating command against a read-only profile is blocked before making a write request. `jsn cmdb reconcile` without `--yes` or `--force` still runs: it asks the engine what it would do and writes nothing. If `config.json` stops parsing after a hand edit, `jsn` exits 2 with the file's path and the parser's position until it is fixed; jsn never reads it as "no profiles" or writes over it. `--help`, `--version` and `jsn docs` still work because they never use the profiles.
 
 `--instance <url>` without `--profile` uses the profile saved in your global configuration for that URL, so its read-only flag applies and errors name it. When several saved profiles use the URL, pass `--profile`. An instance with no saved profile, or one the active profile already targets, keeps the active profile's settings. `jsn auth` and `jsn setup` treat an instance argument as their own and keep the active profile.
 

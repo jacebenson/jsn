@@ -567,6 +567,7 @@ export function buildCLI() {
     .command(deferredFamily('properties', wrap))
     // DATA
     .command(deferredFamily('cmdb', wrap))
+    .command(deferredFamily('discovery', wrap))
     .command(deferredFamily('cleanup', wrap))
     .command(deferredFamily('knowledge', wrap))
     .command(deferredFamily('records', wrap))

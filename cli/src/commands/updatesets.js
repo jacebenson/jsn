@@ -9,11 +9,11 @@ import { getActiveProfile } from '../config.js';
 import { resolveRuntimePreferences, renderUpdateSetName, currentTestingGuidance } from '../preferences.js';
 import { FormatAuto } from '../output.js';
 import { ensureCurrentUpdateSet, getCurrentApplication, getCurrentUpdateSet, readEffectiveUpdateSet, requireCurrentUserSysId, setCurrentApplication, setCurrentUpdateSet } from '../context.js';
-import { errAPI, errUsage, errUsageHint, errConfirmationRequired } from '../errors.js';
+import { CodeUsage, errAPI, errUsage, errUsageHint, errConfirmationRequired } from '../errors.js';
 import { resolveScope } from './scopes.js';
 import { unwrapSysId } from '../resolve-record.js';
 import { assertNoUnresolvedProblems, DEFAULT_OPERATION_TIMEOUT_MS, problemLines } from '../update-set-apply.js';
-import { planProblemDecision, readDecision, recordProblemDecision } from '../update-set-resolve.js';
+import { assertSkipsHold, planProblemDecision, readDecision, recordProblemDecision } from '../update-set-resolve.js';
 import { currentSelectionCommand } from '../current-selection.js';
 import { commandWith } from '../mutation-context.js';
 import { recallPreviousSet, rememberPreviousSet } from '../previous-update-set.js';
@@ -312,7 +312,9 @@ async function commitOrderedUpdateSets(argv, app, identifiers) {
     const previewProblems = await app.sdk.listUpdateSetPreviewProblems(sysID);
     try {
       assertNoUnresolvedProblems(previewProblems);
+      await assertSkipsHold(app.sdk, previewProblems);
     } catch (error) {
+      if (error.code !== CodeUsage) throw error;
       throw errUsage(`Refusing the ordered commit: "${name}" has not previewed clean.\n${error.message}`);
     }
     targets.push({ sys_id: sysID, name, preview_problems: previewProblems.count });
@@ -1355,7 +1357,8 @@ export function updateSetsCmd(wrap) {
             .positional('name', { type: 'string', array: true, describe: 'Retrieved update set name or sys_id; several with --ordered' })
             .option('ordered', { type: 'boolean', describe: 'Commit every set in the given order with one CICD commitMultiple request' })
             .option('yes', { type: 'boolean', describe: 'Confirm applying the update set(s) to the selected target' })
-            .option('timeout', { type: 'number', describe: 'Seconds to wait for the commit tracker (default 600)' }),
+            .option('timeout', { type: 'number', describe: 'Seconds to wait for the commit tracker (default 600)' })
+            .epilogue('ServiceNow commits by the proposed action on each previewed update, not by the status of its problem. A problem marked skipped whose update would still be committed stops the commit before anything is sent.'),
           handler: wrap(async (argv, app) => {
             const identifiers = (Array.isArray(argv.name) ? argv.name : [argv.name])
               .map((value) => String(value ?? '').trim())
@@ -1382,6 +1385,7 @@ export function updateSetsCmd(wrap) {
             }
             const previewProblems = await app.sdk.listUpdateSetPreviewProblems(sysID);
             assertNoUnresolvedProblems(previewProblems);
+            await assertSkipsHold(app.sdk, previewProblems);
             const question = `Commit retrieved update set "${name}" (${previewProblems.count} preview problem(s), none unresolved) to ${app.getEffectiveInstance()}? This applies its changes to the instance.`;
             if (!await confirmUpdateSetMutation(argv, app, question, ['updatesets', 'commit', sysID, '--yes'])) return;
             const progress = await app.sdk.commitUpdateSet(sysID, { timeoutMs: timeoutFrom(argv) });
