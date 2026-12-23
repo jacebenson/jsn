@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { createYamlWorkflowMock, failure, json, IDS } from './helpers/yaml-workflow-mock.js';
 import { quoteShellArg } from '../src/helpers.js';
 import { isMutationCommand } from '../src/mutations.js';
+import { yargs } from '../src/cli-adapter.js';
+import { cmdbCmd } from '../src/commands/cmdb.js';
 
 const yaml = createRequire(new URL('../package.json', import.meta.url))('js-yaml');
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
@@ -785,6 +787,44 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   const refusedRelated = await mock.run(['cmdb', 'reconcile', attemptPath]);
   assert.deepEqual([refusedRelated.exit, refusedRelated.envelope.data.has_error, refusedRelated.envelope.data.errored_items.map(item => [item.kind, item.errors])], [1, true, [['related_item', ['INVALID_INPUT_DATA: no serial']]]]);
   assert.match((await mock.run(['cmdb', 'reconcile', attemptPath, '--csv'])).stdout, /related_item,[^\n]*INVALID_INPUT_DATA: no serial/);
+
+  // identify is the same simulation under its own name: the same request and answer, both labelled, on a read-only profile too.
+  reply.items[0].relatedItems = [lookup];
+  reply.relations = [{ className: 'cmdb_rel_ci', operation: 'INSERT', inputIndices: [0] }];
+  const MODE = 'Identification only: the reply reports no reconciliation result, and nothing was written to the CMDB.';
+  const sentBefore = mock.writes().length;
+  const identified = await mock.run(['cmdb', 'identify', attemptPath, '--source', 'ServiceNow'], { profile: 'locked' });
+  const sent = mock.writes().slice(sentBefore);
+  assert.equal(identified.exit, 0, identified.stdout + identified.stderr);
+  assert.deepEqual([sent.map(req => req.pathname), sent[0].searchParams.get('sysparm_data_source'), sent[0].json()], [['/api/now/identifyreconcile/query'], 'ServiceNow', attemptPayload]);
+  const reconciled = await mock.run(['cmdb', 'reconcile', attemptPath, '--source', 'ServiceNow'], { profile: 'locked' });
+  assert.deepEqual(identified.envelope, reconciled.envelope, 'one path, so the two commands cannot drift apart');
+  assert.deepEqual([identified.envelope.data.mode, identified.envelope.data.relations.length], [MODE, 1]);
+  assert.match(identified.envelope.data.rerun, /cmdb reconcile \S+ --source ServiceNow --yes/);
+  for (const command of ['identify', 'reconcile']) {
+    const text = (await mock.run(['cmdb', command, attemptPath, '--styled'])).stdout;
+    assert.ok(text.includes(`Mode: ${MODE}`) && /Relations \(1\):/.test(text), text);
+  }
+  assert.equal(written.envelope.data.mode, 'Identification and reconciliation: the engine was asked to write.');
+  reply.items[0].maskedAttributes = ['os'];
+  assert.match((await mock.run(['cmdb', 'identify', attemptPath])).envelope.data.mode, /^Simulation: the engine reported the fields reconciliation would hold back/, 'the label follows the reply');
+  // It never writes: --yes, and --force that stands for it, are refused before any request with the command that does write.
+  for (const flag of ['--yes', '--force']) {
+    const sent = mock.requests.length;
+    const refused = await mock.run(['cmdb', 'identify', attemptPath, flag]);
+    assert.deepEqual([refused.exit, refused.envelope.code, mock.requests.length - sent], [2, 'usage_error', 0], flag);
+    assert.match(refused.envelope.hint, /jsn .*cmdb reconcile \S+ --yes/);
+  }
+  const help = [], write = process.stdout.write;
+  process.stdout.write = chunk => { help.push(String(chunk)); return true; };
+  try { await yargs(['cmdb', 'identify', '--help']).command(cmdbCmd(fn => fn)).parse(); } finally { process.stdout.write = write; }
+  assert.match(help.join(''), /--source /);
+  assert.doesNotMatch(help.join(''), /^ +--yes/m, 'help does not offer the option it refuses');
+  assert.equal(isMutationCommand({ _: ['cmdb', 'identify'] }), false);
+  for (const words of [['identify'], ['simulate'], ['identification', 'simulator'], ['which', 'ci', 'would', 'match']]) {
+    const [first] = (await mock.run(['find', ...words])).envelope.data.results;
+    assert.equal(first?.invocation, 'jsn cmdb identify <payload>', words.join(' '));
+  }
 });
 
 
