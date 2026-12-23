@@ -68,7 +68,7 @@ test('connections plan names what still sends Basic Auth, and oauth-credential m
   assert.deepEqual([preview.data.dry_run, preview.data.profile, writes().length], [true, 'Acme new default_profile', 0]);
   const done = await run(...args, '--yes');
   assert.equal(done.exit, 0, said(done));
-  assert.deepEqual(writes().map(w => `${w.pathname.split('/').at(-1)} ${w.urlObject.searchParams.get('sysparm_fields')} ${w.urlObject.searchParams.get('sysparm_input_display_value')}`), ['oauth_entity sys_id true', 'oauth_2_0_credentials sys_id true'], 'the instance encrypts a secret only when it is sent as a display value');
+  assert.deepEqual(writes().map(w => `${w.pathname.split('/').at(-1)} ${w.urlObject.searchParams.get('sysparm_fields')} ${w.urlObject.searchParams.get('sysparm_input_display_value')}`), ['oauth_entity sys_id true', 'oauth_2_0_credentials sys_id null'], 'the instance encrypts a secret only when it is sent as a display value, and a reference is sent as it is');
   assert.deepEqual(writes()[0].json(), { name: 'Acme new', type: 'oauth_provider', client_id: 'abc', client_secret: SECRET, token_url: 'https://auth.acme.example/token', default_grant_type: 'client_credentials', active: 'true' });
   assert.deepEqual(writes()[1].json(), { name: 'Acme new', oauth_entity_profile: id('7'), active: 'true' });
   assert.deepEqual([done.data.verified, done.data.profile.name], [true, 'Acme new default_profile']);

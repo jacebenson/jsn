@@ -90,8 +90,7 @@ export async function getRecord(sdk, options) {
   return (await printable(sdk, options.table, [record], options.displayValues))[0];
 }
 
-// These print the record the write sent back, so no record back is an error. A caller
-// that judges a write by reading it back calls sdk.create/update directly and gets null.
+// These print the record the write sent back, so no record back is an error.
 export async function createRecord(sdk, { table, data }) {
   const { passwords, others } = splitPasswords(sdk, table, data);
   const record = await sdk.create(table, others || {});

@@ -521,6 +521,10 @@ export function reportNotPersisted(mismatches, { action, strict, writeMode, tabl
       process.stderr.write(`⚠ field "${mismatch.field}" is a password field and was stored as readable text, not encrypted. Set it again with a profile that can read sys_dictionary, which is how jsn tells a password field\n`);
       continue;
     }
+    if (mismatch.reason === 'password' && !mismatch.got) {
+      process.stderr.write(`⚠ field "${mismatch.field}" is a password field and reads back empty: it was not saved, or your account may not read it\n`);
+      continue;
+    }
     process.stderr.write(`⚠ field "${mismatch.field}" was not persisted (sent: "${mismatch.sent}", got: "${mismatch.got}")${mismatch.reason === 'too_long' ? `: it is too long, the column holds ${mismatch.limit} characters and ${String(mismatch.sent).length} were sent`
       : mismatch.reason === 'replaced' ? ': the instance stored another value in its place'
         : mismatch.reason === 'password' ? ': the instance left the password as it was, which it does without an error when your account may not write the field' : ''}\n`);

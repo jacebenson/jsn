@@ -81,10 +81,11 @@ function readSecretFile(value) {
   return { file, secret, loose: (stat.mode & 0o077) !== 0 };
 }
 
-// Read as display values so the instance encrypts client_secret, which it stores as readable text otherwise. No other field here reads differently.
+// An insert with a client_secret is read as display values, so the instance encrypts it; otherwise it stores readable text. An insert without one
+// carries a reference, which that setting reads differently.
 async function insertQuiet(sdk, table, body) {
   await sdk._guardTableMutation(table, null, Object.fromEntries(Object.entries(body).filter(([k]) => k !== 'client_secret')));
-  const reply = await sdk.request(`${sdk.baseURL}/api/now/table/${table}?sysparm_fields=sys_id&sysparm_input_display_value=true`, { method: 'POST', body: JSON.stringify(body) });
+  const reply = await sdk.request(`${sdk.baseURL}/api/now/table/${table}?sysparm_fields=sys_id${body.client_secret ? '&sysparm_input_display_value=true' : ''}`, { method: 'POST', body: JSON.stringify(body) });
   if (!reply?.result || !SYS_ID.test(raw(reply.result.sys_id))) throw new AppError(CodeAPI, `The ${table} insert returned no sys_id, so whether it was created is unknown.`, `Look for it: jsn records list --table ${table} --query "name=${body.name}"`);
   return raw(reply.result.sys_id);
 }

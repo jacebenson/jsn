@@ -151,7 +151,7 @@ async function savedPasswords() {
   }
   // So is a password the instance cleared or kept as readable text, and any other field it changed on the way.
   for (const [after, message] of [
-    [row => { row.pass_phrase_text = ''; }, /field "pass_phrase_text" was not persisted/],
+    [row => { row.pass_phrase_text = ''; }, /field "pass_phrase_text" is a password field and reads back empty: it was not saved, or your account may not read it/],
     [row => { row.pass_phrase_text = TYPED; }, /field "pass_phrase_text" is a password field and was stored as readable text, not encrypted/],
     [row => { row.stars = 'five'; }, /field "stars" was not persisted/],
   ]) assert.match((await instance({ after }).run('records', 'update', ...at, ...secret, '-f', 'stars=5')).stderr, message);
@@ -284,7 +284,7 @@ test('no read or write prints a password: each display mode names the field type
       const dropped = await run('records', 'update', '--table', TABLE, '--sys-id', ID, ...set);
       assert.match(dropped.stderr, /field "pass_phrase_text" was not persisted \(sent: "\*{8}", got: "\*{8}"\)/);
       const unset = await run('records', 'update', '--table', TABLE, '--sys-id', EMPTY, ...set);
-      assert.match(unset.stderr, /field "pass_phrase_text" was not persisted \(sent: "\*{8}", got: ""\)/);
+      assert.match(unset.stderr, /field "pass_phrase_text" is a password field and reads back empty/);
     }
     await withCli(async (jsn, requests) => {
       const { code, stdout } = await jsn('records', 'create', '--table', TABLE, ...set, '-f', 'stars=5', '--json');
