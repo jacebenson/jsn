@@ -27,7 +27,7 @@
 import { validatePackageTarget, packageAppSysId, packagedDeletes, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
 import { checkRecordsAgainstSchema, readInstanceSchema } from './app-schema.js';
-import { fieldDifference, rawText, readInstalledRowStrict } from './app-deploy.js';
+import { fieldDifference, rawText, readbackColumn, readInstalledRowStrict } from './app-deploy.js';
 import { projectRecords } from './app-install-unit.js';
 
 // One page of Table API rows. The unmanaged scan asks only for sys_id, so this
@@ -71,8 +71,8 @@ function comparedFields(fields) {
 function rowDifferences(fields, row, present) {
   const differences = [];
   for (const field of comparedFields(fields)) {
-    if (present && !present.has(field.name)) continue;
-    const difference = fieldDifference(field, row[field.name]);
+    if (present && !present.has(readbackColumn(field))) continue;
+    const difference = fieldDifference(field, row[readbackColumn(field)]);
     if (difference) differences.push({ field: field.name, ...difference });
   }
   return differences;
@@ -257,7 +257,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     try {
       // Strict, as the tombstone read is: an unreadable row must not present
       // itself as an absent one, which the plan would report as an add.
-      read = await readInstalledRowStrict(sdk, record, all.map(field => field.name));
+      read = await readInstalledRowStrict(sdk, record, all.map(readbackColumn));
     } catch (error) {
       const reason = oneLine(error?.message) || String(error);
       problems.push(`${record.table}/${record.sys_id}: the instance's row could not be read (${reason}), `
@@ -280,7 +280,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     // cannot be compared, exactly as the deploy's readback reports it: never
     // silently drop it, and never call it a change.
     for (const field of fields) {
-      if (field.verify !== false && !read.present.has(field.name)) {
+      if (field.verify !== false && !read.present.has(readbackColumn(field))) {
         unverified.push(`${record.table}/${record.sys_id} ${field.name}: not a column on this table`);
       }
     }

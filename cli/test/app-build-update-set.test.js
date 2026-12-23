@@ -25,6 +25,8 @@ import {
   buildAppUpdateSet, buildUpdateSetDocument, serializeUpdateSetDocument,
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
+import { buildRecordXml } from '../src/app-build-package.js';
+import { verifyInstall } from '../src/app-deploy.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { planFluentConversion } from '../src/app-convert.js';
@@ -193,7 +195,7 @@ test('builds one envelope the importer accepts, with one member per record', (t)
   assert.equal(new Set(document.members.map(member => member.fields.sys_id)).size, 2);
 });
 
-test('the payload describes the record, its fields, and its script as escaped text', (t) => {
+test('the payload describes the record, its fields, and its script as escaped text', async (t) => {
   const project = buildFixtureProject(t);
   const payload = buildRecordPayload(project.records[0]);
   assert.match(payload, /^<record_update table="sys_script"><sys_script action="INSERT_OR_UPDATE">/);
@@ -217,6 +219,21 @@ test('the payload describes the record, its fields, and its script as escaped te
   assert.equal(xml.includes('CDATA'), false, 'no CDATA in the envelope either');
   // Two levels of escaping: the payload's own `&#13;` is text in the envelope.
   assert.ok(xml.includes('&amp;#13;'), 'CR survives as a reference inside the escaped payload');
+
+  // The platform resolves these by the name attribute; an id is left as it is.
+  const table = value => ({ sys_id: SYS_ID_A, table: 'sys_db_object', fields: { name: 'x_1_demo_loan', super_class: value } });
+  for (const write of [buildRecordPayload, record => buildRecordXml(record, project.app)]) {
+    assert.ok(write(table('task')).includes('<super_class name="task">task</super_class>'));
+    assert.ok(write(table(SYS_ID_B)).includes(`<super_class>${SYS_ID_B}</super_class>`));
+  }
+  // The instance answers with its own sys_id for that parent, so the readback compares the name.
+  const readback = parent => verifyInstall({
+    project: { app: project.app, records: [table('task')], tombstones: [] },
+    sdk: { list: async (name, query) => (name === 'sys_app' ? [] : [Object.fromEntries(query.get('sysparm_fields').split(',')
+      .map(field => [field, { sys_id: SYS_ID_A, sys_scope: APP_SYS_ID, name: 'x_1_demo_loan', super_class: SYS_ID_B, 'super_class.name': parent }[field] ?? '']))]) },
+  });
+  assert.equal((await readback('task')).verified, 1);
+  assert.match((await readback('cmdb_ci')).mismatches.at(-1), /super_class/);
 });
 
 test('a re-serialized envelope is byte-identical and still inspects, and script text round-trips through the parsed payload', (t) => {
@@ -943,6 +960,11 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
         sdkRow('sys_hub_action_status_metadata', RULES, { action_type_id: ACTION }),
         sdkClear('sys_hub_status_condition', `action_status_metadata_id=${RULES}`),
       ],
+      // The SDK makes up an id for a parent table it does not ship; the name beside it is what resolves.
+      sys_db_object: [
+        sdkRow('sys_db_object', id('89').slice(32), { name: 'x_test_app_order', super_class: OTHER }).replace('<super_class>', '<super_class name="task">'),
+        sdkRow('sys_db_object', id('98').slice(32), { name: 'x_test_app_line', super_class: id('89').slice(32) }).replace('<super_class>', '<super_class name="x_test_app_order">'),
+      ],
     });
 
     const converted = runApp(project, ['convert', project.sdk, '--out', project.out]);
@@ -950,6 +972,11 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
     const artifact = path.join(path.dirname(project.out), 'app.xml');
     const built = runApp(project, ['build', '--dir', project.out, '--out', artifact]);
     assert.equal(built.status, 0, built.stderr);
+    const parents = [...fs.readFileSync(artifact, 'utf8').matchAll(/&lt;super_class.*?\/super_class&gt;/g)].map(match => match[0]);
+    assert.deepEqual(parents.sort(), [
+      '&lt;super_class name="task"&gt;task&lt;/super_class&gt;',
+      `&lt;super_class&gt;${id('89').slice(32)}&lt;/super_class&gt;`,
+    ]);
 
     const row = (table, sysId, fields) => [`${table}/${sysId}`, { table, fields: { sys_id: sysId, ...fields } }];
     const state = new Map([
@@ -971,6 +998,8 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
     ]);
     applyEnvelope(fs.readFileSync(artifact, 'utf8'), state);
     assert.deepEqual([...state.keys()].sort(), [
+      `sys_db_object/${id('89').slice(32)}`,
+      `sys_db_object/${id('98').slice(32)}`,
       `sys_documentation/${id('a')}`,
       `sys_element_mapping/${id('c')}`,
       `sys_hub_action_instance_v2/${KEPT}`,

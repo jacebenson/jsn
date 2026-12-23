@@ -36,6 +36,7 @@ import { SaxesParser } from 'saxes';
 import { AppError, errUsage } from './errors.js';
 import { SCRIPT_ELEMENTS } from './app-pull.js';
 import { cleanupKey, cleanupScopeProblem, parseCleanupQuery } from './app-cleanup.js';
+import { referencedName } from './app-named-reference.js';
 
 export const CONFIG_FILE = 'now.config.json';
 export const BUILD_DIR = path.join('dist', 'app');
@@ -296,8 +297,9 @@ export function normalizeBareAttributes(xml) {
  * a skipped line: a removal the source asked for cannot be dropped silently.
  *
  * A reference arrives as `<sys_scope display_value="x_1234_app">a1b2…</sys_scope>`:
- * the text is the value and the attribute is only a label, so the attribute is
- * not read.
+ * the text is the value and `display_value` is only a label, so it is not read.
+ * A `name` attribute is kept beside the value: it is what the platform resolves
+ * when the id is not a row this build ships (app-named-reference.js).
  *
  * A field that itself contains elements — and no `action` anywhere inside — is
  * not a value this format carries. It is reported by name instead of being
@@ -318,7 +320,7 @@ export function parseRecordXML(xml, file = '') {
 
   const openRecord = tag => {
     stack.push({
-      table: tag.name, values: new Map(), depth, field: null, action: tag.attributes?.action,
+      table: tag.name, values: new Map(), names: new Map(), depth, field: null, action: tag.attributes?.action,
       query: tag.attributes?.query, children: false,
     });
   };
@@ -348,6 +350,7 @@ export function parseRecordXML(xml, file = '') {
         return;
       }
       frame.field = { name: tag.name, text: '', nested: false, depth };
+      if (tag.attributes?.name) frame.names.set(tag.name, tag.attributes.name);
       return;
     }
     if (frame.field) frame.field.nested = true;
@@ -380,6 +383,7 @@ export function parseRecordXML(xml, file = '') {
           table: frame.table,
           sys_id: (frame.values.get('sys_id') ?? '').trim(),
           values: frame.values,
+          names: frame.names,
           action: frame.action,
           ...(frame.action === 'delete_multiple' ? { query: frame.query ?? '' } : {}),
         });
@@ -442,6 +446,7 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
   }
 
   const converted = [];
+  const namedReferences = [];
   const tombstones = [];
   const cleanupInstructions = [];
   const skipped = [];
@@ -520,6 +525,17 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
       code,
       name: recordName(record.table, record.values, record.sys_id),
     });
+    if (record.names?.size) namedReferences.push({ record: converted.at(-1), names: record.names });
+  }
+
+  // A parent table or role the build does not ship: its id is the SDK's own and
+  // names no row on any instance, so the project keeps the name instead.
+  const shipped = new Set(converted.map(record => record.sys_id));
+  for (const { record, names } of namedReferences) {
+    for (const [field, name] of names) {
+      const id = record.fields[field];
+      if (SYS_ID.test(id ?? '') && !shipped.has(id) && referencedName(record.table, field, name)) record.fields[field] = name.trim();
+    }
   }
 
   const dropped_non_columns = [...droppedMap.values()].sort((a, b) => (

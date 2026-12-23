@@ -279,6 +279,9 @@ export function rawText(value) {
   return String(value);
 }
 
+/** The column that answers this field: a reference held by name is read as its target's name. */
+export const readbackColumn = field => field.readAs ?? field.name;
+
 /**
  * How one field the package carries differs from what the instance stored.
  *
@@ -583,7 +586,7 @@ export async function verifyInstall({ sdk, project, before = null }) {
   const matchedByKey = [];
   for (const record of projectRecords(project)) {
     const fields = recordVerificationFields(record, app);
-    const read = await readInstalledRow(sdk, record, fields.map(field => field.name));
+    const read = await readInstalledRow(sdk, record, fields.map(readbackColumn));
     const found = read.rows;
     if (found.length !== 1) {
       mismatches.push(`${record.table}/${record.sys_id}: expected exactly one record, the instance returned ${found.length}`
@@ -598,12 +601,12 @@ export async function verifyInstall({ sdk, project, before = null }) {
       if (field.verify === false) continue;
       // Found by its key, the row carries the platform's sys_id, not the package's.
       if (read.key && field.name === 'sys_id') continue;
-      if (!read.present.has(field.name)) {
+      if (!read.present.has(readbackColumn(field))) {
         skipped.push(`${record.table}/${record.sys_id} ${field.name}: not a column on this table`);
         continue;
       }
       const difference = compareField({
-        table: record.table, sysId: record.sys_id, field, actual: rawText(found[0][field.name]),
+        table: record.table, sysId: record.sys_id, field, actual: rawText(found[0][readbackColumn(field)]),
       });
       if (difference) differences.push(difference);
     }

@@ -43,6 +43,7 @@ import { inspectUpdateSetXML } from './update-set-xml.js';
 import { AppError } from './errors.js';
 import { childPlacement, projectInstallRecords } from './app-install-unit.js';
 import { cleanupAnchorTerms } from './app-cleanup.js';
+import { referencedName } from './app-named-reference.js';
 
 // Element order is part of the output format: a document serializes the same
 // way every time, and a parsed-then-reserialized document is byte-identical.
@@ -123,6 +124,12 @@ export function buildRecordPayload(record, cleanups = []) {
     + `${instructions}${recordPayloadElements(record)}</record_update>`;
 }
 
+/** One field element; a reference the platform resolves by name also carries that name. */
+export function fieldElement(table, name, value) {
+  const target = referencedName(table, name, value);
+  return `<${name}${target ? ` name="${escapeXmlAttribute(target)}"` : ''}>${escapeXmlText(value)}</${name}>`;
+}
+
 /**
  * The record element and its fields. Nested children are additional record
  * elements in the same document (issue #764): the payload is the install unit,
@@ -142,7 +149,7 @@ function recordPayloadElements(record) {
   ];
   for (const [name, value] of Object.entries(record.fields)) {
     if (name === 'sys_id') continue; // emitted once, from the record identity
-    parts.push(`<${name}>${escapeXmlText(value)}</${name}>`);
+    parts.push(fieldElement(table, name, value));
   }
   for (const [name, entry] of Object.entries(record.code ?? {})) {
     parts.push(`<${name}>${escapeXmlText(entry.text)}</${name}>`);
