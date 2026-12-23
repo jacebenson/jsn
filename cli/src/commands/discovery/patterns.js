@@ -9,7 +9,8 @@ const script = d => d.script === null ? 'Script: not read' : `Script:\n${d.scrip
 
 export const patternsNouns = () => [
   { noun: 'patterns', aliases: ['pattern'], describe: 'Discovery patterns (sa_pattern): the steps that identify and explore a device or application', subcommands: [
-    listCommand('patterns', 'pattern', 'List Discovery patterns with their type, CI type and state, never their body', listPatterns, patternLine),
+    { ...listCommand('patterns', 'pattern', 'List Discovery patterns with their type, CI type and state, never their body', listPatterns, patternLine),
+      discoveryTasks: [{ phrases: ['discovery pattern', 'discovery patterns'], description: 'List Discovery patterns by name, type or CI type' }] },
     showCommand('patterns', 'pattern', 'Show a Discovery pattern: its pre and post scripts, its CI types, and the classifiers that trigger it, without its body', showPattern, d => [
       patternLine(d),
       section('Pre and post scripts', d.prepost, r => `${r.name}, ${r.when ?? '-'}, order ${r.order ?? '-'}${off(r)}`),
