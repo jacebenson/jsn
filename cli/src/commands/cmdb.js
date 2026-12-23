@@ -17,7 +17,7 @@ import {
   resolveFieldsParam,
 } from '../helpers.js';
 import { errAmbiguous, errNotFound, errUsage } from '../errors.js';
-import { formatReconcileResult, loadReconcilePayload, reconcileCMDB } from '../cmdb-reconcile.js';
+import { formatReconcileResult, loadReconcilePayload, reconcileCMDB, reconcileRows } from '../cmdb-reconcile.js';
 import { listRecords, sysIdTieBreak } from '../records-engine.js';
 
 import { cmdbSearchCmd } from './cmdb-search.js';
@@ -752,7 +752,8 @@ export function cmdbCmd(wrap) {
               + 'jsn cmdb reconcile payload.json --source ServiceNow\n'
               + 'jsn cmdb reconcile payload.json --source ServiceNow --yes\n'
               + 'Without --yes or --force, sends POST /api/now/identifyreconcile/query (nothing written, so a read-only profile can run it), then reads each matched CI and lists the sent fields that differ, their recorded source (cmdb_datasource_last_update) and the static reconciliation rules that cover them. It warns when two or more sources have a rule for a value with no recorded source, because the lower-priority one can overwrite it.\n'
-              + 'With --yes or --force, sends POST /api/now/identifyreconcile and reports written sys_ids and any fields a reconciliation rule held back. Any item or relation error exits non-zero.',
+              + 'Each item shows the identifier entry it matched (a cmdb_identifier_entry sys_id) and every identification attempt: rule, attributes, table and MATCHED, NO_MATCH, SKIPPED or MULTI_MATCH. Related items show theirs when the reply includes them. --csv and --tsv print one row per attempt, without the field comparison; use --json for both.\n'
+              + 'With --yes or --force, sends POST /api/now/identifyreconcile and reports written sys_ids and any fields a reconciliation rule held back. Any item, related item or relation error exits non-zero.',
             ),
           handler: wrap(async (argv, app) => {
             // Validate payload file and options before any network call.
@@ -774,6 +775,7 @@ export function cmdbCmd(wrap) {
 
             const data = { ...result, ...(rerun ? { rerun } : {}) };
             Object.defineProperty(data, '_formatted', { value: formatReconcileResult(data), enumerable: false });
+            if (['csv', 'tsv'].includes(app.output.getFormat())) Object.defineProperty(data, 'records', { value: reconcileRows(data), enumerable: false });
 
             const erroredNames = data.errored_items.map((e) => e.label).join(', ');
             let summary;
