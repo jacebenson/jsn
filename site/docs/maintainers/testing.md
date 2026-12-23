@@ -90,16 +90,22 @@ the full offline CLI suite on Ubuntu and run an explicit focused selection on
 macOS and Windows from `.github/scripts/platform-cli-tests.mjs` (paths, quoting,
 real subprocesses, credential backends and application packaging). That selection
 must resolve to non-empty existing `cli/test/*.test.js` files and fails without a
-full-suite fallback; it prints the selected file count. Manual
-`.github/workflows/cli.yml` dispatches run the full suite on all three runners.
+full-suite fallback; it prints the selected file count. `.github/workflows/cli.yml` has no standalone manual trigger.
 `release-prod.yml` (dispatched from trusted `main`) and `publish-prod.yml` call
 that workflow with `full_suite: true` for the exact release pull request commit
 and immutable tag commit, and gate release evidence/publish on it; the live YAML
-gate also runs for the release candidate under the protected `vendor-2`
-environment. `release-prod.yml` records both `Release validation` and the
-required `Tests` check automatically for the exact candidate after all jobs
-pass. Ordinary `Tests` on a generated release PR still refuses to pass until
-the exact head has the successful `Release validation` check. Locally,
+gate also runs for the release candidate after the manual
+`Release: Prepare production release` dispatch authorizes disposable `vendor-2`
+writes, then executes in `vendor-2` without a separate approval job.
+`release-prod.yml` creates pending `Release validation` and required `Tests`
+checks as soon as the generated candidate PR exists, then always updates them in
+place to terminal success only when `prepare`, CLI validation and live
+acceptance all pass (otherwise terminal failure and a failed evidence job).
+Ordinary `ci.yml` keeps `Tests` for normal PRs and uses `Release PR checks` on
+generated release PRs, running only affected-application checks and never
+invoking the release verifier, so it cannot race the authoritative `Tests`
+check; required `Tests` on a release PR comes solely from exact-SHA release
+evidence. Locally,
 `--all`, `JSN_FULL_SUITE=1` or a manual `--out`/`JSN_SELECTED_TESTS_FILE` run
 remain available for diagnosis.
 
@@ -192,14 +198,20 @@ reports or logs.
 
 ### Protection and gate
 
-`.github/workflows/yaml-live-acceptance.yml` is the reusable protected vendor-2
-YAML gate. It accepts an exact full `sha`, runs only from canonical
-`jacebenson/jsn` `refs/heads/main`, guards that the candidate commit is reachable
-from a canonical origin branch, uses the protected `vendor-2` environment with
-required reviewers, and has no automatic PR or main-push trigger. Same-repository
-PRs and release PR candidates are tested from a trusted `main` dispatch with the
-exact candidate SHA; branch-dispatched YAML and fork PR heads are refused and
-cannot access environment secrets.
+`.github/workflows/yaml-live-acceptance.yml` is the reusable live YAML gate. It
+is called via `workflow_call` only (no standalone manual trigger), accepts an
+exact full `sha`, runs only from canonical `jacebenson/jsn`
+`refs/heads/main`, and guards that the candidate commit is reachable from a
+canonical origin branch. The `live-yaml` job waits on `validate`, uses
+`vendor-2` only for the existing configuration and secrets, and has no
+automatic PR or main-push trigger. The manual
+`Release: Prepare production release` dispatch is the authorization for
+disposable `vendor-2` test writes; there is no separate approval job or
+environment dependency. Routine `acceptance.yml` reads on `vendor-2` remain
+unattended; the separate `pdi` mutation reviewer rule is unchanged.
+Same-repository PRs and release candidates are tested only through the trusted
+`main` release prepare dispatch with the exact candidate SHA; branch-dispatched
+YAML and fork PR heads are refused and cannot access environment secrets.
 
 The workflow checks out the exact candidate SHA, verifies a clean worktree, runs
 `run-all.mjs` with `--expect-sha`, evaluates the pinned gate, and uploads only
@@ -213,9 +225,13 @@ zero `FAIL`. Only the pinned allowlist in
 
 Any new, renamed or unconfirmed `BLOCKED` result fails. `release-prod.yml`
 calls this workflow as a required job for the exact release pull request commit
-alongside all-platform CLI validation, then records the `Release validation` and
-required `Tests` checks on that candidate SHA automatically; ordinary `Tests` on
-release branches still requires `Release validation`. `release-finalize.yml`
+alongside all-platform CLI validation, creates pending `Release validation` and
+required `Tests` checks for that candidate SHA, and updates them to terminal
+success only after all jobs pass (otherwise terminal failure, including
+finalizing already-created pending checks when `prepare` partially fails);
+ordinary `Tests` on release branches is renamed `Release PR checks` and reports
+affected-application checks only without invoking the release verifier.
+`release-finalize.yml`
 tags the merged version bump and dispatches publication; keep the required
 `Tests` check as the PR status check. The live YAML gate is a protected
 manual/release evidence lane, not a normal feature PR job.

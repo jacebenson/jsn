@@ -43,23 +43,32 @@ checkout's package version to match the channel's current npm tag.
 ## Publishing from the repository
 
 Package commands run in `cli/`; the repository root is private and must not be published.
-Production releases use the manual Prepare release workflow (`release-prod.yml`)
-with `patch`, `minor`, or `major`. It opens a generated release pull request
-changing only `cli/package.json` and `cli/package-lock.json`; it never merges,
-tags or publishes. The same workflow runs the full Ubuntu, macOS and Windows CLI
-suite plus the protected `vendor-2` live YAML acceptance gate for that exact
-commit, then records both `Release validation` and the required `Tests` check on
-the exact candidate SHA automatically, so no manual rerun is needed. Ordinary
-release-branch `Tests` in `ci.yml` still refuses to pass without that exact
-`Release validation` check tied to the successful trusted-main workflow run, so
-a check from an older commit cannot satisfy an updated branch. Merging the pull
+Production releases use the manual `Release: Prepare production release` workflow (`release-prod.yml`)
+with `patch`, `minor`, or `major`. Dispatching it authorizes the full Ubuntu,
+macOS and Windows offline CLI suite and the disposable `vendor-2` live YAML
+acceptance suite (writes to disposable test resources, cleaned up per scenario);
+no separate environment approval is required. It opens a generated release pull
+request changing only `cli/package.json` and `cli/package-lock.json`; it never
+merges, tags or publishes. The same workflow runs the full all-platform CLI
+suite plus the `vendor-2` live YAML acceptance gate for that exact commit,
+creates pending `Release validation` and required `Tests` checks on the exact
+candidate SHA, then updates those same checks to terminal success only if
+`prepare`, CLI validation and live acceptance all pass, otherwise terminal
+failure. Ordinary `ci.yml` preserves the `Tests` job name for normal PRs and main
+pushes, but uses `Release PR checks` on generated `release/v*` pull requests and
+runs only ordinary affected-application checks there. It never invokes the
+release verifier, so it cannot race or duplicate the authoritative `Tests`
+check; required `Tests` on a release PR exists solely as exact-SHA release
+evidence. The strict release-gate verifier still requires completed successful
+trusted-main workflow metadata and exact candidate SHA when finalization uses
+it. Merging the pull
 request is the release authorization. The finalizer (`release-finalize.yml`)
 detects the merged version bump, ensures one immutable version tag on the
 merged commit, creates the GitHub release from generated notes, and dispatches
 npm publishing for that exact tag. If validation fails or `main` advances,
-close the pull request and run Prepare release again. A missing, skipped or
-failing gate (or unapproved protected environment) blocks the release. Do not
-push release tags or publish locally as a substitute.
+close the pull request and run `Release: Prepare production release` again. A
+missing, skipped or failing gate blocks the release. Do not push release tags or
+publish locally as a substitute.
 
 Pushes to `main` are validated once by CI, then promoted to `dev` and published
 as a prerelease under npm's `dev` tag. Promotion triggers on that commit's

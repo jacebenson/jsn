@@ -58,7 +58,7 @@ function runScenario(test, extraArgs = []) {
     });
   });
 }
-const aggregate = { command: ['node', fileURLToPath(import.meta.url), ...argv], profile: flags.profile, origin: flags['expect-instance'], expected_user: flags['expect-user'] ?? null, require_admin: flags.requireAdmin === true, report_dir: outDir, results: [], blocked: [], aggregate: null, cleanup: null };
+const aggregate = { command: ['node', fileURLToPath(import.meta.url), ...argv], profile: flags.profile, origin: flags['expect-instance'], expected_user: flags['expect-user'] ?? null, require_admin: flags.requireAdmin === true, report_dir: outDir, results: [], blocked: [], aggregate: null, cleanup: null, actor_provisioning: null, actor_cleanup: null };
 let original = null, owned = null, failure = null;
 try {
   const preflight = runPreflight({ cli, profile: flags.profile, expectInstance: flags['expect-instance'], expectUser: flags['expect-user'], requireAdmin: flags.requireAdmin === true });
@@ -85,7 +85,7 @@ try {
   aggregate.results.push(...await Promise.all(parallel.map(test => runScenario(test))));
   for (const test of serial) {
     if (test === 'catalog-approval-lifecycle') {
-      let actorContext = null, actorResult = null, actorError = null;
+      let actorContext = null, actorResult = null, actorError = null, actorEvidence = null;
       try {
         await withCatalogActors({
           cli, profile: flags.profile, expectInstance: flags['expect-instance'],
@@ -95,10 +95,15 @@ try {
           actorResult = await runScenario(test, ['--actors-file', ctx.actorsFile]);
           return actorResult;
         });
-      } catch (error) { actorError = error.message; }
+      } catch (error) {
+        actorError = error.message;
+        actorEvidence = error?.catalogActorEvidence || null;
+      }
       if (!actorResult) actorResult = { test, status: 'FAIL', exit: null, wall_ms: null, runner_ms: null, cli_calls: null, report_path: null, error: actorError || 'catalog actor setup failed' };
       else if (actorError && actorResult.status === 'PASS') { actorResult.status = 'FAIL'; actorResult.error = actorError; }
-      aggregate.actor_cleanup = actorContext?.cleanup || null;
+      const evidence = actorEvidence || actorContext?.evidence || null;
+      aggregate.actor_provisioning = evidence?.provisioning ?? null;
+      aggregate.actor_cleanup = evidence?.cleanup ?? actorContext?.cleanup ?? null;
       aggregate.results.push(actorResult);
     } else aggregate.results.push(await runScenario(test));
   }
