@@ -43,6 +43,11 @@
 //     // read-only-profile guard, the preference guard and the mutation guard
 //     // treat the invocation as a read (e.g. `app deploy --plan`).
 //     mutationReadOnlyFlags: { deploy: ['plan'] },
+//     // Subcommand → the only flags that make that declared mutation write;
+//     // with none of them it is a read to the same guards. List every one: a
+//     // writing flag left out passes the read-only guard. --force always
+//     // counts, because the guards run before it becomes --yes.
+//     mutationWriteFlags: { reconcile: ['yes'] },
 //     // Subcommands --impersonate refuses because they would not run as the
 //     // target user: they read through another profile, keep running after the
 //     // command returns, or change a session that command discards. '' refuses
@@ -204,7 +209,8 @@ const OPERATION_VERBS = new Map([
 
 /**
  * True when the invocation names a declared mutating subcommand but a flag the
- * registry declares read-only for it means it performs no writes.
+ * registry declares read-only for it, or the absence of every flag it declares
+ * as writing, means it performs no writes.
  *
  * This is why the read-only-profile guard, the mutation guard and the
  * preference guard all agree on a preview such as `app deploy --plan`: one
@@ -216,12 +222,13 @@ const OPERATION_VERBS = new Map([
  */
 export function writesNothing(argv, caps = collectCapabilities()) {
   const tokens = argv?._ || [];
-  const declared = caps.get(tokens[0])?.mutationReadOnlyFlags;
-  if (!declared) return false;
-  for (const [sub, flags] of Object.entries(declared)) {
-    const parts = sub === '' ? [] : sub.split(' ');
-    if (!parts.every((token, index) => tokens[index + 1] === token)) continue;
-    if (flags.some(flag => argv[flag] === true)) return true;
+  const capability = caps.get(tokens[0]);
+  const names = sub => (sub === '' ? [] : sub.split(' ')).every((token, index) => tokens[index + 1] === token);
+  for (const [sub, flags] of Object.entries(capability?.mutationReadOnlyFlags || {})) {
+    if (names(sub) && flags.some(flag => argv[flag] === true)) return true;
+  }
+  for (const [sub, flags] of Object.entries(capability?.mutationWriteFlags || {})) {
+    if (names(sub) && ['force', ...flags].every(flag => argv[flag] === undefined || argv[flag] === false)) return true;
   }
   return false;
 }
@@ -308,6 +315,7 @@ const CAPABILITY_SCHEMA = {
   mutationContextReadsHint: v => typeof v === 'string',
   mutationReadOnlyFlags: isStringArrayRecord,
   mutationSubcommands: isStringArray,
+  mutationWriteFlags: isStringArrayRecord,
   noImpersonateSubcommands: isStringArray,
   noInstance: v => typeof v === 'boolean',
   operations: v => Boolean(v) && typeof v === 'object' && !Array.isArray(v),
@@ -338,6 +346,7 @@ const SCHEMA_DESCRIPTIONS = {
   mutationContextReadsHint: 'a string',
   mutationReadOnlyFlags: 'a map of subcommand -> string[]',
   mutationSubcommands: 'an array of strings',
+  mutationWriteFlags: 'a map of subcommand -> string[]',
   noImpersonateSubcommands: 'an array of strings',
   noInstance: 'a boolean',
   operations: 'an object',

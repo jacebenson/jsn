@@ -95,8 +95,9 @@ test('portals show, menu, theme and list name every linked record, flag the miss
   assert.match(bad.stdout, /Malformed sp_theme response/);
 });
 
-test('sppages tree nests rows in columns with each instance\'s options, and spwidgets where walks instances up to pages, portals, menus, themes and embeds', async t => {
-  const { run } = await world(t);
+test('sppages tree nests rows in columns with each instance\'s options, spwidgets show takes an id, name or sys_id, and spwidgets where walks instances up to pages, portals, menus, themes and embeds', async t => {
+  let deny = null;
+  const { mock, run } = await world(t, req => !req.pathname.endsWith('/sp_widget') ? undefined : deny || (/ENDSWITH/.test(req.urlObject.searchParams.get('sysparm_query')) ? json({ result: [] }) : undefined));
   const tree = await run('sppages', 'tree', 'acme_home');
   assert.equal(tree.exit, 0, tree.stdout);
   const column = tree.data.containers[0].rows[0].columns[0];
@@ -115,6 +116,28 @@ test('sppages tree nests rows in columns with each instance\'s options, and spwi
   assert.match(formatWhere(where.data), /acme_list "List" \(1\): menu item "List" in Acme \(\/acme\)/, 'a ?id= URL item reaches the page too');
   const header = (await run('spwidgets', 'where', 'Acme header')).data;
   assert.deepEqual([header.instances, header.themes], [0, [{ sys_id: THEME, name: 'Acme theme', as: 'header', portals: ['Acme (/acme)'] }]]);
+
+  // show takes the id that list and where print, before the name, as the other widget commands do.
+  const shownId = async (...args) => { const out = await run('spwidgets', 'show', ...args); assert.equal(out.exit, 0, out.stdout); return out.data.sys_id.value ?? out.data.sys_id; };
+  mock.table('sp_widget').push({ sys_id: h(800), id: 'other', name: 'acme-card' }, { sys_id: h(801), id: 'twice', name: 'One' }, { sys_id: h(802), id: 'twice', name: 'Two' }, { sys_id: h(803), id: 'three', name: 'twice' });
+  assert.deepEqual([await shownId('acme-card'), await shownId('Acme card'), await shownId('acme-card', '--identifier-field', 'name')], [CARD, CARD, h(800)]);
+  const queries = () => mock.requests.filter(req => req.pathname.endsWith('/sp_widget')).map(req => req.urlObject.searchParams.get('sysparm_query'));
+  let before = queries().length;
+  await shownId(CARD);
+  assert.deepEqual(queries().slice(before), [`sys_id=${CARD}`], 'a sys_id is read once, with no id lookup');
+  before = queries().length;
+  assert.equal((await run('spwidgets', 'show', 'twice')).envelope.code, 'ambiguous');
+  assert.deepEqual(queries().slice(before), ['id=twice'], 'two widgets with one id are never settled by a name');
+  before = queries().length;
+  assert.equal((await run('spwidgets', 'show', 'KB, Search')).exit, 1);
+  assert.equal((await run('spwidgets', 'show', '')).envelope.error, 'An identifier is required.');
+  assert.deepEqual(queries().slice(before), [], 'an unsafe or empty value is refused before any read');
+  const missing = (await run('spwidgets', 'show', 'nope')).envelope;
+  assert.deepEqual([missing.code, /jsn spwidgets list --columns id,name,sys_id/.test(missing.hint)], ['not_found', true]);
+  deny = failure(403, 'ACL says no');
+  before = queries().length;
+  assert.equal((await run('spwidgets', 'show', 'acme-card')).ok, false);
+  assert.deepEqual(queries().slice(before), ['id=acme-card'], 'a denied id lookup is reported, not read as no such id');
 });
 
 test('portals audit finds instances with no widget, pages nothing names, broken menu items, broken portal links and untouched clones', async t => {
