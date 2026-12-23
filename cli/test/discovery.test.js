@@ -160,6 +160,13 @@ test('discovery records show what each is connected to, in both directions, on a
     assert.match(long, /\n… 10 more lines$/);
     assert.equal(long.split('\n').length, 21);
   }
+  // Each search leads to the command that answers it, and the slow query patterns of jsn perf are still found.
+  for (const [query, first] of [['discovery', 'jsn discovery --help'], ['port probe', 'jsn discovery portprobes list'], ['discovery pattern', 'jsn discovery patterns list'],
+    ['pattern operation', 'jsn discovery patterns operations'], ['parsing strategy', 'jsn discovery patterns strategies'], ['classifier', 'jsn discovery classifiers list'], ['discovery behavior', 'jsn discovery behaviors list'],
+    ['query patterns', 'jsn perf --help']]) {
+    assert.equal((await mock.run(['find', query])).data.results[0]?.invocation, first, query);
+  }
+  assert.match(JSON.stringify((await mock.run(['find', 'pattern'])).data.results), /jsn perf slow show/);
   assert.equal(mock.writes().length, 0);
 });
 
