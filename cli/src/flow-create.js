@@ -1278,7 +1278,7 @@ function buildTemplateTriggerInputs(triggerValues = [], overrides = {}) {
 export async function buildCreateTrigger(sdk, flowId, manifest, definition, options = {}) {
   if (definition?.isTemplate) {
     const overrides = { ...(manifest.trigger.inputs || {}) };
-    if (manifest.trigger.table !== undefined) overrides.table = manifest.trigger.table;
+    if (manifest.trigger.table !== undefined) overrides[tableInputFor(definition.triggerValues)?.name ?? 'table'] = manifest.trigger.table;
     if (manifest.trigger.condition !== undefined) overrides[conditionInputFor(definition.triggerValues)?.name ?? 'condition'] = manifest.trigger.condition;
     const names = definition.triggerValues.map(input => stringValue(input.name));
     const absent = Object.keys(overrides).filter(name => !names.includes(name));
