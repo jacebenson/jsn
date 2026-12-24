@@ -1015,7 +1015,7 @@ export function actionInputParameter(field) {
 const CHANGE_OPERATORS = ['VALCHANGES', 'CHANGESFROM', 'CHANGESTO'];
 const TRIGGER_CONDITION_HINT = 'Write each term as <field><operator><value> with no spaces around the operator, such as priority=1, and join terms with ^ (and) or ^OR (or). For a field that changes: stateVALCHANGES, stateCHANGESFROM1 or stateCHANGESTO6.';
 // Where a value goes on to what looks like another term, as in "priority=1 AND state=6". ServiceNow reads a doubled ^ as a ^ in the value.
-const JOINED_TERM_RE = /(?:[&|,^]+|\s(?:and|or|AND|OR)\s)\s*(?=[a-z_][\w.]*?(?:[=!<>]|[A-Z]{2}))/;
+const JOINED_TERM_RE = /(?:[&|,^]+|\s(?:and|or|AND|OR)\s)\s*(?:OR|NQ)?(?=[a-z_][\w.]*?(?:[=!<>]|[A-Z]{2}))/;
 
 const comparisons = nodes => [].concat(nodes ?? []).flatMap(node => (node?.type === 'comparison' ? [node] : comparisons(node?.subpredicates)));
 
@@ -1279,7 +1279,10 @@ export async function buildCreateTrigger(sdk, flowId, manifest, definition, opti
   if (definition?.isTemplate) {
     const overrides = { ...(manifest.trigger.inputs || {}) };
     if (manifest.trigger.table !== undefined) overrides.table = manifest.trigger.table;
-    if (manifest.trigger.condition !== undefined) overrides.condition = manifest.trigger.condition;
+    if (manifest.trigger.condition !== undefined) overrides[conditionInputFor(definition.triggerValues)?.name ?? 'condition'] = manifest.trigger.condition;
+    const names = definition.triggerValues.map(input => stringValue(input.name));
+    const absent = Object.keys(overrides).filter(name => !names.includes(name));
+    if (absent.length) throw new Error(`Trigger template "${definition.name}" has no input ${absent.join(', ')}; it has ${names.join(', ') || 'none'}. No content write attempted.`);
     return buildTriggerInstance({
       flowId,
       definition,

@@ -384,8 +384,8 @@ and `flows update` ask for it before the first write and refuse a condition it
 cannot use: a term with no field, a field the table lacks, a second term inside a
 value, or a change operator on a trigger that does not run on updates. After the
 write, the saved predicates must hold the same terms in the same `and`/`or` groups.
-An `email_conditions` input is checked against `sys_email`, but the instance stores no
-predicates for it, so only its text is compared.
+An `email_conditions` input is checked against `sys_email`, but a newly saved email
+trigger comes back with no predicates, so only its text is compared.
 
 ### GraphQL input objects are narrower than the read model
 

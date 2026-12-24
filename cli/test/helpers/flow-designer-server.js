@@ -86,8 +86,9 @@ const triggerMetadata = inputs => {
 /**
  * `fail(request, state)` returns a response body to send instead, for a failure part way.
  * `patchEditor` is who the patch leaves holding the edit lock: 'self' (what a create does), a name, or null.
+ * `templates` are published saved triggers: a name, a type, and the value of each input it holds.
  */
-export function flowDesignerServer({ fail = () => null, patchEditor = 'self', extraActionTypes = [], subflows = [] } = {}) {
+export function flowDesignerServer({ fail = () => null, patchEditor = 'self', extraActionTypes = [], subflows = [], templates = [] } = {}) {
   const requests = [];
   const state = { flows: new Map(), deleted: [], lease: null, versions: [] };
   const types = [...Object.keys(ACTIONS).map(name => ({ sys_id: actionTypeId(name), name, internal_name: name.toLowerCase().replaceAll(' ', '_'), sys_scope: { value: 'global', display_value: 'Global' }, active: 'true' })), ...extraActionTypes];
@@ -179,6 +180,7 @@ export function flowDesignerServer({ fail = () => null, patchEditor = 'self', ex
       return [{ sys_id: sysId(`trigger ${type}`), name: TRIGGERS[type], type, active: 'true', category: { value: 'c', display_value: type === 'email' ? 'Application' : 'Record' } }];
     },
     sys_hub_trigger_input: query => (query.get('sysparm_query').includes(sysId('trigger email')) ? ['email_conditions'] : ['table', 'condition']).map(name => ({ sys_id: sysId(`trigger ${name}`), element: name, label: name, internal_type: name === 'table' ? 'table_name' : 'conditions', mandatory: String(name === 'table') })),
+    sys_hub_trigger_template: query => templates.filter(({ name }) => query.get('sysparm_query').includes(`name=${name}`)).map(({ name }) => ({ sys_id: sysId(`template ${name}`), name })),
     sys_hub_trigger_output: () => TRIGGER_OUTPUTS.map(output => ({ sys_id: output.id, element: output.name, label: output.label, internal_type: output.type })),
     sys_db_object: query => [query.get('sysparm_query').replace('name=', '')].map(name => ({ name, label: 'Fixture table', sys_id: sysId(name), ...(PARENTS[name] ? { super_class: sysId(PARENTS[name]), 'super_class.name': PARENTS[name], 'super_class.sys_id': sysId(PARENTS[name]) } : {}) })),
     sys_dictionary: query => {
@@ -210,6 +212,8 @@ export function flowDesignerServer({ fail = () => null, patchEditor = 'self', ex
     if (table && tables[table]) return { result: tables[table](url.searchParams) };
     const [, parsed] = /^\/api\/now\/ui\/query_parse\/(\w+)\/map$/.exec(url.pathname) || [];
     if (parsed) return { result: readCondition(parsed, url.searchParams.get('sysparm_query')) };
+    const template = templates.find(({ name }) => url.pathname === `/api/now/hub/trigger/${sysId(`template ${name}`)}`);
+    if (template) return { result: { data: { id: sysId(`template ${template.name}`), publishedTriggerId: sysId(`published ${template.name}`), name: template.name, type: template.type, category: 'Record', triggerValues: Object.entries(template.inputs).map(([name, value]) => ({ name, value, displayValue: value })) } } };
     const [, typeId] = /\/action\/action_types\/(\w+)$/.exec(url.pathname) || [];
     if (typeId) return { result: { id: typeId, name: typeById(typeId).name, ...(ACTIONS[typeById(typeId).name] || ACTIONS['Send Email']) } };
     if (url.pathname.endsWith('/versioning/create_version')) {

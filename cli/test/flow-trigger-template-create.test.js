@@ -336,6 +336,7 @@ test('flows create accepts provider action parameter attributes read back in a d
 
 test('flows create runs the manifest its help prints, links the steps by identity and releases its edit lock', () => withCli(flowDesignerServer({
   subflows: [{ name: 'Find owner', outputs: [{ name: 'owner', label: 'Owner', type: 'reference' }] }],
+  templates: [{ name: 'New incident', type: 'record_create', inputs: { table: 'incident', condition: 'priority=5' } }, { name: 'New mail', type: 'email', inputs: { email_conditions: 'subjectLIKEhelp' } }],
 }), async (run, { state }) => {
   const help = (await run('create', '--help')).stdout;
   const example = JSON.parse(help.slice(help.indexOf('{\n'), help.indexOf('\n}\n') + 2));
@@ -420,6 +421,8 @@ test('flows create runs the manifest its help prints, links the steps by identit
     Either: { type: 'record_create_or_update', inputs: { table: 'incident', condition: 'stateCHANGESTOIN_PROGRESS' } },
     Every: { type: 'record_create', table: 'incident', condition: '^EQ' },
     Mail: { type: 'email', condition: 'subjectLIKEorder^bodyLIKEurgent' },
+    Shared: { template: 'New incident', condition: 'priority=1^ORpriority=2' },
+    Inbox: { template: 'New mail', condition: 'subjectLIKEorder' },
   })) {
     const result = await run('create', '--json', '--data', JSON.stringify({ name, scope: 'global', trigger, actions: [] }));
     assert.equal(result.code, 0, `${name} ${result.stdout}${result.stderr}`);
@@ -458,13 +461,17 @@ test('flows create refuses what will not resolve before any write and says what 
     [{ trigger: { ...trigger, condition: '^' } }, /has no terms that ServiceNow can read\. No content write attempted/],
     [{ trigger: { ...trigger, condition: 'priority=1 AND state=6' } }, /has a second term inside a value.*No content write attempted.*\^OR/s],
     [{ trigger: { ...trigger, condition: 'priority=1^^state=6' } }, /has a second term inside a value/],
+    [{ trigger: { ...trigger, condition: 'priority=1^^ORpriority=2' } }, /has a second term inside a value/],
+    [{ trigger: { ...trigger, condition: 'priority=1^^NQpriority=2' } }, /has a second term inside a value/],
+    [{ trigger: { template: 'Every incident', condition: 'priority=2' } }, /Trigger template \W+Every incident\W+ has no input condition; it has table\. No content write attempted/],
+    [{ trigger: { template: 'Every incident', inputs: { condition: 'priority=2' } } }, /has no input condition; it has table\./],
     [{ trigger: { ...trigger, condition: 'priority=1^stateVALCHANGES' } }, /VALCHANGES needs a trigger that runs on updates, type record_update or record_create_or_update\. No content write attempted/],
     [{ trigger: { type: 'record_create', inputs: { table: 'incident', condition: 'priority=1^bogus=2' } } }, /has the term \W+bogus=2\W+ and incident has no field \W+bogus\W+No content write attempted.*jsn columns list --table incident/s],
     [{ trigger: { ...trigger, condition: 'short_description=denied' } }, /403/],
     [{ trigger: { ...trigger, condition: 'short_description=malformed' } }, /sent no reading of trigger condition \W+short_description=malformed\W+ on incident\. No content write attempted/],
   ];
   const fail = ({ pathname, query }) => pathname.includes('/query_parse/') && ((query.includes('denied') && { status: 403, body: { error: { message: 'no access' } } }) || (query.includes('malformed') && { body: { result: {} } }));
-  await withCli(flowDesignerServer({ extraActionTypes: [twin], fail }), async (run, { requests }) => {
+  await withCli(flowDesignerServer({ extraActionTypes: [twin], templates: [{ name: 'Every incident', type: 'record_create', inputs: { table: 'incident' } }], fail }), async (run, { requests }) => {
     for (const [part, expected] of cases) {
       const refused = await run('create', '--json', '--data', JSON.stringify({ name: 'Refused', scope: 'global', trigger, actions: [], ...part }));
       assert.notEqual(refused.code, 0, JSON.stringify(part));
