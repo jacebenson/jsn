@@ -2,7 +2,7 @@ import { it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import * as helpers from '../src/helpers.js';
 import { declareCapabilities } from '../src/capabilities.js';
-import { createYamlWorkflowMock, IDS } from './helpers/yaml-workflow-mock.js';
+import { createYamlWorkflowMock, IDS, json, text } from './helpers/yaml-workflow-mock.js';
 mock.module('../src/helpers.js', { namedExports: { ...helpers, canUsePicker: app => !!app.interactive } });
 const { forceConfirms, guardMutationContext, needsMutationContext } = await import('../src/mutation-context.js');
 declareCapabilities('fixture', { mutationSubcommands: ['create', 'delete'] });
@@ -139,7 +139,7 @@ it('the selection is named without flags when it cannot capture, needs approval,
     await assert.rejects(guardMutationContext(app, { ...missingIntent, ...args }), { code: 'usage_error', hint: `Current selection: ${named} ${GENERIC_HINT}` });
   }
 });
-it('a script run with no intent points at the reads first, then says how to go ahead as a write, and writes nothing', async () => {
+it('a script run with no intent points at the reads first, then says how to go ahead as a write, and writes nothing; a rollback refuses the --sandbox that would skip the check', async t => {
   await import('../src/command-families.js');
   const { app, calls } = selectionFixture(() => [{ name: 'snbench lane 1', state: 'in progress', 'application.scope': 'global' }]);
   await assert.rejects(guardMutationContext(app, { _: ['eval'], script: 'gs.nowNoTZ()' }), error => {
@@ -148,6 +148,32 @@ it('a script run with no intent points at the reads first, then says how to go a
     return true;
   });
   assert.deepEqual(calls.map(call => call.method), ['listStrict']);
+  // eval's --sandbox writes nothing, so it needs no intent. Its rollback writes with or without it.
+  const [execution, recorded, progress] = ['1', '2', '3'].map(digit => digit.repeat(32));
+  const instance = await createYamlWorkflowMock(t, {
+    tables: {
+      sys_script_execution_history: [{ sys_id: execution, rollback_context: recorded }],
+      sys_rollback_context: [{ sys_id: recorded, number: 'BAK1', state: 'recorded', type: 'scripts_bg' }],
+      sys_user_has_role: [{ sys_id: '4'.repeat(32), user: IDS.user, 'role.name': 'admin' }],
+      sys_execution_tracker: [{ sys_id: progress, state: '2' }],
+    },
+    route: req => {
+      if (req.pathname === '/api/now/stats/sys_rollback_sequence') return json({ result: [{ groupby_fields: [{ field: 'target_class_name', value: 'incident' }, { field: 'operation', value: 'UPDATE' }], stats: { count: '1' } }] });
+      if (req.pathname !== '/xmlhttp.do') return undefined;
+      instance.table('sys_rollback_context')[0].state = 'rolled_back';
+      return text(`<xml answer="${progress}"/>`);
+    },
+  });
+  for (const args of [['rollback', execution, '--yes', '--sandbox'], ['--sandbox', 'rollback', execution, '--yes'], ['rollback', execution, '--yes', '--sandbox', '--expect-scope', 'global', '--expect-update-set', 'Not The Current Set']]) {
+    const printed = [], exits = [];
+    const stdout = t.mock.method(process.stdout, 'write', chunk => printed.push(chunk)), exit = t.mock.method(process, 'exit', code => { exits.push(code); throw new Error('exit'); });
+    await assert.rejects(instance.run(['eval', ...args]), { message: 'exit' }, args.join(' ')).finally(() => { stdout.mock.restore(); exit.mock.restore(); });
+    assert.deepEqual([JSON.parse(printed.join('')).error, exits], ['Unknown option: --sandbox. This command takes <execution>, --yes.', [2]]);
+  }
+  assert.deepEqual(instance.requests, [], 'refused before anything is sent');
+  const done = await instance.run(['eval', 'rollback', execution, '--yes', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']);
+  assert.equal(done.data?.rolled_back, true, done.stdout);
+  assert.deepEqual(instance.writes().map(req => req.searchParams.get('sysparm_processor')), ['AJAXRollbackWorker'], 'this fixture can run a rollback, so the empty list above is the refusal');
 });
 it('when the selection cannot be read the refusal stays as before', async () => {
   for (const reply of [() => { throw new Error('HTTP 500'); }, () => [], () => [{ name: 'A', state: 'in progress', 'application.scope': 'global' }, { name: 'B', state: 'in progress', 'application.scope': 'global' }], () => [{ name: 'A', state: 'in progress' }], () => [{ state: 'in progress', 'application.scope': 'global' }]]) {

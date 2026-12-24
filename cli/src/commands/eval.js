@@ -32,7 +32,8 @@ export function evalCmd(wrap) {
         .option('scope', { alias: null, type: 'string', describe: 'Scope name or sys_id to run the script under (default: verified intended scope)' })
         // Script-mode flags (issue #177) — map to the Script Background form checkboxes
         .option('rollback', { type: 'boolean', default: true, describe: 'Record rollback context (--no-rollback to skip)' })
-        .option('sandbox', { type: 'boolean', default: false, describe: 'Sandbox mode (KittyScript: one expression, no DB writes). It prints nothing and refuses gs.print, so it shows only whether the expression runs; a rejected one is an error' })
+        // Not passed down: rollback ignores it, and the context guard takes it for a run that writes nothing.
+        .option('sandbox', { type: 'boolean', default: false, global: false, describe: 'Sandbox mode (KittyScript: one expression, no DB writes). It prints nothing and refuses gs.print, so it shows only whether the expression runs; a rejected one is an error' })
         .option('scriptlet', { type: 'boolean', default: false, describe: 'Run as scriptlet with global server-side objects' })
         .option('quota-managed-transaction', { type: 'boolean', default: true, describe: 'Managed transaction limits (--no-quota-managed-transaction to skip)' })
         .option('timeout', { type: 'number', default: 30, describe: 'Seconds to wait for the script before jsn cancels it on the instance (outside --repl, Ctrl-C cancels it too). On a hosted instance the load balancer drops the request at 300, and the script runs on without jsn' })
