@@ -1,4 +1,4 @@
-import { errAuth, errUsage } from './errors.js';
+import { errAuth, errUsage, transportReason } from './errors.js';
 import { normalizeInstanceURL } from './config.js';
 
 export const DEFAULT_BROWSER_URL = 'http://127.0.0.1:9222';
@@ -31,7 +31,16 @@ function localEndpoint(value, protocol) {
     || url.username || url.password || url.search || url.hash) {
     throw errUsage('Browser debugging must use a loopback URL without credentials, query, or fragment.');
   }
+  bypassProxy(url.hostname);
   return url;
+}
+
+// With NODE_USE_ENV_PROXY=1 Node sends loopback fetch and WebSocket traffic to HTTP_PROXY as well, and this traffic
+// carries the session. It reads NO_PROXY on every connection, so adding the host here keeps it on this machine.
+function bypassProxy(hostname) {
+  const key = process.env.no_proxy === undefined ? 'NO_PROXY' : 'no_proxy';
+  const hosts = (process.env[key] || '').trim();
+  if (hosts !== '*' && !hosts.split(/[\s,]+/).includes(hostname)) process.env[key] = hosts ? `${hosts},${hostname}` : hostname;
 }
 
 function connect(url, timeout) {
@@ -122,10 +131,11 @@ export async function readBrowserSession(instance, { browserUrl = DEFAULT_BROWSE
     const response = await fetch(new URL('/json/list', endpoint), {
       signal: AbortSignal.timeout(timeout), redirect: 'error',
     });
-    if (!response.ok) throw new Error();
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     tabs = await response.json();
-  } catch {
-    throw pendingBrowserLogin('Could not list browser tabs. Enable local Chromium remote debugging, then retry with --browser --browser-url http://127.0.0.1:9222.');
+  } catch (error) {
+    const reason = transportReason(error, timeout) || (error instanceof SyntaxError ? 'the reply is not JSON' : error.message);
+    throw pendingBrowserLogin(`Could not list browser tabs at ${endpoint.origin}: ${reason}. Enable local Chromium remote debugging, then retry with --browser --browser-url http://127.0.0.1:9222.`);
   }
   const matching = Array.isArray(tabs) ? tabs.filter(tab => {
     try { return tab.type === 'page' && new URL(tab.url).origin === origin; } catch { return false; }

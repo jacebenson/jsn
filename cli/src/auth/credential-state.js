@@ -1,3 +1,5 @@
+import { transportReason } from '../errors.js';
+
 const AUTH_METHODS = new Set(['oauth', 'basic', 'gck']);
 const AUTH_SOURCES = new Set(['env_token', 'env_basic', 'gck', 'keyring', 'file', 'unavailable']);
 
@@ -84,9 +86,7 @@ export function classifyProbeError(error, method) {
   if (error?.status === 401 || error?.status === 403) {
     return error.status === 403 ? 'permission_denied' : 'unauthorized';
   }
-  if (error?.code === 'network_error' || ['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT'].includes(error?.code)) {
-    return 'network';
-  }
+  if (error?.code === 'network_error' || transportReason(error)) return 'network';
   const text = String(error?.message || '').toLowerCase();
   if (error?.code === 'auth_error' && text.includes('refresh')) return 'refresh_failed';
   if (method === 'gck' && error?.code === 'auth_error') return 'invalid_browser_session';

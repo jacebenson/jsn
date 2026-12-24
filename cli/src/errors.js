@@ -123,8 +123,11 @@ export function proxyEnvState(env = process.env) {
   return { configured, optIn };
 }
 
-export function proxyHint(env = process.env) {
+// `advise` also covers no proxy variable at all: a browser finds a proxy by itself (system settings, a PAC file), so
+// the page can load while Node cannot reach the same instance.
+export function proxyHint(env = process.env, { advise = false } = {}) {
   const { configured, optIn } = proxyEnvState(env);
+  if (!configured && advise) return ' If the browser reaches the instance through a proxy, jsn needs it too: set HTTPS_PROXY (and NO_PROXY for hosts to reach directly) and start jsn with NODE_USE_ENV_PROXY=1.';
   if (!configured || optIn) return '';
   return ' HTTP_PROXY/HTTPS_PROXY is set but Node is not reading it: start jsn with NODE_USE_ENV_PROXY=1 to route requests through the proxy.';
 }
@@ -545,13 +548,30 @@ export function renderAppError(err, { app = null, argv = null, identifier = '' }
  */
 const TRANSPORT_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN']);
 
+function isTransportError(err) {
+  return TRANSPORT_CODES.has(err?.cause?.code || err?.code) || /^fetch failed$/i.test(String(err?.message || ''));
+}
+
 function asNetworkError(err) {
   if (!err || err instanceof AppError || err.resolution || err.timedOut) return err;
-  const transportCode = err?.cause?.code || err?.code;
-  if (TRANSPORT_CODES.has(transportCode) || /^fetch failed$/i.test(String(err.message || ''))) {
-    return errNetwork(err);
-  }
-  return err;
+  return isTransportError(err) ? errNetwork(err) : err;
+}
+
+/**
+ * Why a fetch, or its body read, got no answer: '' when the instance did answer (`redirect: 'error'` rejects with
+ * "fetch failed" too), and for a cancel or a bad argument, whose message can quote a header. A proxy's refusal sits
+ * under a cause that says only "Request was cancelled.", so every cause with a code is named.
+ */
+export function transportReason(error, timeout) {
+  if (error?.name === 'TimeoutError') return `no answer within ${formatTimeout(timeout)}`;
+  if (!isTransportError(error) && error?.message !== 'terminated') return '';
+  const causes = [];
+  for (let cause = error.cause || error; cause && causes.length < 4; cause = cause.cause) causes.push(cause);
+  if (/^(unexpected redirect|invalid \S+ header)$/i.test(causes[0].message)) return '';
+  const coded = causes.filter(cause => typeof cause.code === 'string');
+  return redactCredentials((coded.length ? coded : causes.slice(-1)).map(({ code, message }) =>
+    !message || !code || message.includes(code) ? message || code || 'fetch failed' : `${message} (${code})`).join(': '))
+    .replace(/\s+/g, ' ').trim().replace(/\.$/, '').slice(0, 300);
 }
 
 /**
