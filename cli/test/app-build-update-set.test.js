@@ -664,7 +664,7 @@ test('an unknown backend is refused explicitly, never silently downgraded to upd
   }
 });
 
-test('jsn app build is registered local-only and is not a mutation', async () => {
+test('jsn app build is registered local-only, and a deploy uploads only a scope the instance may author', async (t) => {
   const { buildCLI } = await import('../src/cli.js');
   const { collectCapabilities, noInstanceCommands, mutationPaths } = await import('../src/capabilities.js');
   const { isMutationCommand } = await import('../src/mutations.js');
@@ -682,6 +682,36 @@ test('jsn app build is registered local-only and is not a mutation', async () =>
   assert.equal(isMutationCommand({ _: ['app', 'remove'], target: 'sys_script_include/x' }), false);
   assert.equal(isMutationCommand({ _: ['app', 'add'], table: 'sys_script_include' }), false);
   assert.equal(isMutationCommand({ _: ['app', 'deploy'] }), true);
+
+  // The instance's own code is 111. x_1_demo installs only where the vendor codes the instance may author name "1".
+  const { deployAppPackage } = await import('../src/app-deploy.js');
+  const project = buildFixtureProject(t);
+  const schema = { tables: Object.fromEntries(project.records.map(record => [record.table,
+    Object.fromEntries([...Object.keys(record.fields), ...Object.keys(record.code ?? {})].map(column => [column, { type: 'string' }]))])) };
+  const deploy = async (companyKeys) => {
+    const requests = [];
+    const sdk = {
+      baseURL: 'https://test.service-now.com',
+      _warmSession: async () => '',
+      list: async (table) => {
+        if (table !== 'sys_properties') return [];
+        if (companyKeys === null) throw new Error('403');
+        return [{ name: 'sn_appauthor.all_company_keys', value: companyKeys }];
+      },
+      rawRequest: async (url, { method }) => {
+        requests.push(`${method} ${new URL(url).pathname}`);
+        return url.endsWith('/vendorprefix') ? '{"result":"x_111_"}' : '';
+      },
+    };
+    const error = await deployAppPackage({ sdk, project, built: { zip: Buffer.from('zip') }, schema }).catch(thrown => thrown);
+    return { error: error.message, uploads: requests.length - 1 };
+  };
+  for (const companyKeys of ['111,11', '', null]) {
+    const { error, uploads } = await deploy(companyKeys);
+    assert.match(error, /uses vendor prefix "1".*"1" is not among the vendor codes read from sn_appauthor\.all_company_keys/);
+    assert.equal(uploads, 0, 'a refused scope never reaches the upload form');
+  }
+  assert.match((await deploy('111, 1')).error, /upload form is unavailable/, 'a listed scope goes on to the upload form');
 });
 
 test('the set identity follows the content, so a changed build is a new set', (t) => {
