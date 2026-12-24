@@ -1531,7 +1531,7 @@ and assignment content before Autosave; partial updates retain their narrow shap
 `src/flow-round-trip.js` lets `flows update` take what `flows export` prints. It
 exports the saved definition with the same code, compares the manifest with that,
 and hands the planner only the differences, so a part the update dialect cannot
-express (a compound trigger condition, say) still passes when it is unchanged. The
+express (nested steps that share an order, say) still passes when it is unchanged. The
 manifest is validated twice: for shape before any read, and strictly once reduced.
 Values compare in export form, where a step pill names the step's order. A saved
 step is found by order, or by exported name when one step has it. What a
