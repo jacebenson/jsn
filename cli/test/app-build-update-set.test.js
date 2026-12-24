@@ -246,7 +246,13 @@ test('the payload describes the record, its fields, and its script as escaped te
   fs.writeFileSync(path.join(sdk, 'now.config.json'), JSON.stringify({ scope: 'x_1_demo', scopeId: APP_SYS_ID, name: 'Demo App' }));
   fs.writeFileSync(path.join(sdk, 'dist', 'app', 'update', 'entry.xml'), '<record_update table="sys_transform_entry"><sys_transform_entry action="INSERT_OR_UPDATE">'
     + `<sys_id>${SYS_ID_A}</sys_id><choice_action/><source_field>u_name</source_field></sys_transform_entry></record_update>`);
-  assert.deepEqual(planFluentConversion({ dir: sdk }).records.map(record => record.fields), [{ choice_action: '', source_field: 'u_name' }]);
+  // The SDK also writes blanks that are no column at all, which a package deploy would refuse.
+  for (const [table, element] of [['sc_cat_item', 'view'], ['sys_hub_trigger_instance_v2', 'category']]) {
+    fs.writeFileSync(path.join(sdk, 'dist', 'app', 'update', `${table}.xml`), `<record_update table="${table}"><${table} action="INSERT_OR_UPDATE">`
+      + `<sys_id>${derivedSysId(table)}</sys_id><comments/><${element}/><name>Laptop</name></${table}></record_update>`);
+  }
+  assert.deepEqual(planFluentConversion({ dir: sdk }).records.map(record => record.fields),
+    [{ choice_action: '', source_field: 'u_name' }, { comments: '', name: 'Laptop' }, { comments: '', name: 'Laptop' }]);
   const types = Object.assign(new Map(), { defaults: new Map([['sys_transform_entry.choice_action', 'create']]) });
   assert.deepEqual(splitRecordFields('sys_transform_entry', { choice_action: '', source_script: '', target_field: 'name' }, types).fields,
     { choice_action: '', target_field: 'name' });

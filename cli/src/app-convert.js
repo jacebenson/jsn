@@ -582,9 +582,11 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
 // the target table (ignored by ServiceNow's installer, but rejected by
 // `jsn app deploy`'s strict dictionary check; #1082).
 export const SDK_NON_COLUMN_FIELDS = Object.freeze({
+  sc_cat_item: Object.freeze(new Set(['view'])),
   sys_choice: Object.freeze(new Set(['inactive_on_update'])),
   sys_hub_action_instance_v2: Object.freeze(new Set(['active'])),
   sys_hub_step_instance: Object.freeze(new Set(['active'])),
+  sys_hub_trigger_instance_v2: Object.freeze(new Set(['category'])),
   sys_transform_map: Object.freeze(new Set(['coalesce'])),
 });
 
