@@ -69,13 +69,37 @@ it('context management and runtime operation metadata exemptions are deliberate'
   assert.equal(needsMutationContext({ _: ['rest'], method: 'GET' }), false);
   assert.equal(needsMutationContext({ _: ['rest'], method: 'POST' }), true);
 });
-it('a declared read-only flag exempts the invocation from capture context', () => {
+it('a command that is itself the write needs the flags on every run but its declared reads, and its page names those runs', async t => {
   declareCapabilities('readonly-probe', { mutationSubcommands: [''], mutationContextReadOnlyFlags: ['sandbox'] });
   assert.equal(needsMutationContext({ _: ['readonly-probe'], sandbox: true }), false);
   // The exemption is the declared flag's exact truthiness, not a truthy-ish value.
   assert.equal(needsMutationContext({ _: ['readonly-probe'], sandbox: false }), true);
   assert.equal(needsMutationContext({ _: ['readonly-probe'] }), true);
   assert.equal(needsMutationContext({ _: ['readonly-probe'], sandbox: 'yes' }), true);
+  const mock = await createYamlWorkflowMock(t);
+  const page = async words => {
+    let text = '';
+    const write = t.mock.method(process.stdout, 'write', chunk => { text += chunk; return true; });
+    try { await mock.run([...words, '--help']); } finally { write.mock.restore(); }
+    return text;
+  };
+  const execution = 'a'.repeat(32);
+  for (const [words, note, refused] of [
+    [['rest'], 'Every noninteractive POST, PUT, PATCH or DELETE needs', ['POST', 'PUT', 'PATCH', 'DELETE'].map(method => ['/api/x_fixture/stock/run', '-X', method])],
+    // --sandbox needs neither flag, but it prints nothing: naming it here would offer it as the way to run a script without them.
+    [['eval'], 'Every noninteractive run needs', [['--script', 'gs.print(1)']]],
+    // The preview is asked too.
+    [['eval', 'rollback'], 'Every noninteractive run needs', [[execution], [execution, '--yes']]],
+    [['graphql'], 'Every noninteractive run needs', [['{ GlideRecord_Query { incident { _rowCount } } }']]],
+    // Any other page is about its customization writes: a table that is not sys_metadata needs neither flag.
+    [['records', 'create'], 'Noninteractive customization writes need', []],
+  ]) {
+    assert.ok((await page(words)).includes(`\n\n${note} --expect-scope and --expect-update-set.\njsn selects both first and leaves them selected.\n--force does not replace either flag.\n\n`), `${words.join(' ')} --help says: ${note}`);
+    for (const args of refused) assert.equal((await mock.run([...words, ...args])).envelope.error, 'Noninteractive customization writes require intended scope and update set.', [...words, ...args].join(' '));
+  }
+  assert.deepEqual(mock.writes(), []);
+  assert.equal((await mock.run(['rest', '/api/now/table/sys_scope'])).exit, 0, 'a GET needs neither flag');
+  assert.equal(needsMutationContext({ _: ['eval'], sandbox: true }), false);
 });
 // The missing-intent refusal names the selection a retry would have to match, from one bounded read, and never adopts it.
 const SELECTION_QUERY = "sys_id=javascript:gs.getPreference('sys_update_set')";
