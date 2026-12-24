@@ -836,6 +836,8 @@ export function appCmd(wrap) {
             + 'update-set: promote with jsn updatesets import, then preview and commit. The app\'s version ships\n'
             + 'only in a records/sys_app record (jsn app convert keeps the SDK build\'s); a commit writes that\n'
             + 'whole row. Without one the installed app keeps its version, and the build says so.\n'
+            + 'A commit writes a table or label row whole too: a setting its record leaves out goes back to its\n'
+            + 'default, which for a table\'s alter_access, actions_access and client_scripts_access is false.\n'
             + 'package: install the zip with jsn app deploy, or Application Manager → Install from file.\n'
             + 'Example: jsn app build --dir . --out My-App.xml --backend update-set --schema schema.json'),
         handler: wrap(async (argv, app) => {
