@@ -138,6 +138,10 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
       placement: 'nested',
       reason: 'Flow Designer input and output documentation (var__m_sys_hub_action_*) travels nested inside its sys_hub_action_type_definition update document.',
     }),
+    sys_choice: Object.freeze({
+      placement: 'nested',
+      reason: 'Flow Designer input and output choices (var__m_sys_hub_action_*) travel nested inside their sys_hub_action_type_definition update document.',
+    }),
   }),
   sys_hub_action_type_snapshot: Object.freeze({
     sys_hub_action_input: Object.freeze({
@@ -158,6 +162,10 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
     sys_documentation: Object.freeze({
       placement: 'nested',
       reason: 'Flow Designer snapshot input and output documentation travels nested inside its sys_hub_action_type_snapshot update document.',
+    }),
+    sys_choice: Object.freeze({
+      placement: 'nested',
+      reason: 'Flow Designer snapshot input and output choices (var__m_sys_hub_action_*) travel nested inside their sys_hub_action_type_snapshot update document.',
     }),
   }),
   sys_hub_step_instance: Object.freeze({
@@ -267,6 +275,10 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
       placement: 'nested',
       reason: 'Flow Designer variable documentation (var__m_sys_hub_flow_*) travels nested inside its sys_hub_flow update document.',
     }),
+    sys_choice: Object.freeze({
+      placement: 'nested',
+      reason: 'Flow Designer input and output choices (var__m_sys_hub_flow_*) travel nested inside their sys_hub_flow update document.',
+    }),
   }),
   sys_hub_flow_snapshot: Object.freeze({
     sys_hub_trigger_instance: Object.freeze({
@@ -342,6 +354,10 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
     sys_documentation: Object.freeze({
       placement: 'nested',
       reason: 'Flow Designer snapshot variable documentation travels nested inside its sys_hub_flow_snapshot update document.',
+    }),
+    sys_choice: Object.freeze({
+      placement: 'nested',
+      reason: 'Flow Designer snapshot input and output choices (var__m_sys_hub_flow_*) travel nested inside their sys_hub_flow_snapshot update document.',
     }),
   }),
   sys_hub_action_instance: Object.freeze({

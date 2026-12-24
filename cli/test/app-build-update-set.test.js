@@ -918,6 +918,7 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
   {
     const id = character => character.repeat(32);
     const [FLOW, ACTION, STEP, GONE_STEP, KEPT, DROPPED, OTHER, INPUT, RULES] = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(id);
+    const CHOICE = '12'.repeat(16);
     const project = writeSdkBuild(t, {
       // The flow names the parts it still has, so the clear leaves them alone.
       sys_hub_flow: [
@@ -936,6 +937,7 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
         sdkRow('sys_hub_step_instance', GONE_STEP, {}, 'DELETE'),
         // SDK 4.15.0: an input's default, a step's extended inputs and the action's error rules.
         sdkRow('sys_hub_action_input', INPUT, { model: ACTION, element: 'd' }),
+        `<sys_choice field="d" table="var__m_sys_hub_action_input_${ACTION}">${sdkRow('sys_choice', CHOICE, { name: `var__m_sys_hub_action_input_${ACTION}`, element: 'd', value: 'approved' })}</sys_choice>`,
         sdkClear('sys_variable_value', `variable=${INPUT}`),
         sdkClear('sys_hub_step_ext_input', `model_id=${STEP}^sys_idNOT IN${KEPT}`),
         sdkClear('sys_hub_input_scripts', `instance=${STEP}^sys_idNOT IN${KEPT}`),
@@ -969,8 +971,13 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       ...[[DROPPED, ACTION], [OTHER, OTHER]].map(([sysId, parent]) => row('sys_hub_action_status_metadata', sysId, { action_type_id: parent })),
       ...[[DROPPED, RULES], [OTHER, OTHER]].map(([sysId, parent]) => row('sys_hub_status_condition', sysId, { action_status_metadata_id: parent })),
     ]);
-    applyEnvelope(fs.readFileSync(artifact, 'utf8'), state);
+    const envelope = fs.readFileSync(artifact, 'utf8');
+    // The platform drops the choices of an input whose action loads after them, so they travel in the action's own update.
+    assert.deepEqual([...envelope.matchAll(/<target_name>([^<]*)<\/target_name>/g)].map(match => match[1]).filter(name => /choice/.test(name)), []);
+    assert.match(envelope.split('</sys_update_xml>').find(member => member.includes(`&lt;sys_id&gt;${ACTION}&lt;`)), new RegExp(`sys_choice[^]*${CHOICE}`));
+    applyEnvelope(envelope, state);
     assert.deepEqual([...state.keys()].sort(), [
+      `sys_choice/${CHOICE}`,
       `sys_documentation/${id('a')}`,
       `sys_element_mapping/${id('c')}`,
       `sys_hub_action_instance_v2/${KEPT}`,
