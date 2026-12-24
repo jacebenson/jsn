@@ -553,28 +553,39 @@ export function buildFlowStageMutation({ flowId, inserts = [], updates = [] }) {
   return `mutation { global { snFlowDesigner { flow(flowPatch: {flowId: ${gqlString(flowId)}, stages: {${parts.join(', ')}}}) { id stages { inserts { sysId } } } } } }`;
 }
 
+const malformed = message => Object.assign(new Error(message), { code: 'malformed_response' });
+
+// Flow Designer's picker offers a row with a catalogType (11 is a label), or a multi-row set; labels, containers and
+// rich text have neither. A row sent without attributes cannot be judged, so it is listed.
+const isSelectableCatalogRow = ({ attributes }) => !attributes || attributes.child_type === 'object' || !['', '11'].includes(stringValue(attributes.catalogType));
+
 /**
- * Read the catalog item's variables as a `service_catalog` flow sees them.
+ * Read a catalog item's variables as a flow step selects them.
  *
- * A service_catalog trigger takes `template_catalog_item` (an sc_cat_item
- * sys_id) plus `catalog_variables`, a comma-joined list of item_option_new
- * sys_ids. This is the lookup Flow Designer runs when you pick the item, so the
- * ids a manifest needs are the `id` values returned here.
+ * Get Catalog Variables and Create Catalog Task take `template_catalog_item` (an
+ * sc_cat_item sys_id) plus `catalog_variables`, a comma-joined list of
+ * `<sys_id>:<table>`. This is the lookup Flow Designer runs when you pick the
+ * item: the item goes in the path and the flow's catalog variable model in the
+ * body. A path id that is not a catalog item gets an empty HTTP 500, so callers
+ * resolve the item first.
  */
-export async function readCatalogItemVariables(sdk, instance, flowId, catalogItemId, { scope = 'global', includeMultiRowVariableSets = true, selectedVariables = '' } = {}) {
+export async function readCatalogItemVariables(sdk, instance, flowId, catalogItemId, { flowScope = 'global', scope = flowScope, includeMultiRowVariableSets = true, selectedVariables = '' } = {}) {
   if (!String(catalogItemId || '').trim()) throw new Error('catalog-variables requires a catalog item sys_id');
+  const flow = await readProcessFlow(sdk, instance, flowId, flowScope);
+  if (!Object.hasOwn(flow, 'flowCatalogVariableModelId')) throw malformed(`Flow ${flowId} came back without its flowCatalogVariableModelId; check read access to the flow`);
   const query = new URLSearchParams({ sysparm_transaction_scope: scope });
-  const response = await sdk.request(`${instance}${FLOW_ENDPOINT}/${encodeURIComponent(flowId)}/service_get_catalog_variables?${query}`, {
+  const response = await sdk.request(`${instance}${FLOW_ENDPOINT}/${encodeURIComponent(catalogItemId)}/service_get_catalog_variables?${query}`, {
     method: 'POST',
-    body: JSON.stringify({ flow_catalog_model: catalogItemId, includeMultiRowVariableSets, selectedVariables }),
+    body: JSON.stringify({ flow_catalog_model: stringValue(flow.flowCatalogVariableModelId), includeMultiRowVariableSets, selectedVariables }),
   });
-  const data = response?.result?.data;
-  if (!data || !Array.isArray(data.availableList)) throw new Error('Catalog variable lookup returned no availableList; check the flow and catalog item sys_ids and the transaction scope');
-  const variables = data.availableList.map(variable => ({
+  const rows = response?.result?.data?.availableList, refusal = response?.result?.errorMessage;
+  if (refusal || !Array.isArray(rows) || rows.some(row => !isSysId(stringValue(row?.id)))) throw malformed(`Catalog variable lookup returned no readable variable list${refusal ? ` (${refusal})` : ''}; check read access to the catalog item and the transaction scope`);
+  const variables = rows.filter(isSelectableCatalogRow).map(variable => ({
     id: stringValue(variable.id),
     name: stringValue(variable.name),
     label: stringValue(variable.label),
     type: stringValue(variable.type),
+    table: stringValue(variable.table),
     mandatory: asBool(variable.mandatory),
     readonly: asBool(variable.readonly),
   }));
@@ -583,8 +594,9 @@ export async function readCatalogItemVariables(sdk, instance, flowId, catalogIte
     catalog_item: catalogItemId,
     count: variables.length,
     variables,
-    // Exactly what the trigger input expects, so it can be pasted into a manifest.
-    catalog_variables_input: variables.map(variable => variable.id).join(','),
+    layout_rows: rows.filter(row => !isSelectableCatalogRow(row)).map(row => stringValue(row.name)),
+    // Exactly what the step input holds, so it can be pasted into a manifest.
+    catalog_variables_input: variables.map(({ id, table }) => (table ? `${id}:${table}` : id)).join(','),
   };
 }
 
