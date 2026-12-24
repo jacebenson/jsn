@@ -25,6 +25,7 @@ import {
   buildAppUpdateSet, buildUpdateSetDocument, serializeUpdateSetDocument,
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
+import { buildAppPackage } from '../src/app-build-package.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { planFluentConversion } from '../src/app-convert.js';
@@ -1451,6 +1452,19 @@ test('jsn app build ships the sys_app record whole, names the version it carries
   const owners = list => Object.fromEntries(list.map(row => [row.sys_id[0], [row.table, row.sys_package, row.sys_scope]]));
 
   const scoped = rows({ appYaml: versionedAppJs('1.1.0'), records, code: {} }).filter(row => row.table !== 'sys_choice_set');
+  // A package names the scope on every row too, inside a snapshot's payload as well: the installer adds one on some tables only.
+  const { 'sys_app/demo-app': _row, ...withoutAppRow } = records;
+  const { sys_package: _package, ...include } = withoutAppRow['sys_script_include/authored'].fields;
+  const flow = { sys_id: id(9), table: 'sys_hub_flow_input', fields: { name: 'reason', element: 'reason' } };
+  const project = readAppProject(writeAppProject(t, { appYaml: versionedAppJs('1.1.0'), code: {}, records: {
+    ...withoutAppRow, 'sys_script_include/authored': { ...withoutAppRow['sys_script_include/authored'], fields: include }, 'sys_hub_flow_input/reason': flow,
+  } }));
+  const documents = buildAppPackage(project, { now: NOW }).entries.filter(entry => entry.name.startsWith('/update/') && !entry.name.includes('sys_choice_'))
+    .map(entry => recordRows(entry.bytes.toString('utf8')));
+  const wrapped = documents.flatMap(([row]) => row.table === 'sys_metadata_link' ? recordRows(row.payload[0]) : []);
+  assert.ok(wrapped.some(row => row.table === 'sys_hub_flow_input'));
+  assert.deepEqual([...documents.flat(), ...wrapped].filter(row => row.sys_scope?.[0] !== APP_SYS_ID), []);
+
   assert.deepEqual(owners(scoped), {
     d: ['sys_app', undefined, undefined], // the app's row is the package
     1: ['sys_db_object', [APP_SYS_ID], [APP_SYS_ID]],
