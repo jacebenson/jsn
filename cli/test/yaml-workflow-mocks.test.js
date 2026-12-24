@@ -1634,7 +1634,7 @@ test('6-flow-author-revision scenario: write-guard refusal, authored flow/versio
     { id: '3'.repeat(32), name: 'acrobat', label: 'Adobe Acrobat', type: 'boolean', mandatory: true, readonly: false, children: [], table: 'item_option_new', attributes: { catalogType: '7', catalogTypeLabel: 'CheckBox' } },
     { id: '4'.repeat(32), name: 'devices', label: 'Devices', type: 'array.object', mandatory: false, readonly: false, children: [{ id: '5'.repeat(32), name: 'quantity', table: '' }], table: 'item_option_new_set', attributes: { child_type: 'object', child_name: 'devices' } },
   ] }, errorMessage: '', errorCode: 0 };
-  let lookupStatus = 200;
+  let lookupStatus = 200, lookupFault = '';
   let statsCalls = [];
   let mock;
   const route = req => {
@@ -1643,7 +1643,7 @@ test('6-flow-author-revision scenario: write-guard refusal, authored flow/versio
     if (req.method === 'POST' && req.pathname.endsWith('/service_get_catalog_variables')) {
       // The instance answers an empty 500 when the sys_id in the path is not a catalog item, and when a row on the item has no name.
       const status = req.pathname.includes(`/flow/${ITEM.sys_id}/`) ? lookupStatus : 500;
-      return status === 200 ? json({ result: lookupReply }) : text('', { status });
+      return status === 200 ? json({ result: lookupReply }) : text(lookupFault, { status });
     }
     if (req.method === 'GET' && req.pathname.startsWith('/api/now/stats/')) {
       const table = req.pathname.split('/').pop();
@@ -1752,7 +1752,9 @@ test('6-flow-author-revision scenario: write-guard refusal, authored flow/versio
   const nameless = await lookup(ITEM.sys_id);
   assert.deepEqual([nameless.exit, nameless.envelope.code], [1, 'api_error']);
   assert.match(nameless.envelope.error, /1{32} \(status 500\).*a row on the item has no name/);
-  assert.match(nameless.envelope.hint, /jsn catalogitems variables 1{32}.*<sys_id>:item_option_new/);
+  assert.match(nameless.envelope.hint, /jsn catalogitems variables 1{32} --json.*each active one .*<sys_id>:item_option_new, and a multi-row set, not its columns, as <sys_id>:item_option_new_set/);
+  lookupFault = '{"error":{"message":"Transaction cancelled","detail":"maximum execution time exceeded"}}';
+  assert.match((await lookup(ITEM.sys_id)).envelope.error, /Transaction cancelled: maximum execution time exceeded/, 'a 500 that gives a reason keeps it');
   lookupStatus = 403;
   assert.equal((await lookup(ITEM.sys_id)).envelope.code, 'forbidden', 'only a 500 is put down to the item');
 

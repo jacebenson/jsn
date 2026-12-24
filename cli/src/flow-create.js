@@ -580,9 +580,10 @@ export async function readCatalogItemVariables(sdk, instance, flowId, catalogIte
     method: 'POST',
     body: JSON.stringify({ flow_catalog_model: stringValue(flow.flowCatalogVariableModelId), includeMultiRowVariableSets, selectedVariables }),
   }).catch(error => {
-    if (error.status !== 500) throw error;
+    // Only an empty 500 is explained here; one with a body says what went wrong itself.
+    if (!/^API error \(status 500\): (Internal Server Error)?$/.test(error.message)) throw error;
     throw new AppError(CodeAPI, `ServiceNow could not list the variables of catalog item ${catalogItemId} (status 500). Its lookup fails when a row on the item has no name, such as a container end.`,
-      `Read them with: jsn catalogitems variables ${catalogItemId} --json. On the step, write each one that holds an answer as <sys_id>:item_option_new, and a multi-row set as <sys_id>:item_option_new_set.`, 500, error);
+      `Read them with: jsn catalogitems variables ${catalogItemId} --json. On the step, write each active one that holds an answer as <sys_id>:item_option_new, and a multi-row set, not its columns, as <sys_id>:item_option_new_set.`, 500, error);
   });
   const rows = response?.result?.data?.availableList, refusal = response?.result?.errorMessage;
   if (refusal || !Array.isArray(rows) || rows.some(row => !isSysId(stringValue(row?.id)))) throw malformed(`Catalog variable lookup returned no readable variable list${refusal ? ` (${refusal})` : ''}; check read access to the catalog item and the transaction scope`);
