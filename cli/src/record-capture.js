@@ -43,6 +43,9 @@ export async function prepareRecordCapture(sdk, { table, set }) {
 // GlideRecordXMLSerializer and GlideStringUtil.base64Encode are callable. Node
 // compares the decoded snapshot with the stored payload, so a no-op saveRecord
 // leaving a stale row fails. It never moves a row from another set.
+// The update manager names the row: a column whose own sys_update_name is NULL_<sys_id> is still filed as
+// sys_dictionary_<table>_<column>. It also never saves a column whose dictionary attribute is saver_exempt=exempt_always
+// (sys_mod_count and sizeclass on sys_dictionary, sys_class_path on sys_db_object), so the script reports those.
 function captureScript({ table, sysId, set }) {
   return `(function () {
   var SET = ${jsString(set.sys_id)};
@@ -55,9 +58,9 @@ function captureScript({ table, sysId, set }) {
   var sysId = ${jsString(sysId)};
   var gr = new GlideRecord(table);
   if (!gr.get(sysId)) { gs.info('JSN_CAPTURE_ERROR not found: ' + table + ' ' + sysId); return; }
-  var name = String(gr.getValue('sys_update_name') || '');
-  if (!name) { gs.info('JSN_CAPTURE_ERROR no update name: ' + table + ' ' + sysId); return; }
   var um = new GlideUpdateManager2();
+  var name = String(um.getUpdateName(gr) || '');
+  if (!name) { gs.info('JSN_CAPTURE_ERROR no update name: ' + table + ' ' + sysId); return; }
   um.saveRecord(gr);
   var snapshot = '';
   try {
@@ -78,6 +81,11 @@ function captureScript({ table, sysId, set }) {
   row.query();
   if (!row.next()) { gs.info('JSN_CAPTURE_ERROR no update row named ' + name + ' in ' + SET); return; }
   gs.info('JSN_CAPTURE_ROW ' + name + '|' + table + '|' + sysId + '|' + row.getValue('update_set'));
+  var exempt = [], fields = gr.getFields();
+  for (var i = 0; i < fields.size(); i++) {
+    if (String(fields.get(i).getED().getAttribute('saver_exempt')) === 'exempt_always') exempt.push(String(fields.get(i).getName()));
+  }
+  gs.info('JSN_CAPTURE_EXEMPT ' + exempt.join(','));
   gs.info('JSN_CAPTURE_SNAPSHOT_B64 ' + encoded);
   gs.info('JSN_CAPTURE_OK');
 })();`;
@@ -98,7 +106,8 @@ const SYNTHETIC_DIRECTIVE_QUERIES = new Map([
  * action="INSERT_OR_UPDATE"; the GlideRecordXMLSerializer snapshot is the table
  * element itself. Both reject DOCTYPE, duplicate fields and a wrong sys_id,
  * allow only flat scalar fields, and a snapshot excludes only exact empty
- * delete_multiple directives absent from the stored capture.
+ * delete_multiple directives absent from the stored capture. The platform puts a
+ * label's record inside a second <sys_documentation> that has no action.
  */
 function parseStrictRecordXml(xml, { table, sysId, snapshot = false }) {
   const parser = new SaxesParser();
@@ -109,6 +118,7 @@ function parseStrictRecordXml(xml, { table, sysId, snapshot = false }) {
   let field = null;
   let snapshotField = null;
   let updateSibling = null;
+  let wrapper = '';
   const syntheticSeen = new Set();
   const fail = message => { throw new Error(message); };
   const validateSyntheticDirective = entry => {
@@ -137,6 +147,11 @@ function parseStrictRecordXml(xml, { table, sysId, snapshot = false }) {
   };
   parser.on('doctype', () => fail('DOCTYPE is not allowed in captured record XML'));
   parser.on('opentag', tag => {
+    if (!snapshot && depth === 1 && table === 'sys_documentation' && tag.name === table && !wrapper && !record && !landed && !('action' in tag.attributes)) {
+      wrapper = 'open';
+      return;
+    }
+    if (wrapper === 'closed') fail('captured record XML has more than one top-level record');
     depth++;
     if (depth === 1) {
       if (rootSeen) fail('captured record XML has more than one root');
@@ -192,6 +207,7 @@ function parseStrictRecordXml(xml, { table, sysId, snapshot = false }) {
   parser.on('text', text);
   parser.on('cdata', text);
   parser.on('closetag', () => {
+    if (wrapper === 'open' && depth === 1) { wrapper = 'closed'; return; }
     if (snapshot) {
       if (depth === 2) { closeSnapshotField(); snapshotField = null; }
       if (depth === 1) { landed = record; record = null; }
@@ -222,9 +238,10 @@ export function parseSerializedSnapshot(xml, { table, sysId }) {
   return parseStrictRecordXml(xml, { table, sysId, snapshot: true });
 }
 
-function compareCapturedFields(captured, snapshot, { table, sysId, expectedFields = [] }) {
+function compareCapturedFields(captured, snapshot, { table, sysId, expectedFields = [], supplied = [], exempt = [] }) {
   const differences = [];
   for (const field of new Set([...Object.keys(captured.fields), ...Object.keys(snapshot.fields)])) {
+    if (exempt.includes(field) && !supplied.includes(field) && !Object.hasOwn(captured.fields, field)) continue;
     if (!Object.hasOwn(captured.fields, field) || !Object.hasOwn(snapshot.fields, field)
       || captured.fields[field] !== snapshot.fields[field]) differences.push(field);
   }
@@ -257,7 +274,7 @@ function snapshotFromOutput(text) {
 }
 
 /** Run the recapture script and prove the selected set holds the current complete record. */
-export async function captureRecordUpdate(sdk, { table, sysId, set, expectedFields = [] }) {
+export async function captureRecordUpdate(sdk, { table, sysId, set, expectedFields = [], supplied = expectedFields }) {
   if (!set?.sys_id) throw new Error(`No update set is selected to capture ${table} ${sysId}.`);
   if (typeof sdk.runBackgroundScript !== 'function') throw new Error('the profile cannot run the background script that recaptures the record.');
   const script = captureScript({ table, sysId, set });
@@ -290,6 +307,7 @@ export async function captureRecordUpdate(sdk, { table, sysId, set, expectedFiel
   if (!payload) throw new Error(`update set "${set.name || set.sys_id}" recaptured ${reported.name} with an empty payload`);
   const captured = parseCapturedRecord(payload, { table, sysId });
   const snapshot = parseSerializedSnapshot(snapshotFromOutput(text), { table, sysId });
-  compareCapturedFields(captured, snapshot, { table, sysId, expectedFields });
+  const exempt = (/JSN_CAPTURE_EXEMPT ([a-z0-9_,]+)/.exec(text)?.[1] || '').split(',');
+  compareCapturedFields(captured, snapshot, { table, sysId, expectedFields, supplied, exempt });
   return { name: reported.name, update_set: set.name || set.sys_id, sys_id: raw(stored.sys_id) };
 }
