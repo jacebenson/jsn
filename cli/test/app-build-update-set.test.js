@@ -688,7 +688,7 @@ test('jsn app build is registered local-only, and a deploy uploads only a scope 
   const project = buildFixtureProject(t);
   const schema = { tables: Object.fromEntries(project.records.map(record => [record.table,
     Object.fromEntries([...Object.keys(record.fields), ...Object.keys(record.code ?? {})].map(column => [column, { type: 'string' }]))])) };
-  const deploy = async (companyKeys) => {
+  const deploy = async (companyKeys, prefix = 'x_111_') => {
     const requests = [];
     const sdk = {
       baseURL: 'https://test.service-now.com',
@@ -699,19 +699,22 @@ test('jsn app build is registered local-only, and a deploy uploads only a scope 
         return [{ name: 'sn_appauthor.all_company_keys', value: companyKeys }];
       },
       rawRequest: async (url, { method }) => {
-        requests.push(`${method} ${new URL(url).pathname}`);
-        return url.endsWith('/vendorprefix') ? '{"result":"x_111_"}' : '';
+        requests.push(`${method} ${url}`);
+        if (url.endsWith('/vendorprefix')) return JSON.stringify({ result: prefix });
+        return method === 'GET' ? '<form action="/sys_upload.do"><input name="sysparm_ck" value="token"><input name="attachFile"></form>' : '';
       },
     };
     const error = await deployAppPackage({ sdk, project, built: { zip: Buffer.from('zip') }, schema }).catch(thrown => thrown);
-    return { error: error.message, uploads: requests.length - 1 };
+    return { error: error.message, uploads: requests.slice(1), upload: requests.find(request => request.startsWith('POST')) };
   };
   for (const companyKeys of ['111,11', '', null]) {
     const { error, uploads } = await deploy(companyKeys);
     assert.match(error, /uses vendor prefix "1".*"1" is not among the vendor codes read from sn_appauthor\.all_company_keys/);
-    assert.equal(uploads, 0, 'a refused scope never reaches the upload form');
+    assert.deepEqual(uploads, [], 'a refused scope never reaches the upload form');
   }
-  assert.match((await deploy('111, 1')).error, /upload form is unavailable/, 'a listed scope goes on to the upload form');
+  // The platform registers scopes under its own code only, so a listed scope uploads without asking for that.
+  assert.match((await deploy('111, 1')).upload, /sn_appclient_upload_processor\.do\?(?!.*sysparm_register_scope)/);
+  assert.match((await deploy('1', 'x_1_')).upload, /sn_appclient_upload_processor\.do\?.*sysparm_register_scope=true/);
 });
 
 test('the set identity follows the content, so a changed build is a new set', (t) => {

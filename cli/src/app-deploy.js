@@ -155,10 +155,10 @@ function notInstalled(message, hint, cause = null) {
  * Every rejection here happens before the platform has been asked to install
  * anything, so the message can say so plainly.
  *
- * @param {{sdk: object, project: object, zip: Buffer, demoData?: boolean}} input
+ * @param {{sdk: object, project: object, zip: Buffer, demoData?: boolean, foreign?: boolean}} input — `foreign`: the scope is under another vendor's code
  * @returns {Promise<{tracker: string}>}
  */
-async function startInstall({ sdk, project, zip, demoData = false }) {
+async function startInstall({ sdk, project, zip, demoData = false, foreign = false }) {
   const app = project.app;
   const cookies = await sdk._warmSession();
 
@@ -180,8 +180,9 @@ async function startInstall({ sdk, project, zip, demoData = false }) {
     sysparm_limit: '1',
     sysparm_display_value: 'false',
   }));
-  // `global` always exists and is never registered by an install.
-  const registerScope = app.scope !== 'global' && !(Array.isArray(scopeRows) && scopeRows.length > 0);
+  // `global` always exists and is never registered by an install. The platform registers scopes under its own vendor code
+  // only; asked for another it fails the install with "Unable to register scope", and unasked it installs the app.
+  const registerScope = !foreign && app.scope !== 'global' && !(Array.isArray(scopeRows) && scopeRows.length > 0);
 
   const params = uploadQueryParams({ app, registerScope });
   const endpoint = `${sdk.baseURL}${UPLOAD_PROCESSOR}?${params.toString()}`;
@@ -1080,11 +1081,11 @@ export async function deployAppPackage({
   // is installed as a third-party package and fails with no useful message, so
   // this is checked before the first request.
   const vendorPrefix = await readVendorPrefix(sdk);
-  const refused = foreignScopeRefusal({ app, prefix: vendorPrefix })
-    && foreignScopeRefusal({ app, prefix: vendorPrefix, companyKeys: await readCompanyKeys(sdk) });
+  const foreign = foreignScopeRefusal({ app, prefix: vendorPrefix }) !== '';
+  const refused = foreign && foreignScopeRefusal({ app, prefix: vendorPrefix, companyKeys: await readCompanyKeys(sdk) });
   if (refused) throw new AppError(CodeUsage, refused, 'Nothing was uploaded and nothing was written.');
 
-  const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData });
+  const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData, foreign });
   const progress = await awaitInstall(sdk, tracker, trackerOpts);
 
   const verification = await verifyInstall({ sdk, project, before: beforeDeletes });
