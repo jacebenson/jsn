@@ -171,7 +171,8 @@ Keep direct, outcome-based contract tests for expensive or dangerous failures:
 
 - **Zero-write and destructive guards:** read-only/preview/confirmation,
   scope/update-set selection, flow authoring write guards, record delete/revert/
-  undelete/bulk, update-set import/delete, and app uninstall planning/refusal.
+  undelete/bulk, update-set import/delete, and app uninstall/publish
+  planning and refusal.
 - **Auth, credentials and redaction:** login/recovery, MFA, credential storage
   and transport, Basic/OAuth/session behavior, impersonation/elevation, and
   browser launch.

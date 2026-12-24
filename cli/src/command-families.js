@@ -841,24 +841,24 @@ const deferredFamilies = {
   "app": {
     definition: {
       command: "app [subcommand]",
-      describe: "Start a local app project, pull an existing application into it, build a deployable artifact, or deploy/uninstall a package-backed app on an instance",
+      describe: "Start a local app project, pull an existing application into it, build a deployable artifact, deploy/uninstall a package-backed app on an instance, or publish one to the Application Repository",
     },
     capabilities: {
       noInstance: true,
       skipDailyChecks: true,
       // `app` reads and builds locally, and `pull` reads an instance. `deploy`
-      // installs a package and `uninstall` deletes one, so both are mutations:
-      // declared here so the instance requirement, read-only refusal and help
+      // installs a package, `uninstall` deletes one and `publish` sends one to
+      // the Application Repository, so all three are mutations: declared here so the instance requirement, read-only refusal and help
       // all derive from this one declaration.
-      mutationSubcommands: ["deploy", "uninstall"],
-      executionSubcommands: ["deploy", "uninstall"],
-      // An install or uninstall writes application records, not a record in a
+      mutationSubcommands: ["deploy", "uninstall", "publish"],
+      executionSubcommands: ["deploy", "uninstall", "publish"],
+      // An install, uninstall or publish writes application records, not a record in a
       // chosen table: there is no capture context (scope + update set) to verify.
-      mutationContextExemptSubcommands: ["deploy", "uninstall"],
-      // `--plan` is the read-only preview for both: it resolves the target and
+      mutationContextExemptSubcommands: ["deploy", "uninstall", "publish"],
+      // `--plan` is the read-only preview for all three: it resolves the target and
       // writes nothing, so a read-only profile may run it. Declared here so the
       // read-only guard, the preference guard and the mutation guard agree.
-      mutationReadOnlyFlags: { deploy: ["plan"], uninstall: ["plan"] },
+      mutationReadOnlyFlags: { deploy: ["plan"], uninstall: ["plan"], publish: ["plan"] },
     },
     module: "./commands/app.js", exportName: "appCmd",
   },
