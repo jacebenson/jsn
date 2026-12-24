@@ -526,6 +526,24 @@ export function childPlacement(parentTable, childTable) {
  * @param {string} childTable
  * @returns {string | null}
  */
+/**
+ * A flow or action record's nested choices, one list per variable. The platform
+ * drops a choice row that loads bare beside its input; it keeps the rows inside
+ * a `<sys_choice field table>` element, the form the Now SDK writes.
+ */
+export function nestedChoiceLists(record) {
+  const lists = new Map();
+  if (record.table === 'sys_dictionary') return [];
+  for (const child of record.children ?? []) {
+    if (child.table !== 'sys_choice' || childPlacement(record.table, child.table) !== 'nested') continue;
+    const { name: table = '', element: field = '' } = child.fields;
+    const key = `${table}:${field}`;
+    if (!lists.has(key)) lists.set(key, { table, field, rows: [] });
+    lists.get(key).rows.push(child);
+  }
+  return [...lists.values()];
+}
+
 export function childPlacementReason(parentTable, childTable) {
   return INSTALL_UNIT_DECISIONS[parentTable]?.[childTable]?.reason ?? null;
 }

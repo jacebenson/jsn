@@ -25,6 +25,7 @@ import {
   buildAppUpdateSet, buildUpdateSetDocument, serializeUpdateSetDocument,
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
+import { buildRecordXml } from '../src/app-build-package.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { planFluentConversion } from '../src/app-convert.js';
@@ -974,7 +975,10 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
     const envelope = fs.readFileSync(artifact, 'utf8');
     // The platform drops the choices of an input whose action loads after them, so they travel in the action's own update.
     assert.deepEqual([...envelope.matchAll(/<target_name>([^<]*)<\/target_name>/g)].map(match => match[1]).filter(name => /choice/.test(name)), []);
-    assert.match(envelope.split('</sys_update_xml>').find(member => member.includes(`&lt;sys_id&gt;${ACTION}&lt;`)), new RegExp(`sys_choice[^]*${CHOICE}`));
+    // A choice bare beside its input is dropped too; the platform keeps it inside the list element the SDK writes.
+    const list = new RegExp(`<sys_choice field="d" table="var__m_sys_hub_action_input_${ACTION}">\\s*<sys_choice action="INSERT_OR_UPDATE"[^>]*>\\s*<sys_id>${CHOICE}<`);
+    assert.match(readEnvelope(envelope).members.map(member => member.fields.payload).find(payload => payload.includes(`<sys_id>${ACTION}<`)), list);
+    assert.match(buildRecordXml(readAppProject(project.out).records.find(record => record.sys_id === ACTION), { scope: 'x_test_app', sys_id: APP_SYS_ID }), list);
     applyEnvelope(envelope, state);
     assert.deepEqual([...state.keys()].sort(), [
       `sys_choice/${CHOICE}`,
