@@ -225,6 +225,9 @@ test('the payload describes the record, its fields, and its script as escaped te
   for (const write of [buildRecordPayload, record => buildRecordXml(record, project.app)]) {
     assert.ok(write(table('task')).includes('<super_class name="task">task</super_class>'));
     assert.ok(write(table(SYS_ID_B)).includes(`<super_class>${SYS_ID_B}</super_class>`));
+    const other = { sys_db_object: { user_role: 'itil' }, sys_ui_action_view: { sys_ui_view: 'ess' } };
+    assert.deepEqual(Object.entries(other).map(([name, fields]) => write({ sys_id: SYS_ID_A, table: name, fields }).match(/<(\w+) name="(\w+)">\2<\/\1>/)?.[0]),
+      ['<user_role name="itil">itil</user_role>', '<sys_ui_view name="ess">ess</sys_ui_view>']);
   }
   // The instance answers with its own sys_id for that parent, so the readback compares the name.
   const readback = (parent, hidden = []) => verifyInstall({
