@@ -25,6 +25,7 @@ import {
   buildAppUpdateSet, buildUpdateSetDocument, serializeUpdateSetDocument,
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
+import { buildAppPackage } from '../src/app-build-package.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { planFluentConversion } from '../src/app-convert.js';
@@ -1403,7 +1404,7 @@ function versionedAppJs(version) {
   return DEFAULT_APP_JS.replace(`"sys_id": "${APP_SYS_ID}"`, `"sys_id": "${APP_SYS_ID}",\n    "version": ${JSON.stringify(version)}`);
 }
 
-test('jsn app build ships the sys_app record whole, names the version it carries, and puts every other record in the app', (t) => {
+test('jsn app build ships the sys_app record whole in a set or a package, names the version it carries, and puts every other record in the app', (t) => {
   const root = writeAppProject(t, happyProjectSpec({ appYaml: versionedAppJs('1.1.0'), records: { 'sys_app/demo-app': APP_ROW } }));
   const out = path.join(root, 'app.xml');
   const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', out, '--styled'], {
@@ -1419,6 +1420,14 @@ test('jsn app build ships the sys_app record whole, names the version it carries
   assert.equal(member.fields.application, APP_SYS_ID);
   assert.deepEqual(payloadFields(member.fields.payload), { sys_id: APP_SYS_ID, ...APP_ROW.fields },
     'every field of the row, so the commit blanks none of them');
+
+  // The package carries the same row, once, as its scope document. Another app's row has no place in it.
+  const packaged = buildAppPackage(readAppProject(root), { now: NOW }).entries.filter(entry => entry.bytes.includes('<sys_app '));
+  assert.deepEqual(packaged.map(entry => path.basename(entry.name)), [`sys_app_${APP_SYS_ID}.xml`]);
+  assert.deepEqual(payloadFields(packaged[0].bytes.toString('utf8')), { sys_id: APP_SYS_ID, vendor_prefix: '1', trackable: 'true', private: 'false', licensable: 'true', ...APP_ROW.fields });
+  const other = readAppProject(root);
+  other.records.push({ ...other.records.find(record => record.table === 'sys_app'), sys_id: SYS_ID_A, file: 'records/sys_app/other.json' });
+  assert.throws(() => buildAppPackage(other, { now: NOW }), /records\/sys_app\/other\.json: a package carries one app row/);
 
   // The same commit empties the package of any record that names none, and puts a new one in Global
   // (dev516729), so every other record of a scoped app names it. A Global project's records are left alone.

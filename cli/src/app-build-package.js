@@ -116,6 +116,17 @@ export function packageFileName(app) {
   return `${fileSegment(app.scope)}-${fileSegment(app.version)}.zip`;
 }
 
+/** The app's own row, when the project carries it: `jsn app convert` keeps the SDK build's whole row in records/sys_app. */
+function appRowOf(project) {
+  return (project?.records ?? []).find(record => record.table === 'sys_app' && record.sys_id === project.app?.sys_id);
+}
+
+/** Every record the package carries as a document of its own. The app's row ships as the scope document instead. */
+export function packagedRecords(project) {
+  const appRow = appRowOf(project);
+  return projectRecords(project).filter(record => record !== appRow);
+}
+
 /**
  * Why this project cannot be packaged, in one ordered list.
  *
@@ -180,7 +191,7 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
   // twice in the payload; a readback then compares one returned value against
   // two declared ones and can never agree. Children are records too, so the
   // same names are refused inside them (a child has no code fields).
-  for (const record of projectRecords(project)) {
+  for (const record of packagedRecords(project)) {
     const at = record.child ? `${record.file} (child ${record.table}/${record.sys_id})` : record.file;
     for (const name of RESERVED_RECORD_FIELDS) {
       if (record.fields && Object.prototype.hasOwnProperty.call(record.fields, name)) {
@@ -199,12 +210,11 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
     }
   }
 
-  // The package writes the app row from app.js (scope/sys_app_<sys_id>.xml), so
-  // a converted project's sys_app record would ship a second, different one.
-  for (const record of project?.records ?? []) {
+  // A package installs one application, so only that application's row has a place in it.
+  for (const record of packagedRecords(project)) {
     if (record.table === 'sys_app') {
-      errors.push(`${record.file}: the package backend writes the app row from app.js, so a sys_app record `
-        + 'would ship it twice. Build with --backend update-set, or remove the record and set app.version in app.js');
+      errors.push(`${record.file}: a package carries one app row, and this one is not the app in app.js `
+        + `(sys_id "${sysId}"). Remove the record`);
     }
   }
 
@@ -274,7 +284,7 @@ export function vendorFor(app) {
 export function scopeVerificationFields(project) {
   const app = project.app;
   const sysId = packageAppSysId(app);
-  return [
+  const fields = [
     { name: 'sys_id', value: String(sysId) },
     // No `sys_scope` or `sys_update_name`: `sys_app` has neither column. The
     // application's scope is its `scope` field and its identity is the sys_id.
@@ -298,6 +308,15 @@ export function scopeVerificationFields(project) {
     { name: 'trackable', value: 'true' },
     { name: 'version', value: String(app.version) },
   ];
+  // The row the project carries wins over the values above; the reader has
+  // already refused one whose name, scope or version differs from app.js.
+  for (const [name, value] of Object.entries(appRowOf(project)?.fields ?? {})) {
+    if (name === 'sys_id' || RESERVED_RECORD_FIELDS.includes(name)) continue;
+    const field = fields.find(entry => entry.name === name);
+    if (field) field.value = String(value);
+    else fields.push({ name, value: String(value) });
+  }
+  return fields;
 }
 
 /**
@@ -624,7 +643,9 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
   const deletes = packagedDeletes(project);
   // Every record the project carries: a grouped child is a record like any
   // other for ordering, wrapping and verification.
-  const { ordered, cycles } = orderRecordsByReferences(projectInstallRecords(project));
+  const appRow = appRowOf(project);
+  const records = project.records.filter(record => record !== appRow);
+  const { ordered, cycles } = orderRecordsByReferences(projectInstallRecords({ ...project, records }));
 
   // Classify every record before emitting anything: a decision this build
   // cannot evidence must refuse the package as a whole, not half-emit it.

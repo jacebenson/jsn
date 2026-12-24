@@ -24,7 +24,7 @@
 // a change. A scope already owned by a different application sys_id is a
 // problem, because the installer refuses to register a pre-created scope.
 
-import { validatePackageTarget, packageAppSysId, packagedDeletes, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
+import { validatePackageTarget, packageAppSysId, packagedDeletes, packagedRecords, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
 import { checkRecordsAgainstSchema, readInstanceSchema } from './app-schema.js';
 import { fieldDifference, rawText, readInstalledRowStrict } from './app-deploy.js';
@@ -50,7 +50,7 @@ export function managedTables(project) {
   // be invisible to the unmanaged report — the one place a delete must never
   // come from.
   return [...new Set([
-    ...projectRecords(project).map(record => record.table),
+    ...packagedRecords(project).map(record => record.table),
     ...packagedDeletes(project).map(tombstone => tombstone.table),
   ])].sort();
 }
@@ -247,7 +247,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
   // A label row the platform made under its own sys_id is this package's row,
   // matched by its key exactly as the deploy's readback matches it.
   const keyed = [];
-  for (const record of projectRecords(project)) {
+  for (const record of packagedRecords(project)) {
     if (packageTables.has(record.table)) {
       adds.push({ table: record.table, sys_id: record.sys_id, file: record.file });
       continue;
@@ -299,7 +299,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     else unchanged += 1;
   }
 
-  const packaged = new Set([...projectRecords(project).map(record => `${record.table}/${record.sys_id}`), ...keyed]);
+  const packaged = new Set([...packagedRecords(project).map(record => `${record.table}/${record.sys_id}`), ...keyed]);
 
   // No delete ever comes from the preview: the build above already refused a
   // project carrying one, because the package installer ignores action="DELETE"
