@@ -25,6 +25,7 @@ import {
   buildAppUpdateSet, buildUpdateSetDocument, serializeUpdateSetDocument,
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
+import { buildAppPackage } from '../src/app-build-package.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { planFluentConversion } from '../src/app-convert.js';
@@ -308,7 +309,7 @@ test('a project with app.sys_id references that scope and keeps ids deterministi
   assert.match(first.xml, new RegExp(`<application>${sysId}</application>`));
 });
 
-test('timestamps and derived ids are stable and ServiceNow-shaped, and Global is only reachable as an explicit scope (#399)', () => {
+test('timestamps, ids and package file names are stable and ServiceNow-shaped, and Global is only reachable as an explicit scope (#399)', (t) => {
   assert.equal(updateSetTimestamp(new Date('2026-01-02T03:04:05Z')), '2026-01-02 03:04:05');
   assert.match(derivedSysId('a', 'b'), /^[a-f0-9]{32}$/);
   assert.equal(derivedSysId('a', 'b'), derivedSysId('a', 'b'));
@@ -331,6 +332,23 @@ test('timestamps and derived ids are stable and ServiceNow-shaped, and Global is
       return true;
     },
   );
+
+  // The installer loads files by name and creates a table at the table's own dictionary row; a unique column that
+  // loads later gets no unique index (dev516729). The platform's name for that row sorts after every record id.
+  const TABLE = 'x_1_demo_loan';
+  const row = (digit, element) => ({ sys_id: digit.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, ...element } });
+  const entries = buildAppPackage(readAppProject(writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      'sys_db_object/loan': { sys_id: 'a'.repeat(32), table: 'sys_db_object', fields: { name: TABLE, label: 'Loan' } },
+      'sys_dictionary/table': row('0', { element: '', internal_type: 'collection' }),
+      'sys_dictionary/key': row('f', { element: 'key', internal_type: 'string', unique: 'true' }),
+    },
+  })), { now: NOW }).entries.filter(entry => entry.name.includes('sys_dictionary'));
+  assert.deepEqual(entries.map(entry => entry.name).sort(), [`/update/sys_dictionary_${'f'.repeat(32)}.xml`, `/update/sys_dictionary_${TABLE}_null.xml`]);
+  for (const entry of entries) {
+    assert.ok(entry.bytes.includes(`<sys_update_name>${path.basename(entry.name, '.xml')}</sys_update_name>`), entry.name);
+  }
 });
 
 // ── single-file records ──────────────────────────────────────────────────

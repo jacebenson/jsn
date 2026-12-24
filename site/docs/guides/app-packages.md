@@ -108,6 +108,7 @@ When `backend: package`, `jsn app build` writes `<scope>-<version>.zip` matching
 /package_inventory.csv          # format version (1.0.0) + <path>;<sha256> per file
 /scope/sys_app_<sys_id>.xml     # application record
 /update/<table>_<sys_id>.xml    # INSERT_OR_UPDATE record (or DELETE tombstone)
+/update/sys_dictionary_<table>_null.xml  # a table's own dictionary row, loaded after its columns
 ```
 
 Rows on tables that do not extend `sys_metadata` are automatically wrapped as `sys_metadata_link` snapshots so both installs and upgrades apply them.

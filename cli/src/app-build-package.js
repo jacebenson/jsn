@@ -10,6 +10,7 @@
 //   /update/<table>_<sys_id>.xml           one record_update document per record
 //                                          (INSERT_OR_UPDATE) or tombstone
 //                                          (DELETE) — issue #763
+//   /update/sys_dictionary_<table>_null.xml  a table's own dictionary row
 //
 // Entry names carry a leading slash — that is what the reference archive
 // contains, and zip-writer writes names verbatim. The inventory lists the same
@@ -82,9 +83,23 @@ export function scopeXmlPath(app) {
   return `${SCOPE_DIR}/sys_app_${packageAppSysId(app)}.xml`;
 }
 
+/**
+ * `<table>_<sys_id>`, except a table's own dictionary row, which takes the platform's name for it.
+ *
+ * The installer loads files by name, and creates a table when that row loads. A unique column that loads
+ * after it gets no unique index, and a list column gets a side table that an uninstall leaves broken, so
+ * the row's name must sort after every record id.
+ */
+function packageUpdateName(record) {
+  const { name, element } = record.fields ?? {};
+  return record.table === 'sys_dictionary' && name && !element
+    ? `sys_dictionary_${name}_null`
+    : `${record.table}_${record.sys_id}`;
+}
+
 /** `update/<table>_<sys_id>.xml` — the inventory's path, no leading slash. */
 export function recordXmlPath(record) {
-  return `${installDirectory(record.install)}/${record.table}_${record.sys_id}.xml`;
+  return `${installDirectory(record.install)}/${packageUpdateName(record)}.xml`;
 }
 
 /**
@@ -320,7 +335,7 @@ export function recordVerificationFields(record, app) {
     // sys_dictionary it becomes <table>_<element>), so comparing it against the
     // value the package carried reports a disagreement on every redeploy of an
     // unchanged project. It stays in the payload and out of the comparison.
-    { name: 'sys_update_name', value: `${record.table}_${record.sys_id}`, verify: false },
+    { name: 'sys_update_name', value: packageUpdateName(record), verify: false },
   ];
   for (const [name, value] of Object.entries(record.fields ?? {})) {
     if (name === 'sys_id' || RESERVED_RECORD_FIELDS.includes(name)) continue; // emitted once, from the identity
