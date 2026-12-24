@@ -69,8 +69,9 @@ export const readCondition = (table, condition) => {
     return { type: 'comparison', field: name, operator, value, term, field_type: column?.internal_type ?? '', field_label: column?.column_label ?? '' };
   };
   const groups = [];
-  for (const joined of condition.replace(/\^EQ$/, '').split(/\^(?!OR)/).filter(Boolean)) {
-    const terms = joined.split('^OR').map(comparison);
+  // A doubled ^ is a ^ inside the value.
+  for (const joined of condition.replaceAll('^^', '\0').replace(/\^EQ$/, '').split(/\^(?!OR)/).filter(Boolean)) {
+    const terms = joined.split('^OR').map(term => comparison(term.replaceAll('\0', '^')));
     if (terms.length === 1 && groups.at(-1)?.compound_type === 'and') groups.at(-1).subpredicates.push(...terms);
     else groups.push(compound(terms.length > 1 ? 'or' : 'and', terms));
   }

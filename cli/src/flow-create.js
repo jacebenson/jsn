@@ -1014,8 +1014,8 @@ export function actionInputParameter(field) {
 
 const CHANGE_OPERATORS = ['VALCHANGES', 'CHANGESFROM', 'CHANGESTO'];
 const TRIGGER_CONDITION_HINT = 'Write each term as <field><operator><value> with no spaces around the operator, such as priority=1, and join terms with ^ (and) or ^OR (or). For a field that changes: stateVALCHANGES, stateCHANGESFROM1 or stateCHANGESTO6.';
-// Where a value goes on to what looks like another term, as in "priority=1 AND state=6".
-const JOINED_TERM_RE = /(?:[&|,]+|\s(?:and|or|AND|OR)\s)\s*(?=[a-z_][\w.]*?(?:[=!<>]|[A-Z]{2}))/;
+// Where a value goes on to what looks like another term, as in "priority=1 AND state=6". ServiceNow reads a doubled ^ as a ^ in the value.
+const JOINED_TERM_RE = /(?:[&|,^]+|\s(?:and|or|AND|OR)\s)\s*(?=[a-z_][\w.]*?(?:[=!<>]|[A-Z]{2}))/;
 
 const comparisons = nodes => [].concat(nodes ?? []).flatMap(node => (node?.type === 'comparison' ? [node] : comparisons(node?.subpredicates)));
 

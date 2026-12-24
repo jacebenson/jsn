@@ -457,6 +457,7 @@ test('flows create refuses what will not resolve before any write and says what 
     [{ trigger: { ...trigger, type: 'record_update', condition: 'stateVALCHANGES6' } }, /not <field><operator><value>: \W+stateVALCHANGES6\W+No content write attempted/],
     [{ trigger: { ...trigger, condition: '^' } }, /has no terms that ServiceNow can read\. No content write attempted/],
     [{ trigger: { ...trigger, condition: 'priority=1 AND state=6' } }, /has a second term inside a value.*No content write attempted.*\^OR/s],
+    [{ trigger: { ...trigger, condition: 'priority=1^^state=6' } }, /has a second term inside a value/],
     [{ trigger: { ...trigger, condition: 'priority=1^stateVALCHANGES' } }, /VALCHANGES needs a trigger that runs on updates, type record_update or record_create_or_update\. No content write attempted/],
     [{ trigger: { type: 'record_create', inputs: { table: 'incident', condition: 'priority=1^bogus=2' } } }, /has the term \W+bogus=2\W+ and incident has no field \W+bogus\W+No content write attempted.*jsn columns list --table incident/s],
     [{ trigger: { ...trigger, condition: 'short_description=denied' } }, /403/],
