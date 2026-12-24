@@ -305,6 +305,24 @@ test('inbound-rest-automation scenario: scripted REST API, business rule, inboun
   assert.equal(ruleShow.envelope.data.collection, 'incident');
   assert.equal(ruleShow.envelope.data.when, 'before');
 
+  // A made-up change operator is saved as sent and named in a warning. A real operator, and a term jsn cannot read, get none.
+  const conditionWarnings = async (verb, filter_condition, fields = {}) => {
+    const saved = await mock.run(['rules', ...verb, '--data', JSON.stringify({ ...fields, filter_condition }), '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']);
+    assert.equal(saved.exit, 0, saved.stdout + saved.stderr);
+    assert.equal(mock.writes().at(-1).json().filter_condition, filter_condition);
+    return saved.envelope.meta?.warnings;
+  };
+  const noOperator = (term, field) => `The condition term "${term}" uses an operator ServiceNow does not have. Use ${field}VALCHANGES for any change, or ${field}CHANGESTO<value> or ${field}CHANGESFROM<value> for one value.`;
+  assert.deepEqual(await conditionWarnings(['create'], 'state=6^stateCHANGES^EQ', { name: `Condition ${RUN}`, collection: 'incident', when: 'after' }), [noOperator('stateCHANGES', 'state')]);
+  assert.deepEqual(await conditionWarnings(['update', ruleId], 'active=true^caller_id.vipHASCHANGED^ORpriority CHANGES FROM 1^NQu_date_2CHANGES^EQ'),
+    [noOperator('caller_id.vipHASCHANGED', 'caller_id.vip'), noOperator('priority CHANGES FROM 1', 'priority'), noOperator('u_date_2CHANGES', 'u_date_2')]);
+  for (const condition of [
+    'stateVALCHANGES^ORpriorityCHANGESTO1^NQstateCHANGESFROM6^assigned_toISEMPTY^EQ',
+    'numberMATCH_PATCHANGE*^end_dateMORETHANstart_date@hour@before@0^caller_idDYNAMIC90d1921e5f510100a9ad2572f2b477fe^opened_by=javascript:gs.getUserID()^EQ',
+    '\nstateVALCHANGES^short_descriptionLIKECHANGES^correlation_id=^EQ',
+    '',
+  ]) assert.equal(await conditionWarnings(['update', ruleId], condition), undefined, condition);
+
   const inbound = await mock.run(['rest', `${API_BASE}/incident`, '--method', 'POST', '--data',
     JSON.stringify({ short_description: RUN, description: 'pending' }),
     '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']);
