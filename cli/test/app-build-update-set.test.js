@@ -25,7 +25,7 @@ import {
   buildAppUpdateSet, buildUpdateSetDocument, serializeUpdateSetDocument,
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
-import { buildRecordXml } from '../src/app-build-package.js';
+import { buildAppPackage, buildRecordXml } from '../src/app-build-package.js';
 import { deployAppPackage, verifyInstall } from '../src/app-deploy.js';
 import { planAppPackage } from '../src/app-plan.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
@@ -230,6 +230,11 @@ test('the payload describes the record, its fields, and its script as escaped te
     assert.deepEqual(Object.entries(other).map(([name, fields]) => write({ sys_id: SYS_ID_A, table: name, fields }).match(/<(\w+) name="(\w+)">\2<\/\1>/)?.[0]),
       ['<user_role name="itil">itil</user_role>', '<sys_ui_view name="ess">ess</sys_ui_view>']);
   }
+  // A package ships the table as its own file: inside a snapshot the installer drops a parent given by name.
+  const shipped = buildAppPackage({ app: { ...project.app, version: '1.0.0' }, records: [table('task')], tombstones: [] }, { now: NOW }).entries.filter(entry => entry.name.startsWith('/update/'));
+  assert.deepEqual(shipped.map(entry => entry.name), [`/update/sys_db_object_${SYS_ID_A}.xml`]);
+  const tableFile = shipped[0].bytes.toString('utf8');
+  assert.ok(tableFile.includes(`<sys_id>${SYS_ID_A}</sys_id>`) && tableFile.includes('<super_class name="task">'), tableFile);
   // The instance answers with its own sys_id for that parent, so the readback compares the name.
   const readback = (parent, hidden = [], run = verifyInstall) => {
     const list = async (name, query) => (name === 'sys_app' ? [{ sys_id: APP_SYS_ID, name: 'Demo App', scope: 'x_1_demo', version: '1.0.0', active: 'true', js_level: 'es_latest', licensable: 'true', private: 'false', source: 'x_1_demo', trackable: 'true' }] : [Object.fromEntries(query.get('sysparm_fields').split(',').filter(field => !hidden.includes(field))

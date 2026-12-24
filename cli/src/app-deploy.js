@@ -366,10 +366,10 @@ export async function readRow(sdk, table, sysId, fieldNames) {
   return { rows, present };
 }
 
-// Two rows of a new table never keep the sys_id the package carried: the platform
-// writes the table's own row (sys_db_object) and each column's label row
-// (sys_documentation) itself, under sys_ids of its own, when the dictionary rows
-// are inserted. Each is still the one row for its natural key: read by that key,
+// Two rows of a table can hold a sys_id the package did not carry: the platform
+// writes each column's label row (sys_documentation) itself when the dictionary
+// rows are inserted, and a table's own row (sys_db_object) keeps the sys_id it
+// already has. Each is still the one row for its natural key: read by that key,
 // it must be exactly one row, and every field is compared as usual.
 const KEY_VALUE = /^[A-Za-z0-9_$.-]*$/;
 export function naturalKeyQuery(record) {
