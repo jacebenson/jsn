@@ -16,6 +16,24 @@ export const DEFAULT_AUTH_TIMEOUT_SECONDS = 30;
 export const MAX_HTTP_TIMEOUT_SECONDS = 86400;
 
 const ENV_NAME = 'JSN_HTTP_TIMEOUT';
+// Node's fetch gives up by itself after this long without an answer, or without more of the body.
+const NODE_FETCH_LIMIT_MS = 300_000;
+
+/**
+ * Request options that let a fetch wait past Node's own limit. The caller's abort
+ * timer decides how long to wait for the answer; `ms` bounds a stalled body.
+ *
+ * The request still goes through Node's global dispatcher, so a proxy set with
+ * NODE_USE_ENV_PROXY applies. Node has no public name for that dispatcher: Node 26
+ * and later releases of 24 keep it under `.2`, earlier ones only under `.1`, and
+ * reading `Request` creates it. Without it the request keeps Node's limit.
+ */
+export function fetchWaitOptions(ms) {
+  if (!(ms > NODE_FETCH_LIMIT_MS) || !globalThis.Request) return {};
+  const node = globalThis[Symbol.for('undici.globalDispatcher.2')] ?? globalThis[Symbol.for('undici.globalDispatcher.1')];
+  if (!node) return {};
+  return { dispatcher: { dispatch: (options, handler) => node.dispatch({ ...options, headersTimeout: 0, bodyTimeout: ms }, handler) } };
+}
 
 function seconds(value, source, hint) {
   const text = String(value).trim();

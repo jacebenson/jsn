@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { platformCmd } from '../src/commands/platform.js';
 import { flowsCmd } from '../src/commands/flows.js';
+import { contextArgs, contextResponse } from './helpers/intended-context.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
 // Weeks away from this machine's clock, so a time read locally cannot pass.
@@ -81,7 +82,7 @@ async function cliFixture(t, route, { readOnly = true } = {}) {
     res.sendDate = false;
     res.setHeader('Date', INSTANCE_NOW.toUTCString());
     if (url.pathname === '/angular.do') return res.end('{}');
-    const [status = 404, type = 'application/json', reply = '{"error":{"message":"not found"}}'] = route(url, req.method, body) || [];
+    const [status = 404, type = 'application/json', reply = '{"error":{"message":"not found"}}'] = await route(url, req.method, body) || [];
     res.writeHead(status, { 'Content-Type': type });
     res.end(reply);
   });
@@ -97,7 +98,7 @@ async function cliFixture(t, route, { readOnly = true } = {}) {
   fs.writeFileSync(path.join(dir, 'servicenow/config.json'), JSON.stringify({ default_profile: 'fixture', profiles: { fixture: { instance_url: `http://127.0.0.1:${server.address().port}`, auth_method: 'basic', read_only: readOnly } } }));
   const env = loopbackFixtureEnv({ HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir, JSN_DATA_HOME: path.join(dir, 'data'), SN_USERNAME: 'fixture', SN_PASSWORD: 'fixture-secret', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_HEADER: '1', JSN_NO_PROMPTS: '1' });
   const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
-  const run = async args => JSON.parse((await promisify(execFile)(process.execPath, [...loopbackCredentialArgs, cli, ...args, '--json'], { env, cwd: dir, timeout: 20000 })).stdout);
+  const run = async (args, nodeArgs = []) => JSON.parse((await promisify(execFile)(process.execPath, [...nodeArgs, ...loopbackCredentialArgs, cli, ...args, '--json'], { env, cwd: dir, timeout: 20000 })).stdout);
   return { calls, run };
 }
 
@@ -129,7 +130,13 @@ test('real CLI reads the instance clock and zone with GET requests, and asks the
   }
 });
 
-test('real CLI sends a sandbox expression bare under a scope, and says the platform returns no value from it', async t => {
+// Stands in for Node's own limit: its fetch gives up after 300 s without an answer, here after 1 s, the soonest its timer fires.
+const SHORT_FETCH_LIMIT = ['--import', `data:text/javascript,${encodeURIComponent(`new Request('http://fixture.invalid');
+const names = [2, 1].map(version => Symbol.for('undici.globalDispatcher.' + version)).filter(name => globalThis[name]);
+const short = new globalThis[names[0]].constructor({ headersTimeout: 200, bodyTimeout: 200 });
+for (const name of names) globalThis[name] = short;`)}`];
+
+test('real CLI sends a sandbox expression bare under a scope, and says the platform returns no value from it; a script outlasts the limit of Node\'s fetch, and one whose request is dropped is reported as possibly still running', async t => {
   const SCOPE = 'a'.repeat(32);
   // As the platform answers: KittyScript takes one expression, so a statement before it is a syntax error; a sandbox run prints nothing.
   const f = await cliFixture(t, (url, method, body) => {
@@ -144,6 +151,20 @@ test('real CLI sends a sandbox expression bare under a scope, and says the platf
   assert.deepEqual([posted.get('script'), posted.get('sandbox'), posted.get('sys_scope')], ['gs.nowNoTZ()', 'on', SCOPE]);
   assert.equal(data.output, '');
   assert.deepEqual(data.warnings, ['The sandbox returned nothing: the platform discards an expression\'s value there and refuses gs.print. For the instance\'s time, run jsn platform time.']);
+
+  let answer;
+  const long = await cliFixture(t, (url, method) => url.pathname !== '/sys.scripts.do' ? [200, 'application/json', JSON.stringify(contextResponse(url) || { result: [] })]
+    : method === 'GET' ? [200, 'text/html', '<input name="sysparm_ck" type="hidden" value="ck">'] : answer(), { readOnly: false });
+  const script = ['eval', ...contextArgs, '--script', 'load()', '--timeout', '600'];
+  answer = () => new Promise(resolve => { setTimeout(resolve, 1300, [200, 'text/html', '<PRE>*** Script: loaded<BR></PRE>']); });
+  assert.equal((await long.run(script, SHORT_FETCH_LIMIT)).data.output, '*** Script: loaded', 'jsn waits as long as --timeout says');
+  // What a hosted instance's load balancer sends at five minutes, while the script runs on.
+  answer = () => [504, 'text/html', '<html><head><title>504 Gateway Time-out</title></head><body>snow_adc</body></html>'];
+  const dropped = JSON.parse((await long.run(script).catch(error => error)).stdout);
+  assert.deepEqual([dropped.ok, dropped.code], [false, 'network_error']);
+  assert.match(dropped.error, /^The request was dropped after \d+s \(HTTP 504\).*jsn did not cancel it, so it may still be running/);
+  assert.match(dropped.hint, /load balancer does this at 300 seconds, whatever --timeout says.*sys_script_execution_history/);
+  assert.equal(long.calls.filter(call => call.method === 'POST' && call.pathname === '/sys.scripts.do').length, 2, 'neither script is sent twice');
 });
 
 test('a user with no time zone falls back to the system zone, then the platform default, and says which', async () => {

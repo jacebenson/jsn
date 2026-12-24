@@ -49,6 +49,7 @@ JSN_HTTP_TIMEOUT=180 jsn records list --table incident   # env: the shell/CI job
 - Values are whole seconds from 1 to 86400. A bad value is a usage error before any request is sent; jsn does not silently fall back.
 - The budget bounds the whole request, including reading the response body. Node's `fetch` has no connect-only timeout, so there is no separate connect budget: a slow TLS handshake and a slow query share the same seconds.
 - Commands that already take their own `--timeout` (`atf`, `eval`, `records watch`, background scripts) keep that meaning: it is a poll or script budget, not the HTTP budget. Set `JSN_HTTP_TIMEOUT` there when you need both.
+- A budget over 300 seconds holds in jsn, but ServiceNow's load balancer drops a background script's request at five minutes on a hosted instance. The script runs on; jsn reports the drop, and `sys_script_execution_history` shows when it finished.
 - jsn reports a timeout as `network_error` naming the effective budget. It does not mean the instance stopped working, so re-read before re-running a write.
 
 ### Corporate proxies
