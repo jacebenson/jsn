@@ -790,6 +790,11 @@ test('flows update finds a step by its order or exported name, keeps what is lef
   started.metadata = '{}';
   await applies({ trigger: { condition: 'priority=2^priority!=3' } }, () => assert.equal(JSON.parse(started.metadata).query_parse.predicates[0].subpredicates[0].subpredicates[0].subpredicates.length, 2));
   await applies({ trigger: { condition: '' } }, () => assert.equal(started.inputs.find(input => input.name === 'condition').value, ''));
+  // A change to another input leaves the saved condition alone, even one on a field the table lost.
+  started.inputs.find(input => input.name === 'condition').value = 'gone=true';
+  started.metadata = JSON.stringify({ query_parse: readCondition('incident', 'gone=true') });
+  started.inputs.push({ ...started.inputs.at(-1), id: sysId('reach'), name: 'run_on_extended', value: 'false', displayValue: 'false' });
+  await applies({ trigger: { inputs: { run_on_extended: 'true' } } }, () => assert.deepEqual(started.inputs.map(input => input.value).slice(-2), ['gone=true', 'true']));
   // One the instance read another way is an error, whatever it holds.
   Object.defineProperty(started, 'metadata', { enumerable: true, configurable: true, get: () => JSON.stringify({ query_parse: readCondition('incident', 'priority=3') }), set() {} });
   assert.match((await update({ trigger: { condition: 'priority=2' } })).text, /condition was stored differently from the one asked for/);
