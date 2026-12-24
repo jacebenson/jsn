@@ -21,9 +21,9 @@
 //   * an explicit anchor record (table + sys_id) from the project, and query
 //     terms that name the field by which the cleaned rows reference that
 //     anchor, with the anchor's own identity as the value. A cleanup therefore
-//     clears only one parent's children; a term whose value the anchor merely
-//     shares (a name, a label, a value column) can never widen it to another
-//     parent's rows.
+//     clears only the rows that reference that one record; a term whose value
+//     the anchor merely shares (a name, a label, a value column) can never widen
+//     it to another parent's rows.
 //
 // Unsafe or unanchored instructions are refused, never skipped: a skipped
 // cleanup is exactly the silent loss this representation exists to prevent.
@@ -108,16 +108,21 @@ export function parseCleanupQuery(query) {
     if (!SIMPLE_VALUE.test(value)) {
       return { ok: false, reason: `term "${part}" uses an operator or an empty value; a cleanup may only use plain equality` };
     }
+    // A second condition is not bound by the first one's parent or by the rows to
+    // keep. The SDK joins one choice list's values with ^NQ, and keeps none there.
+    if (field.startsWith('OR') || (kept && field.startsWith('NQ'))) {
+      return { ok: false, reason: `term "${part}" joins another condition; every term must narrow the same delete` };
+    }
     terms.push({ field, value });
   }
   return { ok: true, terms, keep };
 }
 
 // Fields that hold the sys_id of a row's parent, whatever table the parent is
-// on: a value by its step or by the variable it sets, a step's extended inputs,
-// its pills, its inline scripts, a flow's connections, an action's error rules.
+// on: a value's step, a step's extended inputs, its pills, its inline scripts,
+// a flow's connections, an action's error rules.
 const PARENT_ID_FIELDS = Object.freeze({
-  sys_variable_value: ['document_key', 'variable'],
+  sys_variable_value: ['document_key'],
   sys_element_mapping: ['id'],
   sys_hub_alias_mapping: ['source_id'],
   sys_hub_step_ext_input: ['model_id'],
@@ -126,6 +131,9 @@ const PARENT_ID_FIELDS = Object.freeze({
   sys_hub_action_status_metadata: ['action_type_id'],
   sys_hub_status_condition: ['action_status_metadata_id'],
 });
+// An action's input or output holds its default as a value of that variable. Any
+// other variable (a test step's input) is set by rows of many parents.
+const VARIABLE_OWNERS = Object.freeze(['sys_hub_action_input', 'sys_hub_action_output']);
 
 /**
  * The fields by which a row of `childTable` references a record of
@@ -147,6 +155,7 @@ function cleanupRelationships(parentTable, childTable, grouping, terms) {
     Object.entries(declared).map(([field, source]) => ({ field, source })),
     custom ? [{ field: custom, source: 'sys_id' }] : [],
     ...(Object.hasOwn(PARENT_ID_FIELDS, childTable) ? PARENT_ID_FIELDS[childTable] : []).map(field => [{ field, source: 'sys_id' }]),
+    childTable === 'sys_variable_value' && VARIABLE_OWNERS.includes(parentTable) ? [{ field: 'variable', source: 'sys_id' }] : [],
   ].filter(fields => fields.length);
   return known.find(fields => fields.every(({ field }) => terms.some(term => term.field === field))) ?? known[0] ?? null;
 }

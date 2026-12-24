@@ -1149,20 +1149,23 @@ test('a cleanup with no anchor, a query wider than its parent, or a shipped row 
       [`sys_idNOT IN${id('2')}`, /is not a field=value equality/],
       [`sys_idNOT IN${id('2')}^flow=${id('1')}`, /is not a field=value equality/],
       [`flow=${id('3')}`, /names no record this build converts/],
+      [`flow=${id('1')}^ORactive=true`, /joins another condition/],
+      [`flow=${id('1')}^NQactive=true^sys_idNOT IN${id('2')}`, /joins another condition/],
     ]) assert.throws(() => planFluentConversion({ dir: writeSdkBuild(t, flow(query)).sdk }), reason, query);
 
-    // A project that deletes a step and still ships one of its values has no safe order.
-    const gone = tombstoneMetadata({ sys_id: id('4'), table: 'sys_hub_step_instance' });
-    const deletes = `document_key=${id('4')}`;
-    const contradiction = readAppProject(writeAppProject(t, {
-      records: { 'sys_variable_value/kept': { sys_id: id('5'), table: 'sys_variable_value', fields: { document_key: id('4'), value: 'still here' } } },
-      raw: {
-        'records/sys_hub_step_instance/step.deleted.json': `${JSON.stringify(gone, null, 2)}\n`,
-        [cleanupFile('sys_variable_value', deletes)]: `${JSON.stringify({ table: 'sys_variable_value', cleanup: true, query: deletes,
-          anchor_table: 'sys_hub_step_instance', anchor_sys_id: id('4') }, null, 2)}\n`,
-      },
-    }));
-    assert.throws(() => buildAppUpdateSet(contradiction, { now: NOW }), /still holds a sys_variable_value row/);
+    // `variable` names a value's parent only for an action's input or output: a test step's input is set by every test.
+    const project = (query, anchor_table, records, raw = {}) => () => readAppProject(writeAppProject(t, { records, raw: { ...raw,
+      [cleanupFile('sys_variable_value', query)]: `${JSON.stringify({ table: 'sys_variable_value', cleanup: true, query, anchor_table, anchor_sys_id: id('4') }, null, 2)}\n` } }));
+    assert.throws(project(`variable=${id('4')}`, 'atf_input_variable', {
+      'atf_input_variable/input': { sys_id: id('4'), table: 'atf_input_variable', fields: { element: 'table' } },
+    }), /names no document_key term/);
+
+    // A project that deletes a step and still ships one of its values has no safe order, unless the clear keeps that value.
+    const value = { 'sys_variable_value/kept': { sys_id: id('5'), table: 'sys_variable_value', fields: { document_key: id('4'), value: 'still here' } } };
+    const gone = { 'records/sys_hub_step_instance/step.deleted.json': `${JSON.stringify(tombstoneMetadata({ sys_id: id('4'), table: 'sys_hub_step_instance' }), null, 2)}\n` };
+    assert.throws(project(`document_key=${id('4')}`, 'sys_hub_step_instance', value, gone), /still holds a sys_variable_value row/);
+    assert.throws(project(`document_key=${id('4')}^sys_idNOT IN${id('6')}`, 'sys_hub_step_instance', value, gone), /still holds a sys_variable_value row/);
+    assert.equal(project(`document_key=${id('4')}^sys_idNOT IN${id('5')}`, 'sys_hub_step_instance', value, gone)().cleanups.length, 1);
   }
 });
 

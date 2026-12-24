@@ -295,8 +295,8 @@ function insertsClearedRow(record, table, terms) {
  * query.
  *
  * A deleted record can anchor a cleanup too. Its DELETE member is written after
- * every live record, so a live row its query matches would be written and then
- * removed: that project is refused.
+ * every live record, so it takes no place in this order; the project reader
+ * refuses a project that still ships a row such a cleanup would clear.
  *
  * The order is a stable topological sort — records without a constraint keep
  * their project order — and a constraint cycle is a writer defect, never
@@ -337,17 +337,12 @@ function orderForCleanups(records, cleanups, grouping = null, tombstones = []) {
     const owned = cleanupsByOwner.get(ownerKey) ?? [];
     owned.push(cleanup);
     cleanupsByOwner.set(ownerKey, owned);
+    if (!found.has(anchorKey)) continue;
     for (const record of records) {
       const targetKey = recordIdentity(record);
       // The instruction runs before this payload's own inserts.
       if (targetKey === ownerKey) continue;
       if (!insertsClearedRow(record, cleanup.table, terms)) continue;
-      if (!found.has(anchorKey)) {
-        throw new AppError('invalid_project',
-          `${cleanup.file ?? `cleanup for ${cleanup.table}`}: the project deletes ${cleanup.anchor_table}/${cleanup.anchor_sys_id} `
-          + `but still holds a ${cleanup.table} row that belongs to it (in ${record.file ?? targetKey.replace('\u0000', '/')}). Nothing was written.`,
-          'Remove that row, or remove the deletion.');
-      }
       predecessors.get(targetKey).add(ownerKey);
     }
   }

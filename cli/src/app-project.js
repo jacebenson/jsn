@@ -107,7 +107,7 @@ import { AppError } from './errors.js';
 import { extractRecordSource, hasCode, recordSymbolName, topLevelDeclarations } from './app-record-js.js';
 import { childInheritedFields, childPlacement, projectRecords } from './app-install-unit.js';
 import {
-  CLEANUP_EXTENSION, cleanupKey, cleanupScopeProblem, isCleanupFile, parseCleanupQuery,
+  CLEANUP_EXTENSION, cleanupAnchorTerms, cleanupKey, cleanupScopeProblem, isCleanupFile, parseCleanupQuery,
 } from './app-cleanup.js';
 
 export const APP_PROJECT_VERSION = 1;
@@ -468,7 +468,7 @@ export function validateAppProject(dir = '.') {
   }
   // The build also ships a deleted record's cleanup, in its DELETE member.
   for (const tombstone of project.tombstones) {
-    liveByIdentity.set(`${tombstone.table}\u0000${tombstone.sys_id}`, tombstone);
+    liveByIdentity.set(`${tombstone.table}\u0000${tombstone.sys_id}`, { ...tombstone, deleted: true });
   }
   const seenCleanups = new Map();
   for (const pending of pendingCleanups) {
@@ -827,6 +827,14 @@ function validateCleanup({ root, table, tableDir, file, errors, liveByIdentity, 
   if (anchor && parsed.ok) {
     const problem = cleanupScopeProblem(anchor, table, parsed.terms, grouping);
     if (problem) errors.push(`${display}: ${problem}`);
+    // A deletion ships after every live record, so its cleanup would remove a row this build has just written.
+    const terms = !problem && anchor.deleted ? cleanupAnchorTerms(anchor, table, raw.query, grouping) : null;
+    const cleared = terms && [...liveByIdentity.values()].find(record => record.table === table && !record.deleted
+      && !parsed.keep.includes(record.sys_id) && terms.every(term => String(record.fields?.[term.field] ?? '') === term.value));
+    if (cleared) {
+      errors.push(`${display}: the project deletes ${anchorTable}/${anchorSysId} but still holds a ${table} row that belongs to it `
+        + `(${cleared.sys_id}); remove that row, or remove the deletion`);
+    }
   }
   if (typeof raw.query === 'string' && raw.query.trim()) {
     const key = cleanupKey(table, raw.query);
