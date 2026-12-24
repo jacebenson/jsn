@@ -824,6 +824,11 @@ existing reference representation. No engine operation spawns another CLI.
 Password fields are hidden in what the engine returns (`src/password-mask.js`): the
 platform masks only the display value, so `--display-values raw` requests both values and
 returns the raw shape. Internal reads that need stored values pass `displayValue: 'false'`.
+`createRecord` and `updateRecord` send a payload's nonempty password fields in a PATCH of
+their own with `sysparm_input_display_value=true`, after the other fields: sent raw the
+platform stores readable text, and the setting changes how dates and references are read.
+Send a record payload that may hold a password through them, not through `sdk.create` or `sdk.update`.
+`verifyWriteBack` counts a password as stored when its field changed from what it held before.
 List commands warn when date-time display values are not UTC (`zoneWarnings`);
 the offset comes from the raw value beside each display value, so it costs no
 request. Write commands say the matching rule in their epilogue
@@ -2104,6 +2109,8 @@ separate exact-operation approval. `--force` cannot override failed verification
 Machine writes carry `context.mutation` (its checks' sources and constants only with `--full`); human writes reuse it for one compact line.
 Ordinary data writes do not require capture context. Capability metadata declares
 operational exemptions; table-backed commands use provider table ancestry.
+`eval rollback` declares `mutationWriteFlags`, so its preview is a read: it needs no
+intent and selects no pair, and `--yes` or `--force` needs both.
 `updatesets complete <name>` writes the named set's own record, which no set captures,
 so its intent is judged against that set and its application rather than the current
 selection; the intent rule and the domain refusal still apply, and the command refuses

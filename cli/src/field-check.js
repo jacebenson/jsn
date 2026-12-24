@@ -20,7 +20,7 @@ import { readTableMetadata, resolveField } from './query-metadata.js';
 import { createQueryMetadataCache } from './query-cache.js';
 import { metadataIdentity } from './query-validate.js';
 import { errUsageHint } from './errors.js';
-import { hidePasswords, isPasswordMask } from './password-mask.js';
+import { hidePasswords, isPasswordMask, noteFieldTypes, notedFieldTypes } from './password-mask.js';
 import { listRecords, recordListParams } from './records-engine.js';
 import { carryWrite } from './write-output.js';
 import { isSysId, unwrapSysId } from './resolve-record.js';
@@ -60,10 +60,9 @@ export async function checkFields(sdk, table, data, { refresh = false, cache, id
 const fieldNames = data => Object.keys(data || {}).filter(name => name !== 'sys_id' && FIELD_NAME.test(name));
 
 // The advisory check never blocks or reports on a write it could not evaluate: an unreadable dictionary is null.
-const lastRead = new WeakMap();
 async function readFieldMetadata(sdk, table, options) {
   const metadata = await readDictionary(sdk, table, options);
-  lastRead.set(sdk, { table, metadata });
+  noteFieldTypes(sdk, table, metadata);
   return metadata;
 }
 
@@ -87,8 +86,8 @@ async function readDictionary(sdk, table, { refresh = false, cache, identity = {
  */
 export async function hideWrittenPasswords(app, table, values) {
   if (!values || typeof values !== 'object') return values;
-  const last = lastRead.get(app.sdk);
-  const metadata = last?.table === table ? last.metadata : typeof app.sdk.list === 'function' ? await readFieldMetadata(app.sdk, table, { identity: metadataIdentity(app) }) : null;
+  const last = notedFieldTypes(app.sdk, table);
+  const metadata = last ? last.metadata : typeof app.sdk.list === 'function' ? await readFieldMetadata(app.sdk, table, { identity: metadataIdentity(app) }) : null;
   const shown = hidePasswords(values, field => (metadata ? resolveField(metadata, table, field)?.type : ''));
   const id = unwrapSysId(values);
   if (Object.keys(metadata?.fields || {}).length || !isSysId(id) || typeof app.sdk.list !== 'function') return carryWrite(values, shown);

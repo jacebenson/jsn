@@ -88,6 +88,21 @@ function payloadFields(payload) {
   return fields;
 }
 
+/** Every record element of a payload, nested ones too: its table and each field's values, so a doubled field shows. */
+function recordRows(payload) {
+  const parser = new SaxesParser();
+  const rows = [];
+  let row = null, field = '';
+  parser.on('opentag', (tag) => {
+    if (tag.attributes.action && tag.attributes.version === undefined) { row = { table: tag.name }; rows.push(row); }
+    else if (row) { field = tag.name; (row[field] ??= []).push(''); }
+  });
+  parser.on('text', (value) => { if (row && field) row[field][row[field].length - 1] += value; });
+  parser.on('closetag', (tag) => { if (tag.name === field) field = ''; else if (row && tag.name === row.table) row = null; });
+  parser.write(payload).close();
+  return rows.map(({ sys_id: [sysId], ...rest }) => ({ ...rest, sys_id: sysId }));
+}
+
 function buildFixtureProject(t, overrides = {}) {
   const root = writeAppProject(t, happyProjectSpec(overrides));
   return readAppProject(root);
@@ -144,7 +159,9 @@ test('builds one envelope the importer accepts, with one member per record', (t)
 
   // Set identity: derived from the app and its content, stable, and a loaded
   // retrieved set. The content part is why a changed build is a new set.
-  const fingerprint = contentFingerprint(project.records);
+  // The owning app counts as content: a set built without it must not share an id.
+  const owned = record => ({ ...record, fields: { ...record.fields, sys_package: APP_SYS_ID, sys_scope: APP_SYS_ID } });
+  const fingerprint = contentFingerprint(project.records.map(owned));
   assert.deepEqual(document.set, {
     name: 'Demo App',
     application: APP_SYS_ID,
@@ -1256,7 +1273,7 @@ function versionedAppJs(version) {
   return DEFAULT_APP_JS.replace(`"sys_id": "${APP_SYS_ID}"`, `"sys_id": "${APP_SYS_ID}",\n    "version": ${JSON.stringify(version)}`);
 }
 
-test('jsn app build ships the sys_app record whole and names the version it carries', (t) => {
+test('jsn app build ships the sys_app record whole, names the version it carries, and puts every other record in the app', (t) => {
   const root = writeAppProject(t, happyProjectSpec({ appYaml: versionedAppJs('1.1.0'), records: { 'sys_app/demo-app': APP_ROW } }));
   const out = path.join(root, 'app.xml');
   const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', out, '--styled'], {
@@ -1272,6 +1289,60 @@ test('jsn app build ships the sys_app record whole and names the version it carr
   assert.equal(member.fields.application, APP_SYS_ID);
   assert.deepEqual(payloadFields(member.fields.payload), { sys_id: APP_SYS_ID, ...APP_ROW.fields },
     'every field of the row, so the commit blanks none of them');
+
+  // The same commit empties the package of any record that names none, and puts a new one in Global
+  // (dev516729), so every other record of a scoped app names it. A Global project's records are left alone.
+  const TABLE = 'x_1_demo_loan';
+  const id = n => String(n).repeat(32);
+  const records = {
+    'sys_app/demo-app': APP_ROW,
+    'sys_db_object/loan': { sys_id: id(1), table: 'sys_db_object', fields: { name: TABLE, label: 'Loan' } },
+    'sys_dictionary/state': {
+      sys_id: id(2), table: 'sys_dictionary', fields: { name: TABLE, element: 'state', internal_type: 'choice', max_length: '40' },
+      children: [{ sys_id: id(3), table: 'sys_choice', fields: { name: TABLE, element: 'state', label: 'Out', value: 'out' } }],
+    },
+    'sys_documentation/state': { sys_id: id(4), table: 'sys_documentation', fields: { name: TABLE, element: 'state', language: 'en', label: 'State' } },
+    'sys_ui_section/loan': {
+      sys_id: id(5), table: 'sys_ui_section', fields: { name: TABLE },
+      children: [{ sys_id: id(6), table: 'sys_ui_element', fields: { sys_ui_section: id(5), element: 'state' } }],
+    },
+    'sys_script_include/authored': { sys_id: id(7), table: 'sys_script_include', fields: { name: 'Authored', sys_package: id(8) } },
+  };
+  const members = (spec) => {
+    const root = writeAppProject(t, spec);
+    const out = path.join(root, 'app.xml');
+    const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', out, '--json'], {
+      encoding: 'utf8', timeout: 30000, env: cliEnv(root),
+    });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    return readEnvelope(fs.readFileSync(out, 'utf8')).members;
+  };
+  const rows = spec => members(spec).flatMap(member => recordRows(member.fields.payload));
+  const owners = list => Object.fromEntries(list.map(row => [row.sys_id[0], [row.table, row.sys_package, row.sys_scope]]));
+
+  const scoped = rows({ appYaml: versionedAppJs('1.1.0'), records, code: {} }).filter(row => row.table !== 'sys_choice_set');
+  assert.deepEqual(owners(scoped), {
+    d: ['sys_app', undefined, undefined], // the app's row is the package
+    1: ['sys_db_object', [APP_SYS_ID], [APP_SYS_ID]],
+    2: ['sys_dictionary', [APP_SYS_ID], [APP_SYS_ID]],
+    3: ['sys_choice', undefined, undefined], // not an application file; its choice set names the app
+    4: ['sys_documentation', [APP_SYS_ID], [APP_SYS_ID]],
+    5: ['sys_ui_section', [APP_SYS_ID], [APP_SYS_ID]],
+    6: ['sys_ui_element', [APP_SYS_ID], [APP_SYS_ID]],
+    7: ['sys_script_include', [id(8)], [APP_SYS_ID]], // a value in the record file is the author's
+  });
+
+  // The import refuses a set holding any member the target already has, so a changed build shares none with the last one.
+  const ids = version => members({ appYaml: versionedAppJs(version), records: { ...records, 'sys_app/demo-app': { ...APP_ROW, fields: { ...APP_ROW.fields, version } } }, code: {} }).map(member => member.fields.sys_id);
+  const [first, second] = [ids('1.1.0'), ids('1.2.0')];
+  assert.equal(first.length, second.length);
+  assert.deepEqual(second.filter(member => first.includes(member)), []);
+
+  const { 'sys_app/demo-app': _app, 'sys_script_include/authored': _authored, ...plain } = records;
+  const appYaml = DEFAULT_APP_JS.replace('"x_1_demo"', '"global"').replace(/,\s*"sys_id": "[^"]+"/, '');
+  const global = rows({ appYaml, records: plain, code: {} }).filter(row => row.table !== 'sys_choice_set');
+  assert.equal(global.length, 6);
+  assert.deepEqual(global.filter(row => row.sys_package || row.sys_scope), []);
 });
 
 test('an app.js version that differs from the sys_app record is refused before anything is written', (t) => {

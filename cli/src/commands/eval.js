@@ -32,10 +32,11 @@ export function evalCmd(wrap) {
         .option('scope', { alias: null, type: 'string', describe: 'Scope name or sys_id to run the script under (default: verified intended scope)' })
         // Script-mode flags (issue #177) — map to the Script Background form checkboxes
         .option('rollback', { type: 'boolean', default: true, describe: 'Record rollback context (--no-rollback to skip)' })
-        .option('sandbox', { type: 'boolean', default: false, describe: 'Sandbox mode (KittyScript: one expression, no DB writes). It prints nothing and refuses gs.print, so it shows only whether the expression runs; a rejected one is an error' })
+        // Not passed down: rollback ignores it, and the context guard takes it for a run that writes nothing.
+        .option('sandbox', { type: 'boolean', default: false, global: false, describe: 'Sandbox mode (KittyScript: one expression, no DB writes). It prints nothing and refuses gs.print, so it shows only whether the expression runs; a rejected one is an error' })
         .option('scriptlet', { type: 'boolean', default: false, describe: 'Run as scriptlet with global server-side objects' })
         .option('quota-managed-transaction', { type: 'boolean', default: true, describe: 'Managed transaction limits (--no-quota-managed-transaction to skip)' })
-        .option('timeout', { type: 'number', default: 30, describe: 'Seconds to wait for the script before jsn cancels it on the instance (outside --repl, Ctrl-C cancels it too)' })
+        .option('timeout', { type: 'number', default: 30, describe: 'Seconds to wait for the script before jsn cancels it on the instance (outside --repl, Ctrl-C cancels it too). On a hosted instance the load balancer drops the request at 300, and the script runs on without jsn' })
         .epilogue(IMPERSONATE_HELP)
         .command({
           command: 'rollback <execution>',
@@ -45,12 +46,13 @@ export function evalCmd(wrap) {
             .option('yes', { type: 'boolean', default: false, describe: 'Run the rollback' })
             .epilogue('Without --yes, shows the operations its rollback context recorded, by table, without writes; --json adds the script.\nWith --yes, starts the platform rollback (AJAXRollbackWorker, as the Rollback Script Execution action does), waits up to two minutes, and succeeds only when the context reads Rolled back. Records changed by anything else since are left as they are. Needs admin.'),
           handler: wrap(async (argv, app) => {
+            app.requireInstance();
             const plan = await previewRollback(app.sdk, argv.execution);
             const { number } = plan.rollback_context;
             if (!argv.yes) {
               return app.ok({ ...plan, rolled_back: false }, {
                 summary: `Preview: rolling back ${number} (script run by ${plan.executed_by} at ${plan.started}) reverts ${plan.total} recorded operation(s): ${plan.operations.map(op => `${op.table} ${op.operation} ${op.count}`).join(', ')}`,
-                breadcrumbs: [{ action: 'rollback', cmd: `jsn eval rollback ${argv.execution} --yes`, description: 'Run this rollback' }],
+                breadcrumbs: [{ action: 'rollback', cmd: `jsn eval rollback ${argv.execution} --yes`, description: 'Run this rollback, with --expect-scope and --expect-update-set unless your project config names them' }],
               });
             }
             app.ok(await runRollback(app.sdk, plan), { summary: `Rolled back ${number}: its context now reads Rolled back (${plan.total} operation(s) recorded; records changed since by anything else are left as they are)` });

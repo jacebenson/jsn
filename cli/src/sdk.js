@@ -6,6 +6,7 @@ import { noteWrite } from './write-output.js';
 import { gunzipSync } from 'node:zlib';
 import { AppError, CodeAPI, CodeAuth, CodeNetwork, CodeRateLimit, errAuth, errAuthHint, errAPI, errNetwork, errNotJSON, errTimeout, errUsage } from './errors.js';
 import { assertCredentialTransport, assertCredentialDestination } from './auth/transport.js';
+import { fetchWaitOptions } from './http-timeout.js';
 import { canPrompt, getStringField } from './helpers.js';
 import { errMfaRequired, errMfaRejected, isTerminalAuthError } from './errors.js';
 import { buildMfaVerificationBody, extractMfaFormTokens, loginSessionToken, normalizeTotpCode, parseLoginStatus } from './auth/mfa.js';
@@ -189,6 +190,15 @@ function scriptStoppedError(stop, timeout, cancel, timeoutFlag) {
   return error;
 }
 
+// ServiceNow's load balancer drops a request it has waited five minutes for, while the script runs on. jsn leaves it running and says so.
+function scriptDroppedError(ms) {
+  return new AppError(
+    CodeNetwork,
+    `The request was dropped after ${Math.round(ms / 1000)}s (HTTP 504) before the background script finished; jsn did not cancel it, so it may still be running on the instance.`,
+    'On a hosted instance ServiceNow\'s load balancer does this at 300 seconds, whatever --timeout says. Before re-running it, look for the script in sys_script_execution_history, which has its output once it finishes.',
+  );
+}
+
 // A background script is not one transaction: what it wrote before the error stays, so the failure keeps the
 // output and the execution id, and names the rollback when the script ran with a rollback context recorded.
 function scriptFailedError(message, output, execution_id, recorded) {
@@ -356,7 +366,7 @@ export class SDKClient {
       let timer;
       let rejection;
       try {
-        const req = new Request(endpoint, { ...opts, redirect: 'error', signal: opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal });
+        const req = new Request(endpoint, { ...opts, ...fetchWaitOptions(timeout), redirect: 'error', signal: opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal });
         if (prepare) prepare(req);
         // Endpoint requirements and Basic challenge gates are unchanged. OAuth
         // additionally prefers the UI session on otherwise stateless REST unless
@@ -1590,6 +1600,7 @@ export class SDKClient {
     if (opts.signal?.aborted) throw new AppError('interrupted', 'Interrupted before the background script was sent; nothing ran on the instance.');
     // A cancellable request outlives the deadline so it can carry the platform's answer to a cancel.
     const drop = new AbortController();
+    const sent = Date.now();
     const run = this.rawRequest(endpoint, {
       method: 'POST',
       headers: {
@@ -1616,6 +1627,7 @@ export class SDKClient {
       if (this._authMethod === 'gck' && (error?.status === 401 || error?.status === 403)) {
         throw this._gckExpiredSessionError();
       }
+      if (error?.status === 504) throw scriptDroppedError(Date.now() - sent);
       throw error;
     }
     if (this._authMethod === 'gck' && !html.includes('sysparm_ck') && /\blogin\.do\b|session_expired/i.test(html)) {

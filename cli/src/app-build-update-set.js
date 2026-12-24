@@ -386,6 +386,23 @@ function applicationReference(app) {
     + 'This is a jsn defect, not a project problem. Nothing was written.');
 }
 
+/** The app's own row is the package; a choice is not an application file, and its choice set names the app. */
+const UNOWNED_TABLES = Object.freeze(['sys_app', 'sys_choice']);
+
+/**
+ * The record, and every nested child, naming the application that owns it.
+ *
+ * A commit writes the row whole, so a payload with no sys_package empties the
+ * package of a record the app already had and puts a new one in Global. A value
+ * in the record file wins.
+ */
+function withOwningApp(record, application) {
+  const children = record.children?.map(child => withOwningApp(child, application));
+  const owner = UNOWNED_TABLES.includes(record.table) ? {}
+    : { sys_package: record.fields?.sys_package || application, sys_scope: record.fields?.sys_scope || application };
+  return { ...record, fields: { ...record.fields, ...owner }, ...(children ? { children } : {}) };
+}
+
 /**
  * The app version this set ships, from the project's own sys_app record.
  *
@@ -418,7 +435,11 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
   // keeps its id and stays idempotent on re-import. Tombstones are part of it:
   // a project that gained a delete must not reuse a set id the target already
   // holds, or the import answers "already loaded" and the delete never lands.
-  const installRecords = projectInstallRecords(project);
+  // The owning app is part of it for the same reason: a set built before jsn
+  // named it holds the same project under the id the target already loaded.
+  // A Global record's package can be the plugin that shipped it, so it is left.
+  const installRecords = project.app.scope === 'global' ? projectInstallRecords(project)
+    : projectInstallRecords(project).map(record => withOwningApp(record, application));
   const fingerprint = contentFingerprint(installRecords, tombstones, cleanups);
   const setSysId = derivedSysId('jsn-app-set', project.app.scope, name, 'retrieved', fingerprint);
   const remoteSysId = derivedSysId('jsn-app-set', project.app.scope, name, 'source', fingerprint);
@@ -473,7 +494,7 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
     const updateName = `sys_choice_${tableName}_${element}`;
     const choiceSetId = uniqueSysId(`choice-set:${updateName}`, used);
     used.add(choiceSetId);
-    const memberId = uniqueSysId(`member:sys_choice:${updateName}`, used);
+    const memberId = uniqueSysId(`jsn-app-member:${fingerprint}:sys_choice:${updateName}`, used);
     used.add(memberId);
     const setXml = `<sys_choice_set action="INSERT_OR_UPDATE">`
       + `<element>${escapeXmlText(element)}</element>`

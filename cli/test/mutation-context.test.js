@@ -2,7 +2,7 @@ import { it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import * as helpers from '../src/helpers.js';
 import { declareCapabilities } from '../src/capabilities.js';
-import { createYamlWorkflowMock, IDS } from './helpers/yaml-workflow-mock.js';
+import { createYamlWorkflowMock, IDS, json, text } from './helpers/yaml-workflow-mock.js';
 mock.module('../src/helpers.js', { namedExports: { ...helpers, canUsePicker: app => !!app.interactive } });
 const { forceConfirms, guardMutationContext, needsMutationContext } = await import('../src/mutation-context.js');
 declareCapabilities('fixture', { mutationSubcommands: ['create', 'delete'] });
@@ -69,13 +69,65 @@ it('context management and runtime operation metadata exemptions are deliberate'
   assert.equal(needsMutationContext({ _: ['rest'], method: 'GET' }), false);
   assert.equal(needsMutationContext({ _: ['rest'], method: 'POST' }), true);
 });
-it('a declared read-only flag exempts the invocation from capture context', () => {
+it('a command that is itself the write needs the flags on every run but its declared reads, and its page names those runs', async t => {
   declareCapabilities('readonly-probe', { mutationSubcommands: [''], mutationContextReadOnlyFlags: ['sandbox'] });
   assert.equal(needsMutationContext({ _: ['readonly-probe'], sandbox: true }), false);
   // The exemption is the declared flag's exact truthiness, not a truthy-ish value.
   assert.equal(needsMutationContext({ _: ['readonly-probe'], sandbox: false }), true);
   assert.equal(needsMutationContext({ _: ['readonly-probe'] }), true);
   assert.equal(needsMutationContext({ _: ['readonly-probe'], sandbox: 'yes' }), true);
+  const [execution, recorded, progress] = ['1', '2', '3'].map(digit => digit.repeat(32));
+  const signedIn = { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture' };
+  const mock = await createYamlWorkflowMock(t, {
+    profiles: { fixture: signedIn, locked: { ...signedIn, read_only: true }, unset: { auth_method: 'basic' } },
+    tables: {
+      sys_script_execution_history: [{ sys_id: execution, rollback_context: recorded }],
+      sys_rollback_context: [{ sys_id: recorded, number: 'BAK1', state: 'recorded', type: 'scripts_bg' }],
+      sys_user_has_role: [{ sys_id: '4'.repeat(32), user: IDS.user, 'role.name': 'admin' }],
+      sys_execution_tracker: [{ sys_id: progress, state: '2' }],
+    },
+    route: req => {
+      if (req.pathname === '/api/now/stats/sys_rollback_sequence') return json({ result: [{ groupby_fields: [{ field: 'target_class_name', value: 'incident' }, { field: 'operation', value: 'UPDATE' }], stats: { count: '1' } }] });
+      if (req.pathname !== '/xmlhttp.do') return undefined;
+      mock.table('sys_rollback_context')[0].state = 'rolled_back';
+      return text(`<xml answer="${progress}"/>`);
+    },
+  });
+  const page = async words => {
+    let text = '';
+    const write = t.mock.method(process.stdout, 'write', chunk => { text += chunk; return true; });
+    try { await mock.run([...words, '--help']); } finally { write.mock.restore(); }
+    return text;
+  };
+  for (const [words, note, refused] of [
+    [['rest'], 'Every noninteractive POST, PUT, PATCH or DELETE needs', ['POST', 'PUT', 'PATCH', 'DELETE'].map(method => ['/api/x_fixture/stock/run', '-X', method])],
+    // --sandbox needs neither flag, but it prints nothing: naming it here would offer it as the way to run a script without them.
+    [['eval'], 'Every noninteractive run needs', [['--script', 'gs.print(1)']]],
+    // Its preview is a read. --force counts as a write, as --yes does, and half the intent is not enough.
+    [['eval', 'rollback'], 'Every noninteractive run with --yes needs', [[execution, '--yes'], [execution, '--force'], [execution, '--yes', '--expect-scope', 'global']]],
+    [['graphql'], 'Every noninteractive run needs', [['{ GlideRecord_Query { incident { _rowCount } } }']]],
+    // Any other page is about its customization writes: a table that is not sys_metadata needs neither flag.
+    [['records', 'create'], 'Noninteractive customization writes need', []],
+  ]) {
+    assert.ok((await page(words)).includes(`\n\n${note} --expect-scope and --expect-update-set.\njsn selects both first and leaves them selected.\n--force does not replace either flag.\n\n`), `${words.join(' ')} --help says: ${note}`);
+    for (const args of refused) assert.equal((await mock.run([...words, ...args])).envelope.error, 'Noninteractive customization writes require intended scope and update set.', [...words, ...args].join(' '));
+  }
+  for (const profile of ['fixture', 'locked']) {
+    const preview = await mock.run(['eval', 'rollback', execution], { profile });
+    assert.deepEqual([preview.exit, preview.data?.rolled_back, preview.data?.total], [0, false, 1], `${profile}: ${preview.stdout}`);
+  }
+  for (const flag of ['--yes', '--force']) {
+    const printed = [];
+    const stdout = t.mock.method(process.stdout, 'write', chunk => printed.push(chunk)), exit = t.mock.method(process, 'exit', code => { throw new Error(`exit ${code}`); });
+    await assert.rejects(mock.run(['eval', 'rollback', execution, flag], { profile: 'locked' }), { message: 'exit 1' }).finally(() => { stdout.mock.restore(); exit.mock.restore(); });
+    assert.equal(JSON.parse(printed.join('')).code, 'read_only', flag);
+  }
+  assert.match((await mock.run(['eval', 'rollback', execution], { profile: 'unset' })).envelope.error, /^Instance URL required/);
+  assert.deepEqual(mock.writes(), []);
+  const done = await mock.run(['eval', 'rollback', execution, '--yes', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']);
+  assert.deepEqual([done.data?.rolled_back, mock.writes().map(req => req.searchParams.get('sysparm_processor'))], [true, ['AJAXRollbackWorker']], `with both flags it runs: ${done.stdout}`);
+  assert.equal((await mock.run(['rest', '/api/now/table/sys_scope'])).exit, 0, 'a GET needs neither flag');
+  assert.equal(needsMutationContext({ _: ['eval'], sandbox: true }), false);
 });
 // The missing-intent refusal names the selection a retry would have to match, from one bounded read, and never adopts it.
 const SELECTION_QUERY = "sys_id=javascript:gs.getPreference('sys_update_set')";
@@ -115,7 +167,7 @@ it('the selection is named without flags when it cannot capture, needs approval,
     await assert.rejects(guardMutationContext(app, { ...missingIntent, ...args }), { code: 'usage_error', hint: `Current selection: ${named} ${GENERIC_HINT}` });
   }
 });
-it('a script run with no intent points at the reads first, then says how to go ahead as a write, and writes nothing', async () => {
+it('a script run with no intent points at the reads first, then says how to go ahead as a write, and writes nothing; a rollback refuses the --sandbox that would skip the check', async t => {
   await import('../src/command-families.js');
   const { app, calls } = selectionFixture(() => [{ name: 'snbench lane 1', state: 'in progress', 'application.scope': 'global' }]);
   await assert.rejects(guardMutationContext(app, { _: ['eval'], script: 'gs.nowNoTZ()' }), error => {
@@ -124,6 +176,32 @@ it('a script run with no intent points at the reads first, then says how to go a
     return true;
   });
   assert.deepEqual(calls.map(call => call.method), ['listStrict']);
+  // eval's --sandbox writes nothing, so it needs no intent. Its rollback writes with or without it.
+  const [execution, recorded, progress] = ['1', '2', '3'].map(digit => digit.repeat(32));
+  const instance = await createYamlWorkflowMock(t, {
+    tables: {
+      sys_script_execution_history: [{ sys_id: execution, rollback_context: recorded }],
+      sys_rollback_context: [{ sys_id: recorded, number: 'BAK1', state: 'recorded', type: 'scripts_bg' }],
+      sys_user_has_role: [{ sys_id: '4'.repeat(32), user: IDS.user, 'role.name': 'admin' }],
+      sys_execution_tracker: [{ sys_id: progress, state: '2' }],
+    },
+    route: req => {
+      if (req.pathname === '/api/now/stats/sys_rollback_sequence') return json({ result: [{ groupby_fields: [{ field: 'target_class_name', value: 'incident' }, { field: 'operation', value: 'UPDATE' }], stats: { count: '1' } }] });
+      if (req.pathname !== '/xmlhttp.do') return undefined;
+      instance.table('sys_rollback_context')[0].state = 'rolled_back';
+      return text(`<xml answer="${progress}"/>`);
+    },
+  });
+  for (const args of [['rollback', execution, '--yes', '--sandbox'], ['--sandbox', 'rollback', execution, '--yes'], ['rollback', execution, '--yes', '--sandbox', '--expect-scope', 'global', '--expect-update-set', 'Not The Current Set']]) {
+    const printed = [], exits = [];
+    const stdout = t.mock.method(process.stdout, 'write', chunk => printed.push(chunk)), exit = t.mock.method(process, 'exit', code => { exits.push(code); throw new Error('exit'); });
+    await assert.rejects(instance.run(['eval', ...args]), { message: 'exit' }, args.join(' ')).finally(() => { stdout.mock.restore(); exit.mock.restore(); });
+    assert.deepEqual([JSON.parse(printed.join('')).error, exits], ['Unknown option: --sandbox. This command takes <execution>, --yes.', [2]]);
+  }
+  assert.deepEqual(instance.requests, [], 'refused before anything is sent');
+  const done = await instance.run(['eval', 'rollback', execution, '--yes', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']);
+  assert.equal(done.data?.rolled_back, true, done.stdout);
+  assert.deepEqual(instance.writes().map(req => req.searchParams.get('sysparm_processor')), ['AJAXRollbackWorker'], 'this fixture can run a rollback, so the empty list above is the refusal');
 });
 it('when the selection cannot be read the refusal stays as before', async () => {
   for (const reply of [() => { throw new Error('HTTP 500'); }, () => [], () => [{ name: 'A', state: 'in progress', 'application.scope': 'global' }, { name: 'B', state: 'in progress', 'application.scope': 'global' }], () => [{ name: 'A', state: 'in progress' }], () => [{ state: 'in progress', 'application.scope': 'global' }]]) {
