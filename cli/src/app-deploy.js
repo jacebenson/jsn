@@ -759,9 +759,9 @@ export async function activatePackagedDesignerRecords(sdk, project, options = {}
   let published = null;
   let callError = '';
   try {
-    // scriptOptions are the background-script fallback's seams; the wfa_fluent
-    // path ignores them. Passing none keeps the publisher's defaults.
-    published = await publishFlows(sdk, flowIDs, actionIDs, options.publish ?? {});
+    // The rows belong to the app just installed, and the session may have any scope selected. The other options are the
+    // background-script fallback's seams; the wfa_fluent path ignores them.
+    published = await publishFlows(sdk, flowIDs, actionIDs, { ...options.publish, scope: packageAppSysId(project.app) });
   } catch (error) {
     // The install already succeeded. Losing the install report because
     // activation failed would mask the verdict this command must never hide.
