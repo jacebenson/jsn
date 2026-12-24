@@ -25,6 +25,7 @@ import {
   buildAppUpdateSet, buildUpdateSetDocument, serializeUpdateSetDocument,
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
+import { buildAppPackage } from '../src/app-build-package.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { planFluentConversion } from '../src/app-convert.js';
@@ -639,6 +640,17 @@ test('jsn app build accepts the record files the help and app init show, and the
   assert.equal(fields.active, 'true');
   assert.equal(fields.access, 'package_private');
   assert.equal(fields.script, body);
+
+  // In a package, a user every upgrade reapplies travels in a snapshot; one a new install or its demo data adds travels as itself.
+  const user = (n, install) => ({ sys_id: String(n).repeat(32), table: 'sys_user', install, fields: { user_name: `clerk.${n}` } });
+  const users = [user(1, 'always'), user(2, 'new_only'), user(3, 'demo')];
+  const shippedUsers = buildAppPackage(readAppProject(writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'), records: Object.fromEntries(users.map(row => [`sys_user/${row.install}`, row])),
+  })), { now: NOW }).entries.filter(entry => entry.bytes.includes('clerk.'))
+    .map(entry => [entry.name.split('/')[1], recordRows(entry.bytes.toString('utf8'))[0]]);
+  assert.deepEqual(shippedUsers.map(([folder, row]) => [folder, row.table, row.user_name?.[0]]).sort(), [
+    ['unload', 'sys_user', 'clerk.2'], ['unload.demo', 'sys_user', 'clerk.3'], ['update', 'sys_metadata_link', undefined],
+  ]);
 });
 
 test('an unknown backend is refused explicitly, never silently downgraded to update-set', (t) => {

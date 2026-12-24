@@ -35,7 +35,8 @@
 // does not extend `sys_metadata` is not reapplied by an upgrade, so it travels
 // as a Metadata Snapshot instead: one `sys_metadata_link` document whose payload
 // is the record's own identity and fields (app-metadata-link.js holds the
-// decision and the row's shape). Install and upgrade both apply the payload, and
+// decision and the row's shape). A row that loads on a new install only ships
+// bare whatever its table. Install and upgrade both apply the payload, and
 // the readback still reads the record's own table — verification compares the
 // same recordVerificationFields either way, because the wrapped row's content is
 // unchanged.
@@ -682,7 +683,11 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
       continue;
     }
     const decision = decisions.get(record.sys_id);
-    if (decision.decision === METADATA) {
+    // A snapshot exists so an upgrade reapplies the row. `unload` and
+    // `unload.demo` load on a new install only, and the demo load skips a
+    // snapshot while reporting success, so those rows ship plain, as the Now SDK
+    // ships them.
+    if (decision.decision === METADATA || installDirectory(record.install) !== UPDATE_DIR) {
       recordFiles.push({ name: recordXmlPath(record), bytes: Buffer.from(buildRecordXml(record, app), 'utf8') });
       continue;
     }

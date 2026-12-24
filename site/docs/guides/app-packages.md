@@ -110,7 +110,7 @@ When `backend: package`, `jsn app build` writes `<scope>-<version>.zip` matching
 /update/<table>_<sys_id>.xml    # INSERT_OR_UPDATE record (or DELETE tombstone)
 ```
 
-Rows on tables that do not extend `sys_metadata` are automatically wrapped as `sys_metadata_link` snapshots so both installs and upgrades apply them.
+Rows on tables that do not extend `sys_metadata` are automatically wrapped as `sys_metadata_link` snapshots so both installs and upgrades apply them. A record with `"install": "new_only"` or `"install": "demo"` ships as itself in `/unload/` or `/unload.demo/`: neither folder loads on an upgrade, and the demo load skips a snapshot.
 
 After the install, `jsn app deploy` reads every record back by sys_id and fails on any difference. Two rows of a new table are the exception to the sys_id: the platform writes the table's own row (`sys_db_object`) and each column's label row (`sys_documentation`) itself, under sys_ids of its own. The deploy finds the table row by its name and a label row by table, element and language, still compares every other field, scope included, and lists each under "rows the platform made".
 
