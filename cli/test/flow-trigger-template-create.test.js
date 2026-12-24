@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { contextArgs, contextResponse, contextSet } from './helpers/intended-context.js';
 import { credentialFixtureArgs } from './helpers/fake-keyring.js';
-import { actionTypeId, flowDesignerServer, flowWrites, sysId } from './helpers/flow-designer-server.js';
+import { actionTypeId, flowDesignerServer, flowWrites, readCondition, sysId } from './helpers/flow-designer-server.js';
 import { resolvePillBinding } from '../src/flow-create.js';
 
 const exec = promisify(execFile);
@@ -413,6 +413,18 @@ test('flows create runs the manifest its help prints, links the steps by identit
   offFlow.triggerInstances[0].inputs.push({ name: 'run_on_extended', value: 'true' });
   const shown = await run('show', offFlow.id, '--json');
   assert.deepEqual([shown.code, JSON.parse(shown.stdout).data.child_tables, JSON.parse(shown.stdout).data.run_as], [0, undefined, 'user'], shown.stderr);
+
+  // A trigger condition joins terms with ^ and ^OR, may close with ^EQ, and takes a change operator where records are updated. The flow holds it as written.
+  for (const [name, trigger] of Object.entries({
+    Updated: { type: 'record_update', table: 'incident', condition: 'priority=1^ORpriority=2^stateCHANGESTO6^variables.4d288a4fbd43af0346de3cabd81b08f3=5^short_descriptionLIKEsearch and rescue=yes^EQ' },
+    Either: { type: 'record_create_or_update', inputs: { table: 'incident', condition: 'stateCHANGESTOIN_PROGRESS' } },
+    Every: { type: 'record_create', table: 'incident', condition: '^EQ' },
+    Mail: { type: 'email', condition: 'subjectLIKEorder^bodyLIKEurgent' },
+  })) {
+    const result = await run('create', '--json', '--data', JSON.stringify({ name, scope: 'global', trigger, actions: [] }));
+    assert.equal(result.code, 0, `${name} ${result.stdout}${result.stderr}`);
+    assert.equal([...state.flows.values()].find(candidate => candidate.name === name).triggerInstances[0].inputs.at(-1).value, trigger.condition ?? trigger.inputs.condition);
+  }
 }));
 
 test('flows create refuses what will not resolve before any write and says what would', async () => {
@@ -438,8 +450,20 @@ test('flows create refuses what will not resolve before any write and says what 
     [{ trigger: { type: 'record_create', table: 'incident', inputs: { tabel: 'x' } } }, /Trigger input "tabel" is not declared/],
     [{ trigger: { template: 'Any', type: 'record_create' } }, /either template or type, not both/],
     [{ flowVariables: [{ label: 'Counter', type: 'integer', unknownField: true }] }, /unsupported|requires a non-empty name/i],
+    [{ trigger: { ...trigger, type: 'record_update', condition: 'priority=1^stateCHANGES' } }, /not <field><operator><value>: \W+stateCHANGES\W+No content write attempted.*stateVALCHANGES, stateCHANGESFROM1 or stateCHANGESTO6/s],
+    [{ trigger: { ...trigger, condition: 'priority=1^OR' } }, /not <field><operator><value>: \W+No content write attempted/],
+    [{ trigger: { ...trigger, condition: 'priority = 1' } }, /not <field><operator><value>: \W+priority = 1\W+No content write attempted.*no spaces/s],
+    [{ trigger: { ...trigger, condition: 'priority==1' } }, /not <field><operator><value>: \W+priority==1\W+No content write attempted/],
+    [{ trigger: { ...trigger, type: 'record_update', condition: 'stateVALCHANGES6' } }, /not <field><operator><value>: \W+stateVALCHANGES6\W+No content write attempted/],
+    [{ trigger: { ...trigger, condition: '^' } }, /has no terms that ServiceNow can read\. No content write attempted/],
+    [{ trigger: { ...trigger, condition: 'priority=1 AND state=6' } }, /has a second term inside a value.*No content write attempted.*\^OR/s],
+    [{ trigger: { ...trigger, condition: 'priority=1^stateVALCHANGES' } }, /VALCHANGES needs a trigger that runs on updates, type record_update or record_create_or_update\. No content write attempted/],
+    [{ trigger: { type: 'record_create', inputs: { table: 'incident', condition: 'priority=1^bogus=2' } } }, /has the term \W+bogus=2\W+ and incident has no field \W+bogus\W+No content write attempted.*jsn columns list --table incident/s],
+    [{ trigger: { ...trigger, condition: 'short_description=denied' } }, /403/],
+    [{ trigger: { ...trigger, condition: 'short_description=malformed' } }, /sent no reading of trigger condition \W+short_description=malformed\W+ on incident\. No content write attempted/],
   ];
-  await withCli(flowDesignerServer({ extraActionTypes: [twin] }), async (run, { requests }) => {
+  const fail = ({ pathname, query }) => pathname.includes('/query_parse/') && ((query.includes('denied') && { status: 403, body: { error: { message: 'no access' } } }) || (query.includes('malformed') && { body: { result: {} } }));
+  await withCli(flowDesignerServer({ extraActionTypes: [twin], fail }), async (run, { requests }) => {
     for (const [part, expected] of cases) {
       const refused = await run('create', '--json', '--data', JSON.stringify({ name: 'Refused', scope: 'global', trigger, actions: [], ...part }));
       assert.notEqual(refused.code, 0, JSON.stringify(part));
@@ -458,7 +482,7 @@ test('flows create refuses what will not resolve before any write and says what 
 });
 
 test('flows create that fails part way removes its draft, or keeps a saved one and prints the delete command', async () => {
-  const manifest = JSON.stringify({ name: 'Part way', scope: 'global', trigger: { type: 'record_create', table: 'incident' }, actions: [] });
+  const manifest = JSON.stringify({ name: 'Part way', scope: 'global', trigger: { type: 'record_create', table: 'incident', inputs: { condition: 'priority=1^ORstate=6' } }, actions: [] });
   const id = sysId('flow Part way');
   const isPatch = ({ body }) => body.includes('flowPatch');
   const rejected = { body: { errors: [{ message: 'content rejected' }] } };
@@ -494,6 +518,15 @@ test('flows create that fails part way removes its draft, or keeps a saved one a
     assert.notEqual(result.code, 0);
     assert.match(text, new RegExp(`saved, so it was kept.*jsn flows delete ${id}`));
     assert.deepEqual([state.deleted, state.flows.size, state.lease], [[], 1, null]);
+  });
+  // The instance read the condition another way: every term is there, but joined by `and`.
+  await attempt({ fail: ({ pathname }, state) => {
+    const trigger = pathname.includes('/processflow/flow/') && state.flows.get(id)?.triggerInstances[0];
+    if (trigger) trigger.metadata = JSON.stringify({ query_parse: readCondition('incident', 'priority=1^state=6') });
+  } }, (text, { result, state }) => {
+    assert.notEqual(result.code, 0);
+    assert.match(text, /saved, so it was kept.*condition was stored differently from the one asked for: \S*"and":\[\["priority".*, not \S*"or":\[\["priority"/s);
+    assert.deepEqual([state.deleted, state.flows.size], [[], 1]);
   });
   // Another person's lock is reported and left alone, and the create still stands.
   await attempt({ patchEditor: 'Another Editor' }, (text, { result, requests, state }) => {
@@ -555,7 +588,7 @@ test('flows update accepts what flows export prints, writes nothing when it is u
   edited.actions[3].inputs.ah_subject = 'Number {{step_1.Record.number}}';
   edited.logic[0].condition = '{{step_1.status}}=found';
   edited.logic[0].label = 'Was found';
-  edited.trigger.condition = 'priority=2';
+  edited.trigger.condition = 'priority=2^ORpriority=3^EQ';
   const preview = await update(edited, '--preview');
   assert.equal(preview.code, 0, preview.text);
   assert.deepEqual(preview.writes, []);
@@ -566,7 +599,7 @@ test('flows update accepts what flows export prints, writes nothing when it is u
     [2, 'condition', `{{${lookup}.Record}}ISNOTEMPTY`, `{{${lookup}.status}}=found`],
     [2, 'condition_name', 'Found', 'Was found'],
     [7, 'ah_subject', pills(step(7)).ah_subject, `Number {{${lookup}.Record.number}}`],
-    [undefined, 'condition', 'priority=1', 'priority=2'],
+    [undefined, 'condition', 'priority=1', 'priority=2^ORpriority=3^EQ'],
   ]);
   const ordered = list => sorted(list.map(({ order, input, before: was, after }) => [order, input, was, after]));
   assert.deepEqual(ordered(preview.data.changes), expected);
@@ -580,9 +613,9 @@ test('flows update accepts what flows export prints, writes nothing when it is u
   const again = await update(edited);
   assert.deepEqual([again.data?.unchanged, again.writes], [true, []], again.text);
 
-  // Parts the update dialect is stricter about still pass unchanged: a compound trigger condition, stages and nested steps that share an order.
+  // Parts an update would refuse still pass unchanged: a trigger condition on a field the table lost, stages and nested steps that share an order.
   const [, nested] = flow.actionInstances;
-  flow.triggerInstances[0].inputs.find(input => input.name === 'condition').value = 'priority=1^active=true';
+  flow.triggerInstances[0].inputs.find(input => input.name === 'condition').value = 'priority=1^gone=true';
   flow.actionInstances.push({ ...structuredClone(nested), id: sysId('twin'), uiUniqueIdentifier: 'f0000000-0000-4000-8000-000000000001', parent: '' });
   flow.stages = { one: { stageId: 'f0000000-0000-4000-8000-000000000002', label: 'Open', value: 'open', order: 0, componentIndexes: [0, 1] }, blank: { stageId: 'f0000000-0000-4000-8000-000000000004', label: '', value: '1', order: 2, componentIndexes: [] }, two: { stageId: 'f0000000-0000-4000-8000-000000000003', label: 'Closed', value: 'closed', order: 1, componentIndexes: [] } };
   // An export cannot print a step it does not support, so leaving it out is nobody's choice.
@@ -737,6 +770,10 @@ test('flows update finds a step by its order or exported name, keeps what is lef
     [{ deleteSteps: [2] }, /Step 3 Create Record uses step 2 If.*cannot move a step out to the top level/],
     [{ subflows: [{ order: 4, inputs: { whoo: 'x' } }] }, /order 4 has no input whoo/],
     [{ trigger: { inputs: { condtion: '' } } }, /condtion/],
+    [{ trigger: { condition: 'priority=1^stateVALCHANGES' } }, /VALCHANGES needs a trigger that runs on updates.*No content write attempted/],
+    [{ trigger: { inputs: { table: '', condition: 'priority=2' } } }, /cannot be checked, because the trigger has no table\. No content write attempted/],
+    [{ trigger: { inputs: { condition: 'priority=2^bogus=1' } } }, /incident has no field \W+bogus\W+No content write attempted/],
+    [{ trigger: { condition: 'priority=2^OR' } }, /not <field><operator><value>: \W+No content write attempted/],
     ['{}', /must specify trigger/],
   ];
   for (const [changes, expected] of refused) {
@@ -746,7 +783,19 @@ test('flows update finds a step by its order or exported name, keeps what is lef
     assert.deepEqual(result.writes, [], JSON.stringify(changes));
   }
   assert.match((await update({ ...manifest, scope: 'x_other' }, '--preview')).text, /scope does not match the update manifest/);
+  assert.match((await update({ trigger: { condition: 'priority=2^OR' } }, '--preview')).text, /not <field><operator><value>: \W+No content write attempted/);
   assert.deepEqual(flow, saved);
+  // A trigger saved with no reading of its condition gets one, and a cleared condition leaves nothing to compare.
+  const [started] = flow.triggerInstances;
+  started.metadata = '{}';
+  await applies({ trigger: { condition: 'priority=2^priority!=3' } }, () => assert.equal(JSON.parse(started.metadata).query_parse.predicates[0].subpredicates[0].subpredicates[0].subpredicates.length, 2));
+  await applies({ trigger: { condition: '' } }, () => assert.equal(started.inputs.find(input => input.name === 'condition').value, ''));
+  // One the instance read another way is an error, whatever it holds.
+  Object.defineProperty(started, 'metadata', { enumerable: true, configurable: true, get: () => JSON.stringify({ query_parse: readCondition('incident', 'priority=3') }), set() {} });
+  assert.match((await update({ trigger: { condition: 'priority=2' } })).text, /condition was stored differently from the one asked for/);
+  // A business calendar condition has no table to be checked against, so it is saved as written.
+  Object.assign(started, { type: 'recurrence', inputs: [{ ...started.inputs[1], name: 'business_calendar_condition' }] });
+  await applies({ trigger: { inputs: { business_calendar_condition: 'typeVALCHANGES' } } }, () => assert.equal(started.inputs[0].value, 'typeVALCHANGES'));
 
   // The same export also makes a second flow, since its pills name steps by order.
   const copy = await run('create', '--json', '--data', exported.replaceAll('"Round trip"', '"Copied"'));

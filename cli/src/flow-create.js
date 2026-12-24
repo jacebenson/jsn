@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { flowSafeEditRequest, readFlowSafeEditStatus, releaseOwnFlowSafeEdit, withFlowSafeEdit } from './flow-safe-edit.js';
 import { assertSafeExactMatch } from './helpers.js';
+import { errAPI, errUsageHint } from './errors.js';
 import { createVerifiedFlowVersion } from './flow-versioning.js';
 import { extractFlowCaptureMeta } from './flow-clone-capture.js';
 import { readFlowTrigger } from './flow-trigger-templates.js';
@@ -39,10 +40,6 @@ const DEFAULT_CAPTURE_POLLS = 14;
 const DEFAULT_CAPTURE_POLL_DELAY_MS = 1500;
 const ELSEWHERE_CAPTURE_LIMIT = 50;
 const SAFE_EXACT_TOKEN_RE = /^[0-9a-zA-Z_-]{1,64}$/;
-// Non-greedy field group with longest-first operators so operator substrings
-// inside condition values (e.g., "..._CROSS_INVOCATION_..." containing "IN")
-// are never misparsed as the predicate operator.
-const SIMPLE_CONDITION_RE = /^([A-Za-z_][A-Za-z0-9_.]*?)(STARTSWITH|ENDSWITH|NOT LIKE|LIKE|ISNOTEMPTY|ISEMPTY|!=|=|IN)([^,^]*)$/;
 
 // Everything this partial-update contract still cannot do, whatever the
 // lifecycle state. Published edits reuse the same component rules.
@@ -310,9 +307,6 @@ export function validateFlowManifest(manifest) {
     }
     if (trigger.table !== undefined && (typeof trigger.table !== 'string' || !trigger.table.trim())) throw new Error('Trigger table must be a non-empty string');
     if (trigger.condition !== undefined && typeof trigger.condition !== 'string') throw new Error('Record trigger condition must be a string');
-    if (trigger.condition && !SIMPLE_CONDITION_RE.test(trigger.condition)) {
-      throw new Error('Record trigger condition uses an unsupported encoded-query condition subset');
-    }
     if (trigger.inputs !== undefined && (!trigger.inputs || typeof trigger.inputs !== 'object' || Array.isArray(trigger.inputs))) throw new Error('Trigger inputs must be an object');
   }
   const actions = isSubflow && manifest.actions === undefined ? [] : manifest.actions;
@@ -1018,11 +1012,57 @@ export function actionInputParameter(field) {
   return parameter;
 }
 
-export function parseSimpleCondition(condition) {
-  if (!condition) return null;
-  const match = condition.match(SIMPLE_CONDITION_RE);
-  if (!match) throw new Error('Record trigger condition cannot be encoded as a single supported predicate');
-  return { field: match[1], operator: match[2], term: match[3] };
+const CHANGE_OPERATORS = ['VALCHANGES', 'CHANGESFROM', 'CHANGESTO'];
+const TRIGGER_CONDITION_HINT = 'Write each term as <field><operator><value> with no spaces around the operator, such as priority=1, and join terms with ^ (and) or ^OR (or). For a field that changes: stateVALCHANGES, stateCHANGESFROM1 or stateCHANGESTO6.';
+// Where a value goes on to what looks like another term, as in "priority=1 AND state=6".
+const JOINED_TERM_RE = /(?:[&|,]+|\s(?:and|or|AND|OR)\s)\s*(?=[a-z_][\w.]*?(?:[=!<>]|[A-Z]{2}))/;
+
+const comparisons = nodes => [].concat(nodes ?? []).flatMap(node => (node?.type === 'comparison' ? [node] : comparisons(node?.subpredicates)));
+
+// ServiceNow's own reading of a condition, the one it stores with the flow. A condition it cannot use as written is refused here, before any write.
+async function parseTriggerCondition(sdk, type, table, condition) {
+  const refuse = (reason, hint = TRIGGER_CONDITION_HINT) => errUsageHint(`Trigger condition "${condition}" ${reason}. No content write attempted.`, hint);
+  if (!table) throw refuse('cannot be checked, because the trigger has no table', '');
+  const parse = async query => {
+    const body = await sdk.request(`${String(sdk.baseURL).replace(/\/$/, '')}/api/now/ui/query_parse/${encodeURIComponent(table)}/map?${new URLSearchParams({ sysparm_query: query })}`, { method: 'GET', readOnly: true });
+    if (!Array.isArray(body?.result?.predicates)) throw errAPI(200, `ServiceNow sent no reading of trigger condition "${query}" on ${table}. No content write attempted.`);
+    return body.result.predicates;
+  };
+  const isField = term => Boolean(term.field_type || term.field_label);
+  const predicates = await parse(condition);
+  const terms = comparisons(predicates);
+  if (!terms.length && condition !== '^EQ') throw refuse('has no terms that ServiceNow can read');
+  for (const term of terms) {
+    const text = stringValue(term.term), value = stringValue(term.value);
+    // It finds no field in "stateCHANGES", and reads "priority = 1", "priority==1", "priority<>1" and "stateVALCHANGES6" with the extra characters in the value.
+    if (!text.includes(`${term.field}${term.operator}`) || (/^[!<>=]+$/.test(term.operator) && /^[<>=]/.test(value)) || (term.operator === 'VALCHANGES' && value)) throw refuse(`has a term that is not <field><operator><value>: "${text}"`);
+    if (!isField(term)) throw refuse(`has the term "${text}", and ${table} has no field "${term.field}"`, `List the fields with: jsn columns list --table ${table}`);
+    if (CHANGE_OPERATORS.includes(term.operator) && !['record_update', 'record_create_or_update'].includes(type)) throw refuse(`has the term "${text}", and ${term.operator} needs a trigger that runs on updates, type record_update or record_create_or_update`, '');
+  }
+  const joined = terms.flatMap(term => stringValue(term.value).split(JOINED_TERM_RE).slice(1));
+  if (joined.length && comparisons(await parse(joined.join('^'))).some(isField)) throw refuse('has a second term inside a value, because ServiceNow joins terms only with ^ or ^OR');
+  return predicates;
+}
+
+// What a reading means without its labels: [field, operator, value, term] under the `and` or `or` it belongs to. Empty groups go, so "no condition" is the same however it is stored.
+const conditionOutline = nodes => [].concat(nodes ?? []).flatMap(node => {
+  if (node?.type === 'comparison') return [[node.field, node.operator, node.value, node.term]];
+  const inside = conditionOutline(node?.subpredicates);
+  return inside.length ? [{ [node.compound_type]: inside }] : [];
+});
+
+// The outline the saved trigger must have. Only an input called `condition` is stored with a reading, so any other gives undefined.
+async function readTriggerCondition(sdk, type, inputs) {
+  const input = conditionInputFor(inputs), condition = stringValue(inputRawValue(input));
+  // The input does not say which table a business calendar condition is about.
+  if (input?.name === 'business_calendar_condition') return undefined;
+  const predicates = condition ? await parseTriggerCondition(sdk, type, input.name === 'email_conditions' ? 'sys_email' : inputRawValue(tableInputFor(inputs)), condition) : [];
+  return input?.name === 'condition' ? conditionOutline(predicates) : undefined;
+}
+
+function assertTriggerCondition(metadata, expected, label) {
+  const saved = conditionOutline(parseMaybeJson(metadata, {})?.query_parse?.predicates);
+  if (!isDeepStrictEqual(saved, expected)) throw new Error(`${label} condition was stored differently from the one asked for: ${JSON.stringify(saved)}, not ${JSON.stringify(expected)}`);
 }
 
 // Trigger predicate metadata is DERIVED BY THE INSTANCE, not by this CLI: the
@@ -1034,47 +1074,6 @@ export function parseSimpleCondition(condition) {
 // predicate tree from a table descriptor, and it removes the dependency on the
 // ProcessFlow table-descriptor route, which returns 400 on this instance.
 const DEFAULT_TRIGGER_METADATA = '{}';
-
-function predicateMetadataMatches(metadata, condition) {
-  const expected = parseSimpleCondition(condition);
-  if (!expected) return true;
-  const parsed = parseMaybeJson(metadata, null);
-  const comparisons = [];
-  walk(parsed, object => {
-    if (stringValue(object.type).toLowerCase() !== 'comparison') return;
-    // The instance stores the parsed predicate with `term` holding the WHOLE
-    // encoded condition and `value` holding the extracted term, so the term
-    // comparison must prefer `value` (e.g. for
-    // "short_descriptionSTARTSWITHjacetest": term = the full string,
-    // value = "jacetest").
-    comparisons.push({
-      field: stringValue(object.field),
-      operator: stringValue(object.operator),
-      term: stringValue(object.value ?? object.term),
-    });
-  });
-  return comparisons.some(comparison => comparison.field === expected.field
-    && comparison.operator === expected.operator
-    && comparison.term === expected.term);
-}
-
-function assertPredicateMetadataMatches(metadata, condition, label) {
-  if (!predicateMetadataMatches(metadata, condition)) throw new Error(`${label} predicate metadata did not match the requested field, operator, and term`);
-}
-
-// The instance stores predicate metadata as {query_parse: {predicates: [...]}},
-// so dropping only a top-level `predicates` key is not enough to compare the
-// parts of the metadata a manifest did not ask to change.
-function stripPredicates(value) {
-  if (Array.isArray(value)) return value.map(stripPredicates);
-  if (!value || typeof value !== 'object') return value;
-  const out = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (key === 'predicates') continue;
-    out[key] = stripPredicates(item);
-  }
-  return out;
-}
 
 function actionTypeIdOf(action) {
   return idValue(action?.actionTypeSysId || action?.action_type_sys_id || action?.actionType?.sys_id || action?.actionType?.sysId);
@@ -1124,7 +1123,7 @@ function assertFlowVariablesReadback(processflow, expected, flowId, { created = 
   }
 }
 
-function verifyCreatedFlowReadback({ flowId, processflow, trigger, insertedTrigger, manifest, actionInstances, inserted, inputInserts = [], outputInserts = [], flowVariableInserts = [] }) {
+function verifyCreatedFlowReadback({ flowId, processflow, trigger, triggerCondition, insertedTrigger, actionInstances, inserted, inputInserts = [], outputInserts = [], flowVariableInserts = [] }) {
   const returnedFlowId = stringValue(processflow.flowId || processflow.flow_id || processflow.sysId || processflow.sys_id);
   if (returnedFlowId && returnedFlowId !== flowId) throw new Error(`ProcessFlow read-back returned a different flow ID (${returnedFlowId})`);
 
@@ -1151,9 +1150,7 @@ function verifyCreatedFlowReadback({ flowId, processflow, trigger, insertedTrigg
       const actual = savedTriggerInputs.find(input => input.name === expected.name);
       if (!actual || inputRawValue(actual) !== inputRawValue(expected)) throw new Error(`Created trigger ${expected.name} did not match the requested value in ProcessFlow read-back`);
     }
-    if (!manifest.trigger?.template || manifest.trigger.condition !== undefined) {
-      assertPredicateMetadataMatches(savedTrigger.metadata, manifest.trigger.condition || '', 'Created trigger');
-    }
+    if (triggerCondition) assertTriggerCondition(savedTrigger.metadata, triggerCondition, 'Created trigger');
   }
 
   const savedActions = findExistingActions(processflow);
@@ -1548,13 +1545,10 @@ export function validateFlowUpdateManifest(manifest, { resolved = false } = {}) 
         throw new Error(`Specify the trigger condition either as trigger.condition or trigger.inputs.${conditionKeys[0]}, not both`);
       }
       if (Object.prototype.hasOwnProperty.call(manifest.trigger.inputs, 'condition')) {
-        const condition = manifest.trigger.inputs.condition;
-        if (typeof condition !== 'string') throw new Error('Flow update trigger.inputs.condition must be a string');
-        if (resolved && condition && !SIMPLE_CONDITION_RE.test(condition)) throw new Error('Flow update trigger.inputs.condition uses an unsupported encoded-query condition subset');
+        if (typeof manifest.trigger.inputs.condition !== 'string') throw new Error('Flow update trigger.inputs.condition must be a string');
       }
     }
     if (resolved && manifest.trigger.table === undefined && manifest.trigger.condition === undefined && manifest.trigger.inputs === undefined) throw new Error('Flow update trigger must specify table, condition and/or inputs');
-    if (resolved && manifest.trigger.condition && !SIMPLE_CONDITION_RE.test(manifest.trigger.condition)) throw new Error('Flow update trigger condition uses an unsupported encoded-query condition subset');
   }
   if (manifest.actions !== undefined) {
     if (!Array.isArray(manifest.actions)) throw new Error('Flow update actions must be an array');
@@ -1760,9 +1754,6 @@ function updatedTrigger(flow, manifest, descriptor) {
   const conditionName = conditionInput?.name;
   const conditionInputs = manifest.trigger.inputs || {};
   const conditionChanged = manifest.trigger.condition !== undefined || Object.prototype.hasOwnProperty.call(conditionInputs, conditionName);
-  const conditionValue = manifest.trigger.condition !== undefined
-    ? manifest.trigger.condition
-    : (Object.prototype.hasOwnProperty.call(conditionInputs, conditionName) ? conditionInputs[conditionName] : undefined);
   const id = findId(existing, ['sysId', 'sys_id', 'id', 'triggerId']);
   if (!id) throw new Error('Saved record trigger has no usable identity');
   const changed = inputs.filter(input => requestedNames.has(input.name));
@@ -1789,8 +1780,8 @@ function updatedTrigger(flow, manifest, descriptor) {
     currentTable: tableInput ? inputRawValue(tableInput) : '',
     changedInputs: [...requestedNames],
     conditionInputName: conditionName,
-    conditionMetadataDerived,
-    conditionValue,
+    conditionChanged,
+    inputs,
   };
 }
 
@@ -3122,6 +3113,8 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
   // Built before the flow exists, so a refused trigger input or stage leaves no
   // draft behind. The flow id is filled in once the parent POST returns it.
   const trigger = isSubflow ? null : await buildCreateTrigger(sdk, 'pending', manifest, triggerDefinition, options);
+  const setsCondition = trigger && (manifest.trigger.condition !== undefined || CONDITION_INPUT_NAMES.some(name => manifest.trigger.inputs?.[name] !== undefined));
+  const triggerCondition = setsCondition ? await readTriggerCondition(sdk, triggerDefinition.type, trigger.inputs) : undefined;
   let manifestStages = manifest.stages || [];
   if ((manifest.stageTemplate || manifest.stageSet) && manifestStages.length === 0) {
     manifestStages = await resolveStageTemplate(sdk, manifest.stageTemplate || manifest.stageSet);
@@ -3190,7 +3183,7 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
     }
 
     const processflow = await readProcessFlow(sdk, instance, flowId, scope);
-    verifyCreatedFlowReadback({ flowId, processflow, trigger, insertedTrigger, manifest, actionInstances, inserted, stageInserts, inputInserts, outputInserts, flowVariableInserts });
+    verifyCreatedFlowReadback({ flowId, processflow, trigger, triggerCondition, insertedTrigger, actionInstances, inserted, stageInserts, inputInserts, outputInserts, flowVariableInserts });
     assertStagesPlaced(processflow, stageInserts, flowId);
     assertInsertedIdentities(patchResponse, processflow, flowLogicInserts, 'logic', flowId);
     assertInsertedIdentities(patchResponse, processflow, subflowInserts, 'subflow', flowId);
@@ -3490,8 +3483,7 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
   const changes = [];
   let triggerUpdate;
   let triggerChangedInputs = [];
-  let triggerConditionMetadataDerived = false;
-  let triggerConditionValue;
+  let triggerCondition;
   if (manifest.trigger !== undefined) {
     const currentTrigger = findArray(beforeDefinition, 'triggerInstances')[0];
     const existingTable = inputRawValue(inputList(currentTrigger).find(input => input.name === 'table'));
@@ -3506,8 +3498,7 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
     const triggerPlan = updatedTrigger(beforeDefinition, manifest, descriptor);
     triggerUpdate = triggerPlan.update;
     triggerChangedInputs = triggerPlan.changedInputs;
-    triggerConditionMetadataDerived = triggerPlan.conditionMetadataDerived;
-    triggerConditionValue = triggerPlan.conditionValue;
+    if (triggerPlan.conditionChanged) triggerCondition = await readTriggerCondition(sdk, triggerFamily(currentTrigger), triggerPlan.inputs);
     triggerUpdates.push(triggerUpdate);
     for (const name of triggerChangedInputs) {
       changes.push({ component: 'trigger', input: name, before: inputRawValue(inputList(currentTrigger).find(field => field.name === name)), after: inputRawValue(triggerUpdate.inputs.find(field => field.name === name)) });
@@ -3998,11 +3989,10 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
           const afterInput = readbackInputs.find(input => input.name === requested.name);
           if (!afterInput || inputRawValue(afterInput) !== inputRawValue(requested)) throw new Error(`Flow ${flowId} trigger input ${requested.name} readback did not match the requested value`);
         }
-        if (triggerConditionMetadataDerived) {
-          assertPredicateMetadataMatches(readbackTrigger.metadata, triggerConditionValue, `Flow ${flowId} trigger`);
-          const beforeMetadata = stripPredicates(parseMaybeJson(beforeTrigger.metadata, {}));
-          const afterMetadata = stripPredicates(parseMaybeJson(readbackTrigger.metadata, {}));
-          if (JSON.stringify(beforeMetadata) !== JSON.stringify(afterMetadata)) throw new Error(`Flow ${flowId} trigger metadata changed fields omitted by the manifest`);
+        if (triggerCondition) {
+          assertTriggerCondition(readbackTrigger.metadata, triggerCondition, `Flow ${flowId} trigger`);
+          const otherMetadata = trigger => ({ ...parseMaybeJson(trigger.metadata, {}), query_parse: undefined });
+          if (!isDeepStrictEqual(otherMetadata(beforeTrigger), otherMetadata(readbackTrigger))) throw new Error(`Flow ${flowId} trigger metadata changed fields omitted by the manifest`);
         } else if (JSON.stringify(parseMaybeJson(beforeTrigger.metadata, {})) !== JSON.stringify(parseMaybeJson(readbackTrigger.metadata, {}))) {
           throw new Error(`Flow ${flowId} trigger metadata changed when the condition was omitted`);
         }
