@@ -25,6 +25,7 @@ import {
   buildAppUpdateSet, buildUpdateSetDocument, serializeUpdateSetDocument,
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
+import { buildAppPackage } from '../src/app-build-package.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { planFluentConversion } from '../src/app-convert.js';
@@ -1347,7 +1348,7 @@ test('a member that rows the cleanup would delete still waits for its owner', (t
 // policy). The inspector counts update members, so a child that some future
 // table nests would appear in payload_operations rather than in `count`.
 
-test('children follow their install unit in the update-set envelope', (t) => {
+test('children follow their install unit in the update-set envelope, and children of any depth reach the package', (t) => {
   const POLICY_ID = 'e'.repeat(32);
   const ACTION_ID = 'f'.repeat(32);
   const ACL_ID = '1'.repeat(32);
@@ -1382,6 +1383,30 @@ test('children follow their install unit in the update-set envelope', (t) => {
   const policyMember = readEnvelope(xml).members.find(member => member.fields.name === `sys_ui_policy_${POLICY_ID}`);
   assert.equal(policyMember.fields.payload.includes('<sys_ui_policy_action'),
     false, 'the policy payload carries only the policy');
+
+  // Action > step > step input: the package carries the input inside the action's own payload, as the update set does.
+  const INPUT_ID = '3'.repeat(32), STEP_ID = '4'.repeat(32);
+  const nested = readAppProject(writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      'sys_hub_action_type_definition/action': {
+        sys_id: SYS_ID_A,
+        table: 'sys_hub_action_type_definition',
+        fields: { name: 'Demo action' },
+        children: [{
+          sys_id: STEP_ID, table: 'sys_hub_step_instance', fields: { action: SYS_ID_A },
+          children: [{ sys_id: INPUT_ID, table: 'sys_hub_step_ext_input', fields: { element: 'batch_id', model: STEP_ID } }],
+        }],
+      },
+    },
+  }));
+  const expected = ['sys_hub_action_type_definition', 'sys_hub_step_instance', 'sys_hub_step_ext_input'];
+  const tables = document => recordRows(document).map(row => row.table);
+  assert.deepEqual(tables(readEnvelope(buildAppUpdateSet(nested, { now: NOW }).xml).members[0].fields.payload), expected);
+  const action = buildAppPackage(nested, { now: NOW }).entries.filter(entry => entry.name.includes(SYS_ID_A) || entry.bytes.includes(SYS_ID_A));
+  assert.equal(action.length, 1);
+  const [link] = recordRows(action[0].bytes.toString('utf8'));
+  assert.deepEqual(tables(link.payload[0]), expected);
 });
 // ── the app version ships in the app's own record ────────────────────────
 //
