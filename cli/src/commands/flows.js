@@ -209,8 +209,8 @@ export function flowsCmd(wrap) {
               + 'a service_catalog trigger has neither.\n'
               + '  { "type": "Get Catalog Variables", "inputs": { "requested_item": "{{Service Catalog_1.request_item}}",\n'
               + '    "template_catalog_item": "<catalog_item>", "catalog_variables": "<catalog_variables_input>" } }\n'
-              + 'Labels, containers and rich text hold no answer, so they are named in layout_rows and left out,\n'
-              + 'as in Flow Designer.'),
+              + 'Labels, containers and rich text labels hold no answer, so they are named in layout_rows and left\n'
+              + 'out, as in Flow Designer.'),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const catalogItem = argv.catalogItem ?? argv['catalog-item'];
@@ -225,7 +225,10 @@ export function flowsCmd(wrap) {
             const flowScope = rawScope || 'global';
             const item = await resolveRecord(app.sdk, { table: 'sc_cat_item', identifier: catalogItem, matchField: 'name', resource: 'Catalog item', fields: ['sys_id', 'name'], fieldOption: null });
             const result = await readCatalogItemVariables(app.sdk, app.getEffectiveInstance(), flowId, unwrapSysId(item), { flowScope, scope: argv.scope || flowScope });
-            const summary = `${result.count} catalog variable(s) on ${catalogItem}; catalog_variables input: ${result.catalog_variables_input || '(none)'}`;
+            const name = getStringField(item, 'name') || catalogItem;
+            const summary = result.count
+              ? `${result.count} catalog variable(s) on ${name}; catalog_variables input: ${result.catalog_variables_input}`
+              : `No variables were readable on ${name}: the item has no active ones, or ACLs hide them.`;
             const lines = [summary, ...result.variables.map(v => `  ${v.name}  ${v.type}${v.mandatory ? ', mandatory' : ''}  ${v.label}`)];
             if (result.layout_rows.length) lines.push(`Layout only, left out: ${result.layout_rows.join(', ')}`);
             Object.defineProperty(result, '_formatted', { value: lines.join('\n'), enumerable: false });

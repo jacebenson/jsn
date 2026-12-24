@@ -1634,13 +1634,17 @@ test('6-flow-author-revision scenario: write-guard refusal, authored flow/versio
     { id: '3'.repeat(32), name: 'acrobat', label: 'Adobe Acrobat', type: 'boolean', mandatory: true, readonly: false, children: [], table: 'item_option_new', attributes: { catalogType: '7', catalogTypeLabel: 'CheckBox' } },
     { id: '4'.repeat(32), name: 'devices', label: 'Devices', type: 'array.object', mandatory: false, readonly: false, children: [{ id: '5'.repeat(32), name: 'quantity', table: '' }], table: 'item_option_new_set', attributes: { child_type: 'object', child_name: 'devices' } },
   ] }, errorMessage: '', errorCode: 0 };
+  let lookupStatus = 200;
   let statsCalls = [];
   let mock;
   const route = req => {
     if (req.method === 'GET' && req.pathname === '/api/now/table/sc_cat_item') return json({ result: [ITEM.name, ITEM.sys_id].some(value => req.query.endsWith(`=${value}`)) ? [ITEM] : [] });
     if (req.method === 'GET' && req.pathname === `/api/now/processflow/flow/${FLOW_ID}`) return json({ result: { data: definition } });
-    // The instance answers an empty 500 when the sys_id in the path is not a catalog item.
-    if (req.method === 'POST' && req.pathname.endsWith('/service_get_catalog_variables')) return req.pathname.includes(`/flow/${ITEM.sys_id}/`) ? json({ result: lookupReply }) : text('', { status: 500 });
+    if (req.method === 'POST' && req.pathname.endsWith('/service_get_catalog_variables')) {
+      // The instance answers an empty 500 when the sys_id in the path is not a catalog item, and when a row on the item has no name.
+      const status = req.pathname.includes(`/flow/${ITEM.sys_id}/`) ? lookupStatus : 500;
+      return status === 200 ? json({ result: lookupReply }) : text('', { status });
+    }
     if (req.method === 'GET' && req.pathname.startsWith('/api/now/stats/')) {
       const table = req.pathname.split('/').pop();
       const query = req.query;
@@ -1712,6 +1716,7 @@ test('6-flow-author-revision scenario: write-guard refusal, authored flow/versio
   }
 
   const lookup = item => mock.run(['flows', 'catalog-variables', RUN, '--catalog-item', item]);
+  const styled = item => mock.run(['flows', 'catalog-variables', RUN, '--catalog-item', item, '--styled'], { json: false });
   const lookups = () => mock.requestsTo('POST', '/service_get_catalog_variables');
   const found = await lookup(ITEM.name);
   assert.equal(found.exit, 0, found.stdout + found.stderr);
@@ -1719,8 +1724,7 @@ test('6-flow-author-revision scenario: write-guard refusal, authored flow/versio
   assert.deepEqual(found.data.variables.map(variable => variable.name), ['acrobat', 'devices']);
   assert.deepEqual(found.data.layout_rows, ['optional_label', 'typed_label'], 'a label holds no answer, so a step cannot select it');
   assert.equal(found.data.catalog_variables_input, `${'3'.repeat(32)}:item_option_new,${'4'.repeat(32)}:item_option_new_set`);
-  const terminal = await mock.run(['flows', 'catalog-variables', RUN, '--catalog-item', ITEM.name, '--styled'], { json: false });
-  assert.match(terminal.stdout, /catalog_variables input: 3{32}:item_option_new,[^]*acrobat {2}boolean, mandatory {2}Adobe Acrobat\n[^]*Layout only, left out: optional_label, typed_label/);
+  assert.match((await styled(ITEM.sys_id)).stdout, /^2 catalog variable\(s\) on Standard Laptop; catalog_variables input: 3{32}:item_option_new,[^]*acrobat {2}boolean, mandatory {2}Adobe Acrobat\n[^]*Layout only, left out: optional_label, typed_label/);
   assert.deepEqual(lookups()[0].json(), { flow_catalog_model: MODEL_ID, includeMultiRowVariableSets: true, selectedVariables: '' });
   definition.flowCatalogVariableModelId = '';
   delete lookupReply.data.availableList[0].attributes;
@@ -1742,6 +1746,15 @@ test('6-flow-author-revision scenario: write-guard refusal, authored flow/versio
     Object.assign(lookupReply, reply);
     assert.match((await lookup(ITEM.sys_id)).envelope.error, /no readable variable list/, `${JSON.stringify(reply)} is not an item without variables`);
   }
+  Object.assign(lookupReply, { data: { availableList: [] }, errorMessage: '' });
+  assert.match((await styled(ITEM.sys_id)).stdout, /^No variables were readable on Standard Laptop: the item has no active ones, or ACLs hide them/);
+  lookupStatus = 500;
+  const nameless = await lookup(ITEM.sys_id);
+  assert.deepEqual([nameless.exit, nameless.envelope.code], [1, 'api_error']);
+  assert.match(nameless.envelope.error, /1{32} \(status 500\).*a row on the item has no name/);
+  assert.match(nameless.envelope.hint, /jsn catalogitems variables 1{32}.*<sys_id>:item_option_new/);
+  lookupStatus = 403;
+  assert.equal((await lookup(ITEM.sys_id)).envelope.code, 'forbidden', 'only a 500 is put down to the item');
 
   const unlocked = await mock.run(['flows', 'unlock', FLOW_ID, '--force']);
   assert.equal(unlocked.exit, 0, unlocked.stdout + unlocked.stderr);

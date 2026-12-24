@@ -21,6 +21,7 @@ import {
   flowDesignParameter,
   triggerFamily,
 } from './flow-triggers.js';
+import { AppError, CodeAPI } from './errors.js';
 
 const FLOW_ENDPOINT = '/api/now/processflow/flow';
 const GRAPHQL_ENDPOINT = '/api/now/graphql';
@@ -556,7 +557,7 @@ export function buildFlowStageMutation({ flowId, inserts = [], updates = [] }) {
 const malformed = message => Object.assign(new Error(message), { code: 'malformed_response' });
 
 // Flow Designer's picker offers a row with a catalogType (11 is a label), or a multi-row set; labels, containers and
-// rich text have neither. A row sent without attributes cannot be judged, so it is listed.
+// rich text labels have neither. A row sent without attributes cannot be judged, so it is listed.
 const isSelectableCatalogRow = ({ attributes }) => !attributes || attributes.child_type === 'object' || !['', '11'].includes(stringValue(attributes.catalogType));
 
 /**
@@ -567,7 +568,8 @@ const isSelectableCatalogRow = ({ attributes }) => !attributes || attributes.chi
  * `<sys_id>:<table>`. This is the lookup Flow Designer runs when you pick the
  * item: the item goes in the path and the flow's catalog variable model in the
  * body. A path id that is not a catalog item gets an empty HTTP 500, so callers
- * resolve the item first.
+ * resolve the item first. An item holding a row with no name gets the same 500
+ * (syslog: Name is required for creating a FlowDesignParameter).
  */
 export async function readCatalogItemVariables(sdk, instance, flowId, catalogItemId, { flowScope = 'global', scope = flowScope, includeMultiRowVariableSets = true, selectedVariables = '' } = {}) {
   if (!String(catalogItemId || '').trim()) throw new Error('catalog-variables requires a catalog item sys_id');
@@ -577,6 +579,10 @@ export async function readCatalogItemVariables(sdk, instance, flowId, catalogIte
   const response = await sdk.request(`${instance}${FLOW_ENDPOINT}/${encodeURIComponent(catalogItemId)}/service_get_catalog_variables?${query}`, {
     method: 'POST',
     body: JSON.stringify({ flow_catalog_model: stringValue(flow.flowCatalogVariableModelId), includeMultiRowVariableSets, selectedVariables }),
+  }).catch(error => {
+    if (error.status !== 500) throw error;
+    throw new AppError(CodeAPI, `ServiceNow could not list the variables of catalog item ${catalogItemId} (status 500). Its lookup fails when a row on the item has no name, such as a container end.`,
+      `Read them with: jsn catalogitems variables ${catalogItemId} --json. On the step, write each one that holds an answer as <sys_id>:item_option_new, and a multi-row set as <sys_id>:item_option_new_set.`, 500, error);
   });
   const rows = response?.result?.data?.availableList, refusal = response?.result?.errorMessage;
   if (refusal || !Array.isArray(rows) || rows.some(row => !isSysId(stringValue(row?.id)))) throw malformed(`Catalog variable lookup returned no readable variable list${refusal ? ` (${refusal})` : ''}; check read access to the catalog item and the transaction scope`);
