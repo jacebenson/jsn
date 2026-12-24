@@ -283,6 +283,8 @@ describe('generic factory writes check what the instance stored', () => {
     const columns = { name: {}, code: { max_length: '20' }, count: { max_length: '' }, label: {}, active: { internal_type: 'boolean', default_value: 'true' }, shared: { internal_type: 'boolean' }, stamp: { default_value: 'javascript:gs.nowDateTime()' }, owner: {}, user_password: {}, key: { internal_type: 'password2' }, region: { use_dynamic_default: 'true' } };
     const tooLong = `⚠ field "name" was not persisted (sent: "${long}", got: "${cut}"): it is too long, the column holds 40 characters and ${long.length} were sent\n`;
     const replaced = (field, sent, got) => `⚠ field "${field}" was not persisted (sent: "${sent}", got: "${got}"): the instance stored another value in its place\n`;
+    // A dropped password gets no import advice: the import would store it as readable text.
+    const unset = field => `⚠ field "${field}" was not persisted (sent: "********", got: "********"): the instance left the password as it was, which it does without an error when your account may not write the field\n`;
     const create = (command, sent, stored, options) => {
       const made = fixture(stored, undefined, { columns, ...options });
       return stderrOf(() => findHandler(command, 'create')({ table: 'x_writeback_widget', field: Object.entries(sent).map(pair => pair.join('=')) }, made.app)).then(err => ({ err, ...made }));
@@ -292,10 +294,10 @@ describe('generic factory writes check what the instance stored', () => {
       assert.equal(long1.err, tooLong + replaced('label', 'Mine', 'Gauge 1 of 2'));
       assert.deepEqual(long1.dictionaryReads, [['nameINx_writeback_widget^elementINname,label', 'name,element,max_length,default_value,use_dynamic_default', '2']]);
       // A default left in place, or one that might be, means the write was dropped, so it keeps the import advice; the count covers those fields only.
-      const dropped = { active: ['active', 'false', 'true'], shared: ['shared', 'true', 'false'], stamp: ['stamp', '2026-01-01', '2026-12-20'], owner: ['owner', 'Beth', ''], key: ['key', '********', '********'], region: ['region', 'EU', 'US'] };
-      const mixed = await create(command, { name: long, active: 'false', shared: 'true', stamp: '2026-01-01', owner: 'Beth', key: 'fixture', region: 'EU' }, { name: cut, active: 'true', shared: 'false', stamp: '2026-12-20', owner: '', key: 'masked', region: 'US' });
-      assert.equal(mixed.err, tooLong + notPersisted('x_writeback_widget', id, 'create', Object.values(dropped)));
-      // A long value the instance replaced, and one whose trailing space was trimmed, were not cut. A password keeps its mask and gets no reason.
+      const dropped = { active: ['active', 'false', 'true'], shared: ['shared', 'true', 'false'], stamp: ['stamp', '2026-01-01', '2026-12-20'], owner: ['owner', 'Beth', ''], region: ['region', 'EU', 'US'] };
+      const mixed = await create(command, { name: long, active: 'false', shared: 'true', stamp: '2026-01-01', owner: 'Beth', region: 'EU', key: 'fixture' }, { name: cut, active: 'true', shared: 'false', stamp: '2026-12-20', owner: '', region: 'US', key: 'masked' });
+      assert.equal(mixed.err, tooLong + fieldLines(Object.values(dropped)) + unset('key') + notPersisted('x_writeback_widget', id, 'create', Object.values(dropped)).slice(fieldLines(Object.values(dropped)).length));
+      // A long value the instance replaced, and one whose trailing space was trimmed, were not cut.
       const other = await create(command, { name: long, label: 'Mine ' }, { name: 'Gauge 1 of 2', label: 'Mine' });
       assert.equal(other.err, replaced('name', long, 'Gauge 1 of 2') + replaced('label', 'Mine ', 'Mine'));
       // A column can hold more than its dictionary length says: the platform gives a 20 character string 40.
@@ -303,7 +305,7 @@ describe('generic factory writes check what the instance stored', () => {
       assert.equal(roomy.err, tooLong.replace('"name"', '"code"'));
       assert.equal((await create(command, { count: '12 boxes' }, { count: '12' })).err, replaced('count', '12 boxes', '12'), 'no length to compare with');
       const secret = await create(command, { user_password: 'fixture' }, { user_password: 'hashed' });
-      assert.equal(secret.err, notPersisted('x_writeback_widget', id, 'create', [['user_password', '********', '********']]));
+      assert.equal(secret.err, unset('user_password'));
       const empty = await create(command, { owner: 'Beth' }, { owner: '' });
       assert.deepEqual([empty.err, empty.dictionaryReads], [notPersisted('x_writeback_widget', id, 'create', [dropped.owner]), []]);
       // On an extended table the nearest row gives the length, and a default that an override sets, or might, is not a replacement.
@@ -326,7 +328,7 @@ describe('generic factory writes check what the instance stored', () => {
       assert.equal(await update({ label: 'Mine' }, { label: 'Gauge 1 of 2' }, { label: 'Old' }), replaced('label', 'Mine', 'Gauge 1 of 2'));
       assert.equal(await update({ label: 'Mine' }, { label: 'Old' }, { label: 'Old' }), notPersisted('x_writeback_widget', id, 'update', [['label', 'Mine', 'Old']]));
       assert.equal(await update({ label: 'Mine' }, { label: '' }, { label: 'Old' }), notPersisted('x_writeback_widget', id, 'update', [['label', 'Mine', '']]));
-      assert.equal(await update({ user_password: 'fixture' }, { user_password: 'new' }, { user_password: 'old' }), notPersisted('x_writeback_widget', id, 'update', [['user_password', '********', '********']]));
+      assert.equal(await update({ user_password: 'fixture' }, { user_password: 'new' }, { user_password: 'old' }), unset('user_password'));
       assert.equal(await update({ name: long }, { name: cut }, { name: cut }), tooLong);
       const extended = fixture({ label: 'Gauge 1 of 2' }, undefined, { columns, before: { label: 'Old' }, parent: {}, overrides: ['label'] });
       assert.equal(await stderrOf(() => findHandler(command, 'update')({ ...target, field: ['label=Mine'] }, extended.app)), replaced('label', 'Mine', 'Gauge 1 of 2'));

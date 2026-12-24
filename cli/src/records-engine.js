@@ -1,9 +1,10 @@
 // In-process CRUD transport shared by generic and specialized commands.
 // Policy (confirmation, scope, payload and output shape) stays with callers.
 import { resolveRecord, unwrapSysId } from './resolve-record.js';
-import { errNoRecord, errUsage } from './errors.js';
+import { AppError, CodeAPI, errNoRecord, errUsage } from './errors.js';
 import { tableReadParams } from './table-read-params.js';
-import { maskPasswords, rawRow } from './password-mask.js';
+import { maskPasswords, notePasswordsHeld, rawRow, splitPasswords } from './password-mask.js';
+import { noteWrite } from './write-output.js';
 
 export function displayValue(mode, fallback = 'all') {
   if (mode === undefined) return fallback;
@@ -89,12 +90,29 @@ export async function getRecord(sdk, options) {
   return (await printable(sdk, options.table, [record], options.displayValues))[0];
 }
 
-// These print the record the write sent back, so no record back is an error. A caller
-// that judges a write by reading it back calls sdk.create/update directly and gets null.
+// These print the record the write sent back, so no record back is an error.
 export async function createRecord(sdk, { table, data }) {
-  const record = await sdk.create(table, data);
+  const { passwords, others } = splitPasswords(sdk, table, data);
+  const record = await sdk.create(table, others || {});
   if (!record) throw errNoRecord(`the create on ${table}`);
-  return record;
+  if (!passwords) return record;
+  const id = mutationId(record);
+  notePasswordsHeld(sdk, id, passwords, record);
+  return savePasswords(sdk, { table, id, data, passwords, saved: `Created ${table} ${id}, but saving its password failed`, next: 'Do not create it again. Set' });
+}
+
+// Sent as typed, a password is stored as readable text; sent as a display value, it is encrypted. A date or a reference sent
+// that way is read differently, so the passwords go last, in a write of their own, whose reply holds every field.
+async function savePasswords(sdk, { table, id, data, passwords, saved, next }) {
+  try {
+    const record = await sdk.update(table, id, passwords, { method: 'PATCH', inputDisplayValue: true });
+    if (!record) throw errNoRecord(`the update of ${table} ${id}`);
+    return noteWrite(record, data);
+  } catch (error) {
+    if (!saved) throw error;
+    const flags = Object.keys(passwords).map(field => ` -f ${field}=<password>`).join('');
+    throw new AppError(error.code || CodeAPI, `${saved}: ${error.message}`, `${next} the password with: jsn records update --table ${table} --sys-id ${id}${flags}`, error.status, error);
+  }
 }
 
 function mutationId(record) {
@@ -106,9 +124,11 @@ function mutationId(record) {
 export async function updateRecord(sdk, { table, data, record, ...lookup }) {
   const resolved = record || await getRecord(sdk, { table, ...lookup });
   const id = mutationId(resolved);
-  const updated = await sdk.update(table, id, data);
-  if (!updated) throw errNoRecord(`the update of ${table} ${id}`);
-  return updated;
+  const { passwords, others } = splitPasswords(sdk, table, data);
+  if (passwords) notePasswordsHeld(sdk, id, passwords, (await sdk.list(table, recordListParams({ query: `sys_id=${id}`, limit: 1, fields: ['sys_id', ...Object.keys(passwords)], displayValue: 'false' })))[0]);
+  const updated = passwords && !others ? null : await sdk.update(table, id, others);
+  if (!updated && others) throw errNoRecord(`the update of ${table} ${id}`);
+  return passwords ? savePasswords(sdk, { table, id, data, passwords, saved: others && `Saved the other fields of ${table} ${id}, but saving its password failed`, next: 'Set' }) : updated;
 }
 
 export async function deleteRecord(sdk, { table, record, ...lookup }) {
