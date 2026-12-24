@@ -2104,6 +2104,8 @@ separate exact-operation approval. `--force` cannot override failed verification
 Machine writes carry `context.mutation` (its checks' sources and constants only with `--full`); human writes reuse it for one compact line.
 Ordinary data writes do not require capture context. Capability metadata declares
 operational exemptions; table-backed commands use provider table ancestry.
+`eval rollback` declares `mutationWriteFlags`, so its preview is a read: it needs no
+intent and selects no pair, and `--yes` or `--force` needs both.
 `updatesets complete <name>` writes the named set's own record, which no set captures,
 so its intent is judged against that set and its application rather than the current
 selection; the intent rule and the domain refusal still apply, and the command refuses

@@ -22,7 +22,8 @@ function requiresMutationContext(path) {
   const caps = collectCapabilities().get(path[0]) || {};
   // Operational writes are not customizations and never ask for a capture set.
   if (caps.mutationContext === 'operational') return false;
-  if (!isMutationCommand({ _: path })) return false;
+  // --force always writes, so a subcommand that previews until --yes still states what its write needs.
+  if (!isMutationCommand({ _: path, force: true })) return false;
   const exempt = caps.mutationContextExemptSubcommands || [];
   // A flag that needs the context (flows settings --run-as) puts its options on the page.
   if (caps.mutationContextFlags?.[path.slice(1).join(' ')]?.length) return true;
@@ -31,8 +32,9 @@ function requiresMutationContext(path) {
 const mutationContextNote = path => {
   if (!requiresMutationContext(path)) return '';
   const caps = collectCapabilities().get(path[0]) || {};
-  // A command that is itself the write needs the flags on every run. The note leaves out an exempt flag (eval --sandbox): that run prints nothing, so it cannot replace a real one.
-  const runs = caps.mutationSubcommands?.includes('') && (caps.mutationContextReadMethods ? 'POST, PUT, PATCH or DELETE' : 'run');
+  // A command that is itself the write needs the flags on every run, or on those with the flag that makes it write (eval rollback --yes). The note leaves out an exempt flag (eval --sandbox): that run prints nothing, so it cannot replace a real one.
+  const writes = caps.mutationWriteFlags?.[path.slice(1).join(' ')];
+  const runs = caps.mutationSubcommands?.includes('') && (caps.mutationContextReadMethods ? 'POST, PUT, PATCH or DELETE' : writes ? `run with --${writes.join(' or --')}` : 'run');
   // A command given the update set it acts on (updatesets complete <name>) selects nothing.
   return mutationContextHelp({ runs, selects: !caps.mutationContextNamedSetSubcommands?.includes(path[1]) });
 };
