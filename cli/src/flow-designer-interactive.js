@@ -326,7 +326,7 @@ export async function guidedFlowCreate(argv, app) {
   }
   const conditionInput = conditionInputFor(declared);
   if (conditionInput) {
-    manifest.trigger.condition = await prompts(app).input({ message: 'Trigger condition (single supported encoded predicate, or empty)' });
+    manifest.trigger.condition = await prompts(app).input({ message: 'Trigger condition, such as priority=1^ORpriority=2 (or empty)' });
   }
   const optional = declared.filter(input => !tableInput || input.name !== tableInput.name)
     .filter(input => !conditionInput || input.name !== conditionInput.name);
@@ -390,7 +390,7 @@ export async function guidedFlowEdit(argv, app) {
   if (choice === 'trigger') {
     const trigger = deriveRecordTrigger(definition).trigger;
     const condition = (trigger.inputs || []).find(field => field.name === 'condition');
-    manifest.trigger = { condition: await prompts(app).input({ message: 'Trigger condition (single supported encoded predicate, or empty)', default: rawField(condition?.value) || '' }) };
+    manifest.trigger = { condition: await prompts(app).input({ message: 'Trigger condition, such as priority=1^ORpriority=2 (or empty)', default: rawField(condition?.value) || '' }) };
   } else {
     const actions = definition.actionInstances || definition.actions || [];
     if (!actions.length) throw errUsage('Saved flow contains no supported action instances');

@@ -35,8 +35,21 @@ const xmlRow = (sysId, setId, setName, ver) => ({
   },
 });
 
+// How ServiceNow reads the condition: what it answers when asked, and what it stores with the flow.
+function readCondition(condition) {
+  const value = condition.replace(/^short_descriptionSTARTSWITH/, '');
+  return {
+    order_by: ['short_description'],
+    group_by: [],
+    has_rlq_conditions: false,
+    predicates: [{
+      compound_type: 'or',
+      subpredicates: [{ field: 'short_description', field_type: 'string', operator: 'STARTSWITH', value, term: condition, type: 'comparison' }],
+    }],
+  };
+}
+
 function flowDefinition(condition) {
-  const term = condition.replace(/^short_descriptionSTARTSWITH/, '');
   return {
     flowId: FLOW_ID,
     scope: 'global',
@@ -46,17 +59,7 @@ function flowDefinition(condition) {
       type: 'record_create_or_update',
       triggerType: 'Record',
       triggerDefinitionId: TRIGGER_DEF,
-      metadata: JSON.stringify({
-        query_parse: {
-          order_by: ['short_description'],
-          group_by: [],
-          has_rlq_conditions: false,
-          predicates: [{
-            compound_type: 'or',
-            subpredicates: [{ field: 'short_description', operator: 'STARTSWITH', value: term, term: condition, type: 'comparison' }],
-          }],
-        },
-      }),
+      metadata: JSON.stringify({ query_parse: readCondition(condition) }),
       inputs: [
         { id: 'table-input', name: 'table', displayField: 'number', displayValue: wrapped('Task'), value: wrapped('task') },
         { id: 'condition-input', name: 'condition', displayField: 'short_description', displayValue: wrapped(condition), value: wrapped(condition) },
@@ -169,6 +172,11 @@ async function withCrossInvocationServer(scenario, operation) {
     if (url.pathname === '/api/now/table/sys_dictionary') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ result: [{ element: { value: 'number', display_value: 'number' } }] }));
+      return;
+    }
+    if (url.pathname === '/api/now/ui/query_parse/task/map') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ result: readCondition(url.searchParams.get('sysparm_query')) }));
       return;
     }
     if (url.pathname === `/api/now/processflow/flow/${FLOW_ID}`) {
