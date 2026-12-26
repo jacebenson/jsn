@@ -125,6 +125,8 @@ test('oauthclients create refuses bad input before any request, previews without
   assert.ok(!done.stdout.includes(secret) && !done.stderr.includes(secret));
   const insert = writes().find(w => w.method === 'POST' && w.pathname.endsWith('/oauth_entity'));
   assert.deepEqual([insert.urlObject.searchParams.get('sysparm_fields'), insert.json().client_secret, insert.json().user, insert.json().type], ['sys_id,client_id', secret, USER, 'client']);
+  // The instance encrypts a password field only when the write is read as display values; otherwise it keeps readable text.
+  assert.equal(insert.urlObject.searchParams.get('sysparm_input_display_value'), 'true');
   assert.deepEqual(writes().map(w => `${w.method} ${w.pathname.split('/').pop()}`).slice(1), ['POST oauth_entity_auth_scope_mapping', `PATCH ${done.data.sys_id}`]);
   assert.deepEqual([done.data.after.auth_scopes.map(a => a.sys_id), done.data.after.scope_restriction, done.data.after.access_token_lifespan], [[OTHER_SCOPE], 'restricted', 900]);
 

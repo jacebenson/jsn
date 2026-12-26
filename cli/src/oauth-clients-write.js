@@ -70,8 +70,9 @@ async function patchQuiet(sdk, table, sysId, body) {
   }
   await sdk.request(`${sdk.baseURL}/api/now/table/${table}/${sysId}?sysparm_fields=sys_id`, { method: 'PATCH', body: JSON.stringify(body) });
 }
+// The instance encrypts a password field only when the write is read as display values; otherwise it keeps readable text.
 async function insertQuiet(sdk, table, body, fields) {
-  const reply = await sdk.request(`${sdk.baseURL}/api/now/table/${table}?${new URLSearchParams({ sysparm_fields: fields })}`, { method: 'POST', body: JSON.stringify(body) });
+  const reply = await sdk.request(`${sdk.baseURL}/api/now/table/${table}?${new URLSearchParams({ sysparm_fields: fields, sysparm_input_display_value: 'true' })}`, { method: 'POST', body: JSON.stringify(body) });
   const result = reply?.result;
   if (!result || !SYS_ID.test(raw(result.sys_id))) throw new AppError(CodeAPI, `The ${table} insert returned no sys_id, so whether it was created is unknown.`, 'Look for it: jsn oauthclients list --type client');
   return { sys_id: raw(result.sys_id), client_id: raw(result.client_id) || null };

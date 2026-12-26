@@ -106,8 +106,9 @@ async function resolveScopes(sdk, list) {
 }
 
 // The Table API answers with the fields named in sysparm_fields only, so a token or secret never comes back.
+// The instance encrypts a password field only when the write is read as display values; otherwise it keeps readable text.
 async function insertQuiet(sdk, table, body, fields) {
-  const reply = await sdk.request(`${sdk.baseURL}/api/now/table/${table}?${new URLSearchParams({ sysparm_fields: fields })}`, { method: 'POST', body: JSON.stringify(body) });
+  const reply = await sdk.request(`${sdk.baseURL}/api/now/table/${table}?${new URLSearchParams({ sysparm_fields: fields, ...(body.secret ? { sysparm_input_display_value: 'true' } : {}) })}`, { method: 'POST', body: JSON.stringify(body) });
   if (!reply?.result || !SYS_ID.test(raw(reply.result.sys_id))) throw new AppError(CodeAPI, `The ${table} insert returned no sys_id, so whether it was created is unknown.`, 'Look for it: jsn apikeys list');
   return reply.result;
 }
@@ -185,7 +186,7 @@ export async function createHmacSecret(sdk, input = {}, { yes = false, now = Dat
   if (!fs.statSync(path.dirname(file), { throwIfNoEntry: false })?.isDirectory()) throw refuse(`${path.dirname(file)} is not a directory.`);
   const user = await resolveUser(sdk, input.user);
   if ((await read(sdk, 'hmac_secret', `name=${secretName}^user=${user.sys_id}`, 'sys_id', 1)).length) throw refuse(`${user.user_name} already has an HMAC secret named ${secretName}.`);
-  const body = { name: secretName, user: user.sys_id, active: 'true', ...(expires ? { expires } : {}), ...(desc ? { description: desc } : {}) };
+  const body = { name: secretName, user: user.sys_id, active: expires ? 'false' : 'true', ...(desc ? { description: desc } : {}) };
   const plan = { action: 'create', kind: 'hmac_secret', name: secretName, user, expires: expires || null, secret_file: file, notes: expires ? [] : ['It never expires; pass --expires +90d to give it an end.'] };
   if (!yes) return { ...plan, dry_run: true, writes_performed: false };
   const secret = crypto.randomBytes(32).toString('base64url');
@@ -199,8 +200,13 @@ export async function createHmacSecret(sdk, input = {}, { yes = false, now = Dat
     throw error;
   }
   const sysId = raw(made.sys_id);
+  // Read as display values, a UTC expiry would be in the user's own time zone, so it goes in a second write and the secret is inactive until then.
+  if (expires) {
+    try { await sdk.request(`${sdk.baseURL}/api/now/table/hmac_secret/${sysId}?sysparm_fields=sys_id`, { method: 'PATCH', body: JSON.stringify({ expires, active: 'true' }) }); }
+    catch (error) { throw new AppError(error.code || CodeAPI, `HMAC shared secret ${secretName} [${sysId}] was created inactive; its secret is in ${file}. The write that sets its expiry and activates it failed: ${error.message}`, `Finish it: jsn records update --table hmac_secret --sys-id ${sysId} -f expires="${expires}" -f active=true`, error.status, error); }
+  }
   const after = credential(await readOne(sdk, 'hmac_secret', sysId, SECRET_FIELDS), now);
-  const mismatches = [after.user?.sys_id !== user.sys_id && 'user', !after.key_id && 'key_id', (expires || null) !== after.expires && 'expires'].filter(Boolean);
+  const mismatches = [!after.active && 'active', after.user?.sys_id !== user.sys_id && 'user', !after.key_id && 'key_id', (expires || null) !== after.expires && 'expires'].filter(Boolean);
   return { ...plan, dry_run: false, writes_performed: true, sys_id: sysId, key_id: after.key_id, verified: !mismatches.length, ...(mismatches.length ? { mismatches } : {}), after };
 }
 

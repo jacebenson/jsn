@@ -16,10 +16,10 @@ const said = out => out.stdout + out.stderr;
 const GUARD = ['--expect-scope', 'global', '--expect-update-set', 'Fixture Set'];
 
 async function world(t) {
-  const s = { failInsert: null };
+  const s = { failInsert: null, failPatch: null, made: 0 };
   const quiet = (table, extra) => req => {
     if (s.failInsert) return failure(s.failInsert, 'refused');
-    const row = mock.add(table, { ...req.json(), sys_id: id(table === 'api_key' ? '9' : table === 'hmac_secret' ? '8' : '7'), ...extra(req.json()) });
+    const row = mock.add(table, { ...req.json(), sys_id: table === 'hmac_secret' ? `${'8'.repeat(31)}${s.made++}` : id(table === 'api_key' ? '9' : '7'), ...extra(req.json()) });
     return json({ result: Object.fromEntries((req.urlObject.searchParams.get('sysparm_fields') || Object.keys(row).join(',')).split(',').map(f => [f, row[f]])) }, { status: 201 });
   };
   const mock = await createYamlWorkflowMock(t, {
@@ -31,7 +31,7 @@ async function world(t) {
       hmac_config: [{ sys_id: CONFIG, name: 'Default HMAC', hash_algorithm: 'hmac_256', script_util: '', description: '' }],
       hmac_secret: [{ sys_id: HSECRET, name: 'acme', key_id: 'acme', active: 'true', user: USER, expires: '', secret: SHARED, sys_created_on: '2026-12-01 00:00:00' }],
     },
-    route: req => req.method !== 'POST' ? undefined
+    route: req => req.method === 'PATCH' && s.failPatch ? (s.failPatch === 'ignored' ? json({ result: {} }) : failure(s.failPatch, 'refused')) : req.method !== 'POST' ? undefined
       // The platform makes an API key's token itself and ignores one sent; an HMAC key ID comes from the name.
       : req.pathname.endsWith('/api_key') ? quiet('api_key', () => ({ token: TOKEN, token_hash: HASH, sys_created_on: '2026-12-21 00:00:00' }))(req)
         : req.pathname.endsWith('/hmac_secret') ? quiet('hmac_secret', body => ({ key_id: body.name.replace(/\W/g, '_'), sys_created_on: '2026-12-21 00:00:00' }))(req)
@@ -119,8 +119,33 @@ test('apikeys hmac lists configurations and secrets without the secret, creates 
   assert.ok(secret.length >= 32);
   const post = writes().at(-1);
   assert.deepEqual([post.urlObject.searchParams.get('sysparm_fields'), post.json().secret === secret, done.data.key_id, done.data.verified], ['sys_id,key_id', true, 'acme2', true]);
+  // The instance encrypts a password field only when the write is read as display values; otherwise it keeps readable text.
+  assert.deepEqual([post.urlObject.searchParams.get('sysparm_input_display_value'), post.json().active], ['true', 'true']);
+  // Nothing else needs that setting, and it would change how a configuration is read.
+  assert.equal(writes()[0].urlObject.searchParams.has('sysparm_input_display_value'), false);
   assert.ok(!(done.stdout + done.stderr + JSON.stringify(done.data)).includes(secret), 'the secret is never printed');
   assert.ok(mock.requests.filter(r => r.pathname.endsWith('/hmac_secret') && r.method === 'GET').every(r => !/secret/.test(r.urlObject.searchParams.get('sysparm_fields'))));
+
+  // Read as display values an expiry would be in the user's own time zone, so it goes in a second write, and the secret is inactive until then.
+  const dated = await run('hmac', 'secret', '--name', 'acme4', '--user', 'acme.integration', '--expires', '2099-01-02', '--secret-file', path.join(dir, 'dated.hmac'), '--yes');
+  assert.equal(dated.exit, 0, said(dated));
+  const [first, second] = writes().slice(-2);
+  assert.deepEqual([first.method, first.json().active, 'expires' in first.json(), first.urlObject.searchParams.get('sysparm_input_display_value')], ['POST', 'false', false, 'true']);
+  assert.deepEqual([second.method, second.pathname.endsWith(`/hmac_secret/${dated.data.sys_id}`), second.json(), Object.fromEntries(second.urlObject.searchParams)], ['PATCH', true, { expires: '2099-01-02 00:00:00', active: 'true' }, { sysparm_fields: 'sys_id' }]);
+  assert.deepEqual([dated.data.after.expires, dated.data.after.active, dated.data.verified], ['2099-01-02 00:00:00', true, true]);
+  // When that write fails the secret stays inactive, its file stays, and the error says how to finish.
+  s.failPatch = 403;
+  const undated = path.join(dir, 'undated.hmac');
+  const half = await run('hmac', 'secret', '--name', 'acme5', '--user', 'acme.integration', '--expires', '2099-01-02', '--secret-file', undated, '--yes');
+  assert.notEqual(half.exit, 0);
+  assert.match(said(half), /was created inactive; its secret is in .*undated\.hmac\. The write that sets its expiry and activates it failed[\s\S]*records update --table hmac_secret --sys-id [0-9a-f]{32} -f expires=.*2099-01-02 00:00:00.* -f active=true/);
+  assert.deepEqual([fs.existsSync(undated), writes().at(-2).json().active], [true, 'false']);
+  assert.ok(!said(half).includes(fs.readFileSync(undated, 'utf8')), 'the secret is never printed');
+  // An instance that answers without saving is reported, never as a working secret.
+  s.failPatch = 'ignored';
+  const kept = await run('hmac', 'secret', '--name', 'acme6', '--user', 'acme.integration', '--expires', '2099-01-02', '--secret-file', path.join(dir, 'kept.hmac'), '--yes');
+  assert.deepEqual([kept.exit, kept.data.verified, kept.data.mismatches], [1, false, ['active', 'expires']]);
+  s.failPatch = null;
 
   // A refused insert removes the file; one whose outcome is unknown keeps it and says where it is.
   s.failInsert = 403;
