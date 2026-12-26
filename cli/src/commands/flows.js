@@ -86,7 +86,7 @@ function describeOwned(counts) {
 
 const FLOW_COMMANDS = [
   { name: 'schemas', description: 'Read live trigger catalog and input schemas' },
-  { name: 'catalog-variables [identifier]', description: 'List a catalog item\'s variables for a service_catalog trigger' },
+  { name: 'catalog-variables [identifier]', description: 'List a catalog item\'s variables for a Get Catalog Variables step' },
   { name: 'search <term>', description: 'Search flow names and descriptions; --content reads every definition and searches its text' },
   { name: 'list', description: 'List flows' },
   { name: 'executions', description: 'List flow executions from sys_flow_context; executions show <context> for one run' },
@@ -201,14 +201,20 @@ export function flowsCmd(wrap) {
         })
         .command({
           command: 'catalog-variables [identifier]',
-          describe: 'List a catalog item\'s variables for a service_catalog trigger input',
+          describe: 'List a catalog item\'s variables for a Get Catalog Variables step',
           builder: (y) => y
-            .option('catalog-item', { type: 'string', describe: 'sc_cat_item sys_id used as the trigger\'s template_catalog_item' })
-            .option('scope', { type: 'string', describe: 'Transaction scope sys_id (default: the flow\'s own scope)' }),
+            .option('catalog-item', { type: 'string', describe: 'Catalog item name or sys_id (the step\'s template_catalog_item)' })
+            .option('scope', { type: 'string', describe: 'Transaction scope sys_id (default: the flow\'s own scope)' })
+            .epilogue('Put both values on the step in a flow manifest. Create Catalog Task has the same two inputs;\n'
+              + 'a service_catalog trigger has neither.\n'
+              + '  { "type": "Get Catalog Variables", "inputs": { "requested_item": "{{Service Catalog_1.request_item}}",\n'
+              + '    "template_catalog_item": "<catalog_item>", "catalog_variables": "<catalog_variables_input>" } }\n'
+              + 'Labels, containers and rich text labels hold no answer, so they are named in layout_rows and left\n'
+              + 'out, as in Flow Designer.'),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const catalogItem = argv.catalogItem ?? argv['catalog-item'];
-            if (!String(catalogItem || '').trim()) throw errUsage('--catalog-item <sc_cat_item sys_id> is required; it is the trigger\'s template_catalog_item');
+            if (!String(catalogItem || '').trim()) throw errUsage('--catalog-item <name or sys_id> is required: the catalog item whose variables to list');
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             const record = await resolveRecord(app.sdk, { table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow' });
@@ -216,11 +222,17 @@ export function flowsCmd(wrap) {
             // resolveRecord reads display values; sending `Global` as a
             // transaction scope is not a scope id. Prefer the raw value.
             const rawScope = record?.sys_scope && typeof record.sys_scope === 'object' ? record.sys_scope.value : record?.sys_scope;
-            const scope = argv.scope || rawScope || 'global';
-            const result = await readCatalogItemVariables(app.sdk, app.getEffectiveInstance(), flowId, catalogItem, { scope });
-            app.ok(result, {
-              summary: `${result.count} catalog variable(s) on ${catalogItem}; trigger catalog_variables input: ${result.catalog_variables_input || '(none)'}`,
-            });
+            const flowScope = rawScope || 'global';
+            const item = await resolveRecord(app.sdk, { table: 'sc_cat_item', identifier: catalogItem, matchField: 'name', resource: 'Catalog item', fields: ['sys_id', 'name'], fieldOption: null });
+            const result = await readCatalogItemVariables(app.sdk, app.getEffectiveInstance(), flowId, unwrapSysId(item), { flowScope, scope: argv.scope || flowScope });
+            const name = getStringField(item, 'name') || catalogItem;
+            const summary = result.count
+              ? `${result.count} catalog variable(s) on ${name}; catalog_variables input: ${result.catalog_variables_input}`
+              : `No variables were readable on ${name}: the item has no active ones, or ACLs hide them.`;
+            const lines = [summary, ...result.variables.map(v => `  ${v.name}  ${v.type}${v.mandatory ? ', mandatory' : ''}  ${v.label}`)];
+            if (result.layout_rows.length) lines.push(`Layout only, left out: ${result.layout_rows.join(', ')}`);
+            Object.defineProperty(result, '_formatted', { value: lines.join('\n'), enumerable: false });
+            app.ok(result, { summary });
           }),
         })
         .command({
@@ -725,8 +737,8 @@ export function flowsCmd(wrap) {
               + 'Flow Logic (If/Else If/Else, Try/Catch, For Each, Do the following until,\n'
               + 'Do the following in Parallel, Make a decision, Set Flow Variables, End Flow, Wait for a\n'
               + 'duration of time), error handling, and stage placement (add a stage, or move flow steps onto\n'
-              + 'one with componentIndexes). A service_catalog trigger is created with its\n'
-              + 'template_catalog_item and catalog_variables inputs. A published flow is edited as its working\n'
+              + 'one with componentIndexes). A service_catalog trigger takes no catalog item: put it on a Get\n'
+              + 'Catalog Variables step (see `jsn flows catalog-variables`). A published flow is edited as its working\n'
               + 'definition; the published snapshot and runtime pointers must stay unchanged, and the command\n'
               + 'fails loudly if they do not. A flow without write access is refused before any lock or\n'
               + 'content write, naming the permission. Subflows support inputs/outputs and Assign Subflow Outputs. Never publishes or\n'
