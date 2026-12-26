@@ -1,4 +1,5 @@
 import { unwrapSysId } from './resolve-record.js';
+import { parseEncodedQuery } from './query-parse.js';
 
 const raw = value => String(value?.value ?? value ?? '');
 // Comments, strings and regular expressions. shortcut: a regular expression is seen only after ( , = : ! & or |.
@@ -11,6 +12,8 @@ const blank = text => /^\/[/*]/.test(text) ? ' ' : text[0] === '`' && text.inclu
 const OWN_PARAMETERS = /(\bfunction\s*\w*|\}\s*\)?)\s*\(\s*current\s*,\s*previous\s*\)/g;
 // Called by name only when the rule's Execute function (execute_function) is on, as it is on older shipped rules.
 const CALLED_BY_PLATFORM = /^on(?:Before|After|Async|Display)$/;
+// The field, then capitals holding CHANGE. A value after an operator jsn does not know (numberMATCH_PATCHANGE*) is not one.
+const CHANGE_WORD = /^([a-z\d_.]+)\s*[A-Z]*CHANGE/;
 
 // Names of the functions when the code declares functions and does nothing else.
 function onlyDeclares(code) {
@@ -28,7 +31,8 @@ function onlyDeclares(code) {
 
 /**
  * Warnings for a stored business rule (sys_script) whose script cannot have an
- * effect. Anything that might save `current` elsewhere gets no warning.
+ * effect, or whose condition has a made-up change operator. Anything that might
+ * save `current` elsewhere gets no warning.
  */
 export function businessRuleWarnings(record) {
   const code = raw(record?.script).replace(LITERALS, blank);
@@ -41,6 +45,11 @@ export function businessRuleWarnings(record) {
   const calledByPlatform = raw(record?.execute_function) !== 'false' && names.some(name => CALLED_BY_PLATFORM.test(name));
   if (collection && collection !== 'global' && names.length && !calledByPlatform) {
     warnings.push(`The script only declares ${names.join(', ')}, which the platform does not call, so this rule does nothing by itself. Run the code directly: (function executeRule(current, previous) { ... })(current, previous);`);
+  }
+  // Some rules with such a term run and some do not, so the warning claims neither.
+  for (const term of parseEncodedQuery(raw(record?.filter_condition), { changes: true }).terms) {
+    const field = term.code === 'missing_operator' && CHANGE_WORD.exec(term.clause)?.[1];
+    if (field) warnings.push(`The condition term "${term.clause}" uses an operator ServiceNow does not have. Use ${field}VALCHANGES for any change, or ${field}CHANGESTO<value> or ${field}CHANGESFROM<value> for one value.`);
   }
   return warnings;
 }

@@ -2,7 +2,7 @@
 // A verdict reports what was actually established. "Could not tell" is never
 // rendered as "invalid" or "absent"; reads may proceed, writes never do.
 
-import { parseEncodedQuery, CANONICAL_OPERATORS, operatorSuggestions } from './query-parse.js';
+import { parseEncodedQuery, CANONICAL_OPERATORS, CHANGE_OPERATORS, operatorSuggestions } from './query-parse.js';
 import { readTableMetadata, resolveField, QUERY_METADATA_LIMITS } from './query-metadata.js';
 import { createQueryMetadataCache, DEFAULT_TTL_MS } from './query-cache.js';
 import { errUsageHint } from './errors.js';
@@ -34,15 +34,16 @@ function fieldSuggestions(metadata, table, element) {
 
 // Conditions joined with &, AND or OR instead of ^ or ^OR: the platform reads everything after the operator as one value, so the rest never filters.
 // A URL, assignment or tag before the join (? / = < >), or a join that starts a searched value, is text the caller means to match.
-const JOIN = new RegExp(`(?:\\s*&+\\s*|\\s+((?i:and|or))\\s+)(?=(?:ORDERBY(?:DESC)?([a-z_][a-z0-9_]*)|([a-z_][a-z0-9_]*)(?:\\.[a-z0-9_]+)*(?:${[...CANONICAL_OPERATORS, 'NOTIN', 'NOTLIKE', 'NOTON', 'ON', 'RELATIVE', 'DYNAMIC'].join('|')})))`, 'g');
-function conditionJoin(term, metadata, table) {
+const joinPattern = extra => new RegExp(`(?:\\s*&+\\s*|\\s+((?i:and|or))\\s+)(?=(?:ORDERBY(?:DESC)?([a-z_][a-z0-9_]*)|([a-z_][a-z0-9_]*)(?:\\.[a-z0-9_]+)*(?:${[...CANONICAL_OPERATORS, 'NOTIN', 'NOTLIKE', 'NOTON', 'ON', 'RELATIVE', 'DYNAMIC', ...extra].join('|')})))`, 'g');
+const JOIN = joinPattern([]), CHANGE_JOIN = joinPattern(CHANGE_OPERATORS);
+function conditionJoin(term, metadata, table, changes) {
   const value = term.value ?? '';
   const text = at => at < 0 || /[?/=<>]/.test(value.slice(0, at)) || (at === 0 && !['=', 'ISEMPTY', 'ISNOTEMPTY'].includes(term.operator));
   const amp = !text(value.indexOf('&')), words = !text(value.search(/\s(?:and|or)\s/i));
   if (!amp && !words) return null;
   let field = '', left = false;
   const joiners = [];
-  const corrected = term.raw.replace(JOIN, (found, word, sorted, filtered) => {
+  const corrected = term.raw.replace(changes ? CHANGE_JOIN : JOIN, (found, word, sorted, filtered) => {
     const name = sorted || filtered; if (!(word ? words : amp) || !resolveField(metadata, table, name)) { left ||= Boolean(word); return found; }
     field ||= name; joiners.push(word?.toUpperCase() || '&'); return /^or$/i.test(word) && !sorted ? '^OR' : '^';
   });
@@ -84,10 +85,10 @@ function diagnostic(state, term, reason) {
 /**
  * Validate a user-supplied encoded query.
  * @param {{sdk:object, table:string, query:string, identity?:object,
- *   refresh?:boolean, cache?:object}} options
+ *   refresh?:boolean, cache?:object, changes?:boolean}} options
  */
-export async function validateEncodedQuery({ sdk, table, query, identity = {}, refresh = false, cache } = {}) {
-  const parsed = parseEncodedQuery(query);
+export async function validateEncodedQuery({ sdk, table, query, identity = {}, refresh = false, cache, changes = false } = {}) {
+  const parsed = parseEncodedQuery(query, { changes });
   const metaCache = cache || createQueryMetadataCache({ identity });
   if (!parsed.terms.length && !parsed.diagnostics.length) {
     return { state: 'valid', table, query: parsed.original, diagnostics: [], terms: [], limits: LIMITS };
@@ -163,7 +164,7 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
           state = worse(state, 'unsupported'); continue;
         }
       }
-      const join = conditionJoin(term, metadata, currentTable);
+      const join = conditionJoin(term, metadata, currentTable, changes);
       if (join) {
         state = 'invalid';
         const joiner = join.joiners[0];
@@ -261,12 +262,12 @@ export async function validateReadQuery(app, { table, query, refresh = false } =
   return verdict;
 }
 
-/** Validate the COMPLETE original filter before any instance-record write, or an export the instance would widen. */
-export async function assertWriteQuery(app, { table, query, refresh = false, action = 'Mutation' } = {}) {
-  const local = localQueryFailure(table, query, true);
+/** Validate the COMPLETE original filter before any instance-record write, or an export the instance would widen. `changes` is for a condition the write saves. */
+export async function assertWriteQuery(app, { table, query, refresh = false, action = 'Mutation', changes = false } = {}) {
+  const local = localQueryFailure(table, query, true, changes);
   if (local) throw validationError(local, action);
   if (app.queryValidation?.state === 'valid' && app.queryValidation.table === table && app.queryValidation.query === query) return app.queryValidation;
-  const verdict = await validateEncodedQuery({ sdk: app.sdk, table, query, identity: await authenticatedIdentity(app), refresh });
+  const verdict = await validateEncodedQuery({ sdk: app.sdk, table, query, identity: await authenticatedIdentity(app), refresh, changes });
   if (verdict.state !== 'valid') {
     throw validationError(verdict, action);
   }
@@ -304,8 +305,8 @@ async function authenticatedIdentity(app) {
   } catch { /* identity unknown: persisted entries must not be read */ }
   return identity;
 }
-function localQueryFailure(table, query, filteredWrite = false) {
-  const parsed = parseEncodedQuery(query);
+function localQueryFailure(table, query, filteredWrite = false, changes = false) {
+  const parsed = parseEncodedQuery(query, { changes });
   if (parsed.invalid) return { ...parsed, table, query: parsed.original, state: 'invalid', limits: LIMITS };
   if (filteredWrite && !parsed.terms.some(term => ['clause', 'ambiguous', 'unsupported'].includes(term.kind))) {
     return { state: 'invalid', table, query: parsed.original, limits: LIMITS, diagnostics: [{ code: 'empty_filter', severity: 'error', term: parsed.original,

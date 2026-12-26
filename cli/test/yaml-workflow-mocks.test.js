@@ -185,6 +185,45 @@ test('inbound-email-reply-notification scenario: config persistence, why evidenc
   assert.equal(why.envelope.data.user.user_name, 'fixture');
   assert.equal(why.envelope.data.coverage.active_only, false);
 
+  // create --on saves a change condition byte for byte. ServiceNow rejects one with --event, and a row filter has no earlier version to compare.
+  for (const [element, internal_type, reference] of [['assigned_to', 'reference', 'sys_user'], ['assignment_group', 'reference', 'sys_user_group'], ['state', 'string', ''], ['priority', 'integer', '']]) {
+    mock.add('sys_dictionary', { sys_id: createHash('md5').update(element).digest('hex'), name: 'problem', element, internal_type, reference });
+  }
+  const create = (condition, trigger = ['--on', 'update']) => mock.run(['notifications', 'create', `${RUN} change`, '--table', 'problem', ...trigger, '--condition', condition,
+    '--fields', 'assigned_to', '--subject', 'Changed', '--body', 'Changed', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']);
+  for (const condition of ['assigned_toISEMPTY^assignment_groupVALCHANGES^assignment_groupISNOTEMPTY^EQ', 'stateCHANGESFROMMINING_DATA^stateCHANGESTOON_HOLD^ORstateCHANGESTOERROR^EQ']) {
+    const saved = await create(condition);
+    assert.equal(saved.exit, 0, saved.stdout + saved.stderr);
+    assert.equal(mock.writes().at(-1).json().condition, condition);
+  }
+  const writes = mock.writes().length;
+  for (const [condition, reason] of [
+    ['no_such_fieldVALCHANGES', /"no_such_field" is not visible on problem/],
+    ['stateCHANGESTO6^no_such_fieldCHANGESFROM1', /"no_such_field" is not visible on problem/],
+    ['stateVALCHANGESTO6', /VALCHANGES takes no value/],
+    ['stateCHANGES', /such as VALCHANGES, CHANGESFROM, CHANGESTO/],
+    ['state CHANGESTO 6 AND priority = 1', /"state " is not a valid field path/],
+    ['priority=1&assignment_groupVALCHANGES', /joins conditions with &/],
+  ]) {
+    const refused = await create(condition);
+    assert.equal(refused.exit, 2, condition + refused.stdout);
+    assert.match(`${refused.envelope.error} ${refused.envelope.hint}`, reason);
+  }
+  const event = await create('stateCHANGESTO6', ['--event', 'problem.assigned']);
+  assert.equal(event.exit, 2, event.stdout);
+  assert.match(event.envelope.error, /containing CHANGES .*--event.*--on insert,update/);
+  assert.deepEqual(mock.requestsTo('GET', 'sysevent_register'), []);
+  const filtered = await mock.run(['records', 'delete-many', '--table', 'problem', '--query', 'priority=1^assignment_groupVALCHANGES', '--yes', '--expect-count', '1', '--limit', '1']);
+  assert.equal(filtered.exit, 2, filtered.stdout);
+  assert.match(filtered.envelope.error, /no recognised operator/);
+  const read = await mock.run(['records', 'list', '--table', 'problem', '--query', 'priority=1&assignment_groupVALCHANGES', '--limit', '1']);
+  assert.equal(read.exit, 0, read.stdout);
+  assert.equal(mock.writes().length, writes);
+  mock.add('sysevent_register', { sys_id: createHash('md5').update('problem.assigned').digest('hex'), event_name: 'problem.assigned', table: 'problem' });
+  const ordinary = await create('priority=1', ['--event', 'problem.assigned']);
+  assert.equal(ordinary.exit, 0, ordinary.stdout + ordinary.stderr);
+  assert.equal(mock.writes().at(-1).json().condition, 'priority=1');
+
   const deletes = [
     ['email', 'delete', actionId, '--force', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set'],
     ['records', 'delete', '--table', 'sysevent_email_action', '--sys-id', notificationId, '--force', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set'],
@@ -265,6 +304,24 @@ test('inbound-rest-automation scenario: scripted REST API, business rule, inboun
   assert.equal(ruleShow.envelope.data.name, `Inbound REST ${RUN}`);
   assert.equal(ruleShow.envelope.data.collection, 'incident');
   assert.equal(ruleShow.envelope.data.when, 'before');
+
+  // A made-up change operator is saved as sent and named in a warning. A real operator, and a term jsn cannot read, get none.
+  const conditionWarnings = async (verb, filter_condition, fields = {}) => {
+    const saved = await mock.run(['rules', ...verb, '--data', JSON.stringify({ ...fields, filter_condition }), '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']);
+    assert.equal(saved.exit, 0, saved.stdout + saved.stderr);
+    assert.equal(mock.writes().at(-1).json().filter_condition, filter_condition);
+    return saved.envelope.meta?.warnings;
+  };
+  const noOperator = (term, field) => `The condition term "${term}" uses an operator ServiceNow does not have. Use ${field}VALCHANGES for any change, or ${field}CHANGESTO<value> or ${field}CHANGESFROM<value> for one value.`;
+  assert.deepEqual(await conditionWarnings(['create'], 'state=6^stateCHANGES^EQ', { name: `Condition ${RUN}`, collection: 'incident', when: 'after' }), [noOperator('stateCHANGES', 'state')]);
+  assert.deepEqual(await conditionWarnings(['update', ruleId], 'active=true^caller_id.vipHASCHANGED^ORpriority CHANGES FROM 1^NQu_date_2CHANGES^EQ'),
+    [noOperator('caller_id.vipHASCHANGED', 'caller_id.vip'), noOperator('priority CHANGES FROM 1', 'priority'), noOperator('u_date_2CHANGES', 'u_date_2')]);
+  for (const condition of [
+    'stateVALCHANGES^ORpriorityCHANGESTO1^NQstateCHANGESFROM6^assigned_toISEMPTY^EQ',
+    'numberMATCH_PATCHANGE*^end_dateMORETHANstart_date@hour@before@0^caller_idDYNAMIC90d1921e5f510100a9ad2572f2b477fe^opened_by=javascript:gs.getUserID()^EQ',
+    '\nstateVALCHANGES^short_descriptionLIKECHANGES^correlation_id=^EQ',
+    '',
+  ]) assert.equal(await conditionWarnings(['update', ruleId], condition), undefined, condition);
 
   const inbound = await mock.run(['rest', `${API_BASE}/incident`, '--method', 'POST', '--data',
     JSON.stringify({ short_description: RUN, description: 'pending' }),

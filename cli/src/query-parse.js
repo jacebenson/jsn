@@ -13,7 +13,9 @@ const WORD = ['ISNOTEMPTY', 'INSTANCEOF', 'STARTSWITH', 'ENDSWITH',
 const CANONICAL = new Set([...SYMBOLIC, ...WORD]);
 // Spellings the platform does not know: it drops the condition, so every row matches.
 const IGNORED = { NOTLIKE: 'NOT LIKE', NOTIN: 'NOT IN' };
-const NO_VALUE = new Set(['ISEMPTY', 'ISNOTEMPTY']);
+// Compare a record with its version before the save, so only a condition saved on a record can use them.
+export const CHANGE_OPERATORS = Object.freeze(['VALCHANGES', 'CHANGESFROM', 'CHANGESTO']);
+const NO_VALUE = new Set(['ISEMPTY', 'ISNOTEMPTY', 'VALCHANGES']);
 const CONNECTOR = /^(OR(?!DERBY)|NQ|EQ|AND)/;
 // DYNAMIC takes a dynamic filter option's sys_id; IN_HIERARCHY_DYNAMIC a hierarchy's and an option's,
 // joined by @. The instance answers any other value with no rows, not an error. Legacy ids are alphanumeric.
@@ -81,7 +83,7 @@ function splitClauses(query) {
   return clauses;
 }
 
-function findOperator(clause) {
+function findOperator(clause, changes) {
   let symbol = -1;
   for (let i = 0; i < clause.length && symbol < 0; i++) {
     for (const op of SYMBOLIC) {
@@ -90,7 +92,7 @@ function findOperator(clause) {
   }
   let word = -1;
   let wordOp = '';
-  for (const op of [...WORD, ...Object.keys(IGNORED)]) {
+  for (const op of [...WORD, ...Object.keys(IGNORED), ...(changes ? CHANGE_OPERATORS : [])]) {
     for (let i = 1; i + op.length <= clause.length; i++) {
       const token = clause.slice(i, i + op.length);
       if (token !== op) continue; // canonical uppercase only: `caller_in` stays a field
@@ -137,11 +139,11 @@ function truncationDiagnostic(terms) {
 }
 
 /**
- * Parse an encoded query.
+ * Parse an encoded query. `changes` also reads the change operators of a saved condition.
  * @returns {{original: string, terms: object[], diagnostics: object[],
  *   unsupported: boolean, invalid: boolean}}
  */
-export function parseEncodedQuery(query) {
+export function parseEncodedQuery(query, { changes = false } = {}) {
   const original = typeof query === 'string' ? query : '';
   const terms = [];
   const diagnostics = [];
@@ -178,7 +180,8 @@ export function parseEncodedQuery(query) {
     }
 
     // Before the dynamic check: a capital value such as PRODUCTION holds ON.
-    const found = findOperator(clause);
+    const found = findOperator(clause, changes);
+    const change = CHANGE_OPERATORS.includes(found?.operator);
     if (IGNORED[found?.operator]) {
       terms.push({ kind: 'invalid', raw: rawClause, connector, code: 'invalid_operator', field: found.field.trim(), operator: found.operator });
       diagnostics.push({ code: 'invalid_operator', severity: 'error', term: rawClause, field: found.field.trim(),
@@ -202,7 +205,7 @@ export function parseEncodedQuery(query) {
 
     if (/^(?:javascript|js):/i.test(clause) || /(?:javascript|js):/i.test(clause)
       || /^(?:RLQUERY|ENDRLQUERY|GROUPBY|HAVING)/.test(clause)
-      || /(?:NOTON|ON|RELATIVE[A-Z]*|DYNAMIC)/.test(clause.split(/[=!<>]/, 1)[0])) {
+      || /(?:NOTON|ON|RELATIVE[A-Z]*|DYNAMIC)/.test(change ? found.field : clause.split(/[=!<>]/, 1)[0])) {
       terms.push({ kind: 'unsupported', raw: rawClause, connector, reason: 'dynamic_script' });
       diagnostics.push({ code: 'unsupported_dynamic_query', severity: 'warning', term: rawClause,
         message: 'This term uses platform dynamic/script syntax, which jsn does not evaluate.',
@@ -211,8 +214,9 @@ export function parseEncodedQuery(query) {
     }
 
     if (!found) {
-      const suggestions = closestOperators(clause);
-      terms.push({ kind: 'ambiguous', raw: rawClause, clause, connector, code: 'missing_operator', field: clause });
+      const misspelt = changes && clause.includes('CHANGE');
+      const suggestions = misspelt ? CHANGE_OPERATORS : closestOperators(clause);
+      terms.push({ kind: misspelt ? 'invalid' : 'ambiguous', raw: rawClause, clause, connector, code: 'missing_operator', field: clause });
       diagnostics.push({ code: 'missing_operator', severity: 'warning', term: rawClause,
         message: `"${rawClause}" has no recognised operator.`,
         ...(suggestions.length ? { suggestions } : {}),
@@ -220,7 +224,7 @@ export function parseEncodedQuery(query) {
       continue;
     }
 
-    const field = found.field.trim();
+    const field = change ? found.field : found.field.trim();
     if (!field) {
       terms.push({ kind: 'invalid', raw: rawClause, connector, code: 'empty_field', operator: found.operator });
       diagnostics.push({ code: 'empty_field', severity: 'error', term: rawClause,
@@ -232,6 +236,13 @@ export function parseEncodedQuery(query) {
       diagnostics.push({ code: 'invalid_field_syntax', severity: 'error', term: rawClause,
         message: `"${field}" is not a valid field path.`,
         hint: 'Field paths contain letters, numbers, underscores and dots (for reference walks).' });
+      continue;
+    }
+    if (found.operator === 'VALCHANGES' && found.value) {
+      terms.push({ kind: 'invalid', raw: rawClause, connector, code: 'unexpected_value', field, operator: found.operator });
+      diagnostics.push({ code: 'unexpected_value', severity: 'error', term: rawClause, field,
+        message: `"${rawClause}" has text after VALCHANGES, but VALCHANGES takes no value.`,
+        hint: `Use ${field}VALCHANGES for any change, ${field}CHANGESTO<value> or ${field}CHANGESFROM<value> for one, and join conditions with ^.` });
       continue;
     }
     if (!NO_VALUE.has(found.operator) && found.value === '') {
