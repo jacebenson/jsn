@@ -107,7 +107,7 @@ import { AppError } from './errors.js';
 import { extractRecordSource, hasCode, recordSymbolName, topLevelDeclarations } from './app-record-js.js';
 import { childInheritedFields, childPlacement, projectRecords } from './app-install-unit.js';
 import {
-  CLEANUP_EXTENSION, cleanupKey, cleanupScopeProblem, isCleanupFile, parseCleanupQuery,
+  CLEANUP_EXTENSION, cleanupAnchorTerms, cleanupKey, cleanupScopeProblem, isCleanupFile, parseCleanupQuery,
 } from './app-cleanup.js';
 
 export const APP_PROJECT_VERSION = 1;
@@ -466,6 +466,10 @@ export function validateAppProject(dir = '.') {
   for (const record of projectRecords(project)) {
     liveByIdentity.set(`${record.table}\u0000${record.sys_id}`, record);
   }
+  // The build also ships a deleted record's cleanup, in its DELETE member.
+  for (const tombstone of project.tombstones) {
+    liveByIdentity.set(`${tombstone.table}\u0000${tombstone.sys_id}`, { ...tombstone, deleted: true });
+  }
   const seenCleanups = new Map();
   for (const pending of pendingCleanups) {
     const cleanup = validateCleanup({ ...pending, root, errors, liveByIdentity, seenCleanups, grouping: project.grouping });
@@ -815,14 +819,22 @@ function validateCleanup({ root, table, tableDir, file, errors, liveByIdentity, 
     } else {
       anchor = liveByIdentity.get(`${anchorTable}\u0000${anchorSysId}`) ?? null;
       if (!anchor) {
-        errors.push(`${display}: anchor ${anchorTable}/${anchorSysId} is not a live record in this project; ` +
-          'a cleanup must belong to a record the build ships');
+        errors.push(`${display}: anchor ${anchorTable}/${anchorSysId} is not a record this project ships or deletes; ` +
+          'a cleanup must belong to one of them');
       }
     }
   }
   if (anchor && parsed.ok) {
     const problem = cleanupScopeProblem(anchor, table, parsed.terms, grouping);
     if (problem) errors.push(`${display}: ${problem}`);
+    // A deletion ships after every live record, so its cleanup would remove a row this build has just written.
+    const terms = !problem && anchor.deleted ? cleanupAnchorTerms(anchor, table, raw.query, grouping) : null;
+    const cleared = terms && [...liveByIdentity.values()].find(record => record.table === table && !record.deleted
+      && !parsed.keep.includes(record.sys_id) && terms.every(term => String(record.fields?.[term.field] ?? '') === term.value));
+    if (cleared) {
+      errors.push(`${display}: the project deletes ${anchorTable}/${anchorSysId} but still holds a ${table} row that belongs to it `
+        + `(${cleared.sys_id}); remove that row, or remove the deletion`);
+    }
   }
   if (typeof raw.query === 'string' && raw.query.trim()) {
     const key = cleanupKey(table, raw.query);
