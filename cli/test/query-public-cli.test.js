@@ -214,6 +214,14 @@ try {
   const unverified = ['records', 'list', '--table', 'incident', '--query', 'nameONtoday', '--no-count'];
   const extracted = await execute(process.execPath, [cli, '--profile', 'selected', ...unverified, '--get', 'data.query_validation.state'], { cwd: directory, env, timeout: 20000 });
   assert.equal(JSON.parse(extracted.stdout), 'unsupported');
+  assert.doesNotMatch(extracted.stderr, /Warning: Query validation/, 'the validation itself was extracted');
+  const hidden = await execute(process.execPath, [cli, '--profile', 'selected', 'records', 'list', '--table', 'incident', '--query', 'nosuchfield=1', '--no-count', '--get', 'data.records'], { cwd: directory, env, timeout: 20000 });
+  assert.equal(JSON.parse(hidden.stdout).length, 1, 'the read still answers');
+  assert.match(hidden.stderr, /Warning: Query validation incomplete/, 'and says its filter was not verified');
+  const saved = await execute(process.execPath, [cli, '--profile', 'selected', 'records', 'list', '--table', 'incident', '--query', 'nosuchfield=1', '--no-count', '--get', 'data.records', '--out', path.join(directory, 'rows.json')], { cwd: directory, env, timeout: 20000 });
+  assert.match(JSON.parse(saved.stdout).data.warnings.join('\n'), /Query validation incomplete/, 'a saved extraction says it in its summary');
+  const checked = await execute(process.execPath, [cli, '--profile', 'selected', 'records', 'list', '--table', 'incident', '--query', 'name=fixture', '--no-count', '--get', 'data.records'], { cwd: directory, env, timeout: 20000 });
+  assert.doesNotMatch(checked.stderr, /Warning:/, 'a verified filter prints nothing');
   const human = await execute(process.execPath, [cli, '--profile', 'selected', ...unverified, '--format', 'markdown'], { cwd: directory, env, timeout: 20000 });
   assert.match(human.stderr, /Warning: Query validation unsupported/);
 } finally {
