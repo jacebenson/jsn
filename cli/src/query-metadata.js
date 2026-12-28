@@ -187,6 +187,13 @@ export async function readTableMetadata(sdk, table, { maxDepth = MAX_DEPTH, limi
     complete: state === 'observed', source: 'table-api', total: dictionary.total, ...(hidden ? { hidden } : {}) };
 }
 
+/** Whether a table can be text searched. A child inherits its parent's text index. Null when that could not be read. */
+export async function readTextIndex(sdk, hierarchy) {
+  const query = `nameIN${hierarchy.join(',')}^internal_type=collection^text_index=true`;
+  const result = await readList(sdk, 'sys_dictionary', params(query, 'name', 1));
+  return result.rows ? result.rows.length > 0 || result.total > 0 : null;
+}
+
 /** Resolve one field through the dictionary, marking where it was inherited. */
 export function resolveField(metadata, table, element) {
   const owners = metadata.hierarchy?.length ? metadata.hierarchy : [table];
