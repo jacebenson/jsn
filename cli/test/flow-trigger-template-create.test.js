@@ -689,13 +689,13 @@ test('flows update accepts what flows export prints, writes nothing when it is u
   flow.status = 'draft';
   flow.flowLogicInstances.push({ id: sysId('nested else'), uiUniqueIdentifier: 'f0000000-0000-4000-8000-000000000006', order: '4', name: 'Else', parent: step(2).uiUniqueIdentifier, flowLogicDefinition: { name: 'Else' }, inputs: [] });
   const uncompiled = await publish(flow.id);
-  assert.match(uncompiled.text, /Flow snapshot failed for \w+: Unsupported flowLogic type: ELSE\. Nothing new was published; an earlier published version, if there is one, keeps running\./);
+  assert.match(uncompiled.text, /Flow snapshot failed for \w+: Unsupported flowLogic type: ELSE\. Nothing new was published; an earlier published version, if there is one, is unchanged\./);
   assert.deepEqual([uncompiled.code !== 0, uncompiled.writes, state.versions.length], [true, ['snapshot'], versions]);
   flow.flowLogicInstances.pop();
   Object.defineProperty(flow, 'status', { enumerable: true, get: () => 'draft', set: () => {} });
   const stayed = await publish(flow.id);
   assert.match(stayed.text, /Flow \w+ is still a draft after publishing/);
-  assert.notEqual(stayed.code, 0);
+  assert.deepEqual([stayed.code !== 0, stayed.writes], [true, ['snapshot', 'create_version']]);
 }));
 
 test('flows update finds a step by its order or exported name, keeps what is left out, and refuses the rest before any write', () => withRoundTrip(async ({ run, update, state, flow, exported, manifest }) => {
