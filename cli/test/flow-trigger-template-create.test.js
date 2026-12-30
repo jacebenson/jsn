@@ -692,6 +692,8 @@ test('flows update accepts what flows export prints, writes nothing when it is u
   assert.match(uncompiled.text, /Flow snapshot failed for \w+: Unsupported flowLogic type: ELSE\. Nothing new was published; an earlier published version, if there is one, is unchanged\./);
   assert.deepEqual([uncompiled.code !== 0, uncompiled.writes, state.versions.length], [true, ['snapshot'], versions]);
   flow.flowLogicInstances.pop();
+  const corrected = await publish(flow.id);
+  assert.deepEqual([corrected.code, corrected.writes], [0, ['snapshot', 'create_version']], corrected.text);
   Object.defineProperty(flow, 'status', { enumerable: true, get: () => 'draft', set: () => {} });
   const stayed = await publish(flow.id);
   assert.match(stayed.text, /Flow \w+ is still a draft after publishing/);
