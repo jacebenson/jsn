@@ -435,6 +435,7 @@ test('flows create refuses what will not resolve before any write and says what 
   const twin = { sys_id: sysId('second email'), name: 'Send Email', internal_name: 'send_email', sys_scope: { value: 'x', display_value: 'Mail app' }, active: 'true' };
   const trigger = { type: 'record_create', table: 'incident' };
   const create = { order: 1, type: 'Create Record', inputs: { table_name: 'problem' } };
+  const condition = '{{step_1.record}}ISNOTEMPTY';
   const using = value => [create, { order: 2, type: 'Update Record', inputs: { record: value } }];
   const when = condition => ({ actions: [create], logic: [{ order: 2, type: 'If', condition }] });
   const cases = [
@@ -449,6 +450,11 @@ test('flows create refuses what will not resolve before any write and says what 
     [when('{{Created_1.current.number}}STARTSWITHINC'), /\{\{Created_1\.current\.number}}STARTSWITHINC.* LIKE, NOT LIKE/],
     [when('{{step_1.record}}ISNOTEMPTY^ORpriority=1'), /will not resolve at "priority=1"/],
     [when("{{step_1.table_name}}=='problem'"), /will not resolve/],
+    // An Else goes beside its If. Saved inside it, the flow does not compile when it is published.
+    ...['Else', 'Else If'].map(type => [{ actions: [create], logic: [{ order: 2, type: 'If', condition }, { order: 3, type, parentOrder: 2, ...(type === 'Else' ? {} : { condition }) }] }, new RegExp(`${type} at order 3 is inside the If at order 2.*leave parentOrder out\\. No content write attempted`)]),
+    [{ actions: [create], logic: [{ order: 2, type: 'If', condition }, { order: 3, type: 'If', condition, parentOrder: 2 }, { order: 4, type: 'Else', parentOrder: 3 }] }, /Else at order 4 is inside the If at order 3.*set parentOrder to 2, the parent of that If\. No content write attempted/],
+    [{ actions: [create], logic: [{ order: 2, type: 'If', condition }, { order: 3, type: 'Else If', condition }, { order: 4, type: 'Else', parentOrder: 3 }] }, /Else at order 4 is inside the Else If at order 3.*leave parentOrder out/],
+    [{ actions: [create], logic: [{ order: 2, type: 'If', condition }, { order: 3, type: 'Else', parentOrder: 2 }, { order: 4, type: 'If', condition, parentOrder: 2 }] }, /Else at order 3 is inside the If at order 2/],
     [when('{{step_1.table_name}}=problem && {{step_1.record}}ISNOTEMPTY'), /will not resolve/],
     [{ actions: [{ type: 'Send Email' }] }, new RegExp(`names 2 action types.*${actionTypeId('Send Email')} \\(send_email, scope Global\\); ${twin.sys_id} \\(send_email, scope Mail app\\)`)],
     [{ trigger: { type: 'record_create', table: 'incident', inputs: { tabel: 'x' } } }, /Trigger input "tabel" is not declared/],
@@ -768,6 +774,7 @@ test('flows update finds a step by its order or exported name, keeps what is lef
     [{ logic: [{ order: 2, condition: '{{step_1.status}} is x' }] }, /will not resolve/],
     [{ logic: [{ order: 2, type: 'Else If', label: 'x' }] }, /says order 2 is "Else If", but it is 2 If/],
     [{ logic: [{ order: 2, inputs: { nope: 'x' } }] }, /has no input "nope"; it has condition/],
+    [{ logic: [{ order: 8, type: 'Else', parentOrder: 2 }] }, /Else at order 8 is inside the If at order 2.*leave parentOrder out\. No content write attempted/],
     [{ logic: [{ order: 5, values: { counter: '2' } }] }, /changes the values of 5 Set Flow Variables.*deleteSteps/],
     [{ ...manifest, name: 'Renamed' }, /does not change a flow's name \("Round trip" to "Renamed"\)/],
     [{ ...manifest, runAs: 'user' }, /does not change a flow's runAs \("system" to "user"\); change it with jsn flows settings \w{32} --run-as user/],
@@ -808,6 +815,21 @@ test('flows update finds a step by its order or exported name, keeps what is lef
   // A business calendar condition has no table to be checked against, so it is saved as written.
   Object.assign(started, { type: 'recurrence', inputs: [{ ...started.inputs[1], name: 'business_calendar_condition' }] });
   await applies({ trigger: { inputs: { business_calendar_condition: 'typeVALCHANGES' } } }, () => assert.equal(started.inputs[0].value, 'typeVALCHANGES'));
+
+  // An Else beside its If is saved where it was put, also when both are inside another If.
+  const branches = [
+    { order: 20, type: 'If', condition: '{{step_1.status}}=a' },
+    { order: 21, type: 'If', parentOrder: 20, condition: '{{step_1.status}}=b' }, { order: 22, type: 'Else If', parentOrder: 20, condition: '{{step_1.status}}=c' }, { order: 23, type: 'Else', parentOrder: 20 },
+    { order: 24, type: 'Else' },
+  ];
+  await applies({ logic: branches }, () => assert.deepEqual([22, 23, 24].map(order => step(order).parent || ''), [step(20).uiUniqueIdentifier, step(20).uiUniqueIdentifier, '']));
+  const inside = await update({ logic: [{ order: 24, type: 'Else', parentOrder: 2 }] });
+  assert.match(inside.text, /Else at order 24 is inside the If at order 2.*leave parentOrder out/);
+  assert.deepEqual(inside.writes, []);
+  // One saved there before still takes an edit to another step.
+  Object.assign(step(24), { parent: step(2).uiUniqueIdentifier, parentUiId: step(2).uiUniqueIdentifier });
+  await applies({ logic: [{ order: 20, condition: '{{step_1.status}}=d' }] }, () => {});
+  await applies({ deleteSteps: [20, 21, 22, 23, 24] }, () => {});
 
   // The same export also makes a second flow, since its pills name steps by order.
   const copy = await run('create', '--json', '--data', exported.replaceAll('"Round trip"', '"Copied"'));

@@ -2132,6 +2132,9 @@ function validateFinalStepPlan(before, actionInserts, actionUpdates, actionDelet
   const byUi = new Map(steps.map(s => [stringValue(s.uiUniqueIdentifier || s.ui_unique_identifier), s]));
   const paired = new Set();
   const parentOf = s => stringValue(s.parentUiId || s.parent);
+  // Only a step this change adds or moves: a flow saved with a misplaced Else still takes its other edits.
+  const placed = new Set([...logicInserts, ...logicUpdates.filter(u => u.parentUiId !== undefined)].map(s => s.uiUniqueIdentifier));
+  const { if: ifLogic, 'else if': elseIfLogic, else: elseLogic } = FLOW_LOGIC_DEFINITIONS;
   for (const step of steps) {
     if (step.parent && step.parentUiId && step.parent !== step.parentUiId) throw new Error('Conflicting final parent aliases');
     const seen = new Set([stringValue(step.uiUniqueIdentifier || step.ui_unique_identifier)]);
@@ -2139,6 +2142,13 @@ function validateFinalStepPlan(before, actionInserts, actionUpdates, actionDelet
     while (parent && byUi.has(parent)) {
       if (seen.has(parent)) throw new Error('Cyclic final parent links');
       seen.add(parent); parent = parentOf(byUi.get(parent));
+    }
+    // An Else or Else If goes beside its If. One saved inside it, with no If of its own before it there, does not compile when the flow is published.
+    const branch = placed.has(step.uiUniqueIdentifier) && [elseIfLogic, elseLogic].find(logic => logic.id === step.definitionId);
+    const block = branch && byUi.get(parentOf(step)), blockLogic = block && [ifLogic, elseIfLogic].find(logic => logic.id === block.definitionId);
+    if (blockLogic && !steps.some(s => s.definitionId === ifLogic.id && parentOf(s) === parentOf(step) && Number(s.order) < Number(step.order))) {
+      const outer = byUi.get(parentOf(block));
+      throw new Error(`${branch.name} at order ${step.order} is inside the ${blockLogic.name} at order ${block.order}, and it goes beside it: ${outer ? `set parentOrder to ${outer.order}, the parent of that ${blockLogic.name}` : 'leave parentOrder out'}. No content write attempted.`);
     }
     const catchType = { '35d60003e6022010a5e40cdd1254dd21': '07223332de022010ec58424b73829721', '35d60003e6022010a5e40cdd1254dd23': 'e9060aa2c3013010ace8b740ad40dd51' }[step.definitionId];
     if (!catchType) continue;
