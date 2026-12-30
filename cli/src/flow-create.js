@@ -2135,6 +2135,8 @@ function validateFinalStepPlan(before, actionInserts, actionUpdates, actionDelet
   // Only a step this change adds or moves: a flow saved with a misplaced Else still takes its other edits.
   const placed = new Set([...logicInserts, ...logicUpdates.filter(u => u.parentUiId !== undefined)].map(s => s.uiUniqueIdentifier));
   const { if: ifLogic, 'else if': elseIfLogic, else: elseLogic } = FLOW_LOGIC_DEFINITIONS;
+  const branchable = s => [ifLogic, elseIfLogic].find(logic => logic.id === s.definitionId);
+  const orderOf = s => Number(String(s.order).split('➛').at(-1));
   for (const step of steps) {
     if (step.parent && step.parentUiId && step.parent !== step.parentUiId) throw new Error('Conflicting final parent aliases');
     const seen = new Set([stringValue(step.uiUniqueIdentifier || step.ui_unique_identifier)]);
@@ -2143,12 +2145,16 @@ function validateFinalStepPlan(before, actionInserts, actionUpdates, actionDelet
       if (seen.has(parent)) throw new Error('Cyclic final parent links');
       seen.add(parent); parent = parentOf(byUi.get(parent));
     }
-    // An Else or Else If goes beside its If. One saved inside it, with no If of its own before it there, does not compile when the flow is published.
+    // An Else or Else If comes straight after its If or Else If, under the same parent. One saved inside its If does not compile when the flow is published.
     const branch = placed.has(step.uiUniqueIdentifier) && [elseIfLogic, elseLogic].find(logic => logic.id === step.definitionId);
-    const block = branch && byUi.get(parentOf(step)), blockLogic = block && [ifLogic, elseIfLogic].find(logic => logic.id === block.definitionId);
-    if (blockLogic && !steps.some(s => s.definitionId === ifLogic.id && parentOf(s) === parentOf(step) && Number(s.order) < Number(step.order))) {
-      const outer = byUi.get(parentOf(block));
-      throw new Error(`${branch.name} at order ${step.order} is inside the ${blockLogic.name} at order ${block.order}, and it goes beside it: ${outer ? `set parentOrder to ${outer.order}, the parent of that ${blockLogic.name}` : 'leave parentOrder out'}. No content write attempted.`);
+    const block = branch && byUi.get(parentOf(step)), blockLogic = block && branchable(block);
+    if (blockLogic) {
+      const previous = steps.filter(s => parentOf(s) === parentOf(step) && orderOf(s) < orderOf(step)).sort((a, b) => orderOf(b) - orderOf(a))[0];
+      if (!previous || !branchable(previous)) {
+        // The Try that errorHandling adds takes in every top-level step by itself; a saved one is named by its order, "0".
+        const outer = byUi.get(parentOf(block)), named = outer && !(orderOf(outer) === 0 && logicInserts.some(s => s.uiUniqueIdentifier === outer.uiUniqueIdentifier));
+        throw new Error(`${branch.name} at order ${step.order} is inside the ${blockLogic.name} at order ${block.order}, with no If or Else If just before it there. To put it beside that ${blockLogic.name}, ${named ? `set parentOrder to ${orderOf(outer) === 0 ? '"0"' : outer.order}` : 'leave parentOrder out'}. No content write attempted.`);
+      }
     }
     const catchType = { '35d60003e6022010a5e40cdd1254dd21': '07223332de022010ec58424b73829721', '35d60003e6022010a5e40cdd1254dd23': 'e9060aa2c3013010ace8b740ad40dd51' }[step.definitionId];
     if (!catchType) continue;

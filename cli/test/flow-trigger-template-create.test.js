@@ -452,9 +452,13 @@ test('flows create refuses what will not resolve before any write and says what 
     [when("{{step_1.table_name}}=='problem'"), /will not resolve/],
     // An Else goes beside its If. Saved inside it, the flow does not compile when it is published.
     ...['Else', 'Else If'].map(type => [{ actions: [create], logic: [{ order: 2, type: 'If', condition }, { order: 3, type, parentOrder: 2, ...(type === 'Else' ? {} : { condition }) }] }, new RegExp(`${type} at order 3 is inside the If at order 2.*leave parentOrder out\\. No content write attempted`)]),
-    [{ actions: [create], logic: [{ order: 2, type: 'If', condition }, { order: 3, type: 'If', condition, parentOrder: 2 }, { order: 4, type: 'Else', parentOrder: 3 }] }, /Else at order 4 is inside the If at order 3.*set parentOrder to 2, the parent of that If\. No content write attempted/],
+    [{ actions: [create], logic: [{ order: 2, type: 'If', condition }, { order: 3, type: 'If', condition, parentOrder: 2 }, { order: 4, type: 'Else', parentOrder: 3 }] }, /Else at order 4 is inside the If at order 3.*set parentOrder to 2\. No content write attempted/],
     [{ actions: [create], logic: [{ order: 2, type: 'If', condition }, { order: 3, type: 'Else If', condition }, { order: 4, type: 'Else', parentOrder: 3 }] }, /Else at order 4 is inside the Else If at order 3.*leave parentOrder out/],
     [{ actions: [create], logic: [{ order: 2, type: 'If', condition }, { order: 3, type: 'Else', parentOrder: 2 }, { order: 4, type: 'If', condition, parentOrder: 2 }] }, /Else at order 3 is inside the If at order 2/],
+    // Another If in the block takes only the Else straight after it.
+    [{ actions: [create], logic: [{ order: 2, type: 'If', condition }, { order: 3, type: 'If', condition, parentOrder: 2 }, { order: 4, type: 'Else', parentOrder: 2 }, { order: 5, type: 'Else', parentOrder: 2 }] }, /Else at order 5 is inside the If at order 2.*leave parentOrder out/],
+    [{ actions: [create, { ...create, order: 4, parentOrder: 2 }], logic: [{ order: 2, type: 'If', condition }, { order: 3, type: 'If', condition, parentOrder: 2 }, { order: 5, type: 'Else', parentOrder: 2 }] }, /Else at order 5 is inside the If at order 2.*leave parentOrder out/],
+    [{ actions: [create], logic: [{ order: 2, type: 'If', condition }, { order: 3, type: 'Else', parentOrder: 2 }], errorHandling: { actions: [{ type: 'Create Record', inputs: { table_name: 'problem' } }] } }, /Else at order 3 is inside the If at order 2.*leave parentOrder out/],
     [when('{{step_1.table_name}}=problem && {{step_1.record}}ISNOTEMPTY'), /will not resolve/],
     [{ actions: [{ type: 'Send Email' }] }, new RegExp(`names 2 action types.*${actionTypeId('Send Email')} \\(send_email, scope Global\\); ${twin.sys_id} \\(send_email, scope Mail app\\)`)],
     [{ trigger: { type: 'record_create', table: 'incident', inputs: { tabel: 'x' } } }, /Trigger input "tabel" is not declared/],
@@ -829,6 +833,11 @@ test('flows update finds a step by its order or exported name, keeps what is lef
   // One saved there before still takes an edit to another step.
   Object.assign(step(24), { parent: step(2).uiUniqueIdentifier, parentUiId: step(2).uiUniqueIdentifier });
   await applies({ logic: [{ order: 20, condition: '{{step_1.status}}=d' }] }, () => {});
+  // A nested step can be saved with its block's order in front of its own.
+  const elseIf = step(22);
+  elseIf.order = '20➛22';
+  assert.equal((await update({ deleteSteps: [23], logic: [{ ...branches[3], order: 25 }] }, '--preview')).code, 0);
+  elseIf.order = '22';
   await applies({ deleteSteps: [20, 21, 22, 23, 24] }, () => {});
 
   // The same export also makes a second flow, since its pills name steps by order.
@@ -858,4 +867,11 @@ test('flows update finds a step by its order or exported name, keeps what is lef
   assert.equal((await switched(true)).unchanged, true);
   assert.equal((await switched(false)).changes.length, 1);
   assert.equal(pills(handled.at('Top Level Catch')).enabled, '0');
+  // In a flow that has its error handler, the top-level steps are inside the Try at order 0, and an Else goes there too.
+  const under = parentOrder => run('update', 'Handled', '--force', '--json', '--data', JSON.stringify({ logic: [{ order: 30, type: 'If', parentOrder: '0', condition: '{{step_1.status}}=a' }, { order: 31, type: 'Else', parentOrder }] }));
+  const nested = await under(30);
+  assert.match(nested.stdout + nested.stderr, /Else at order 31 is inside the If at order 30.*set parentOrder to \W+0\W+ No content write attempted/);
+  assert.equal(handled.at(30), undefined);
+  const beside = await under('0');
+  assert.deepEqual([beside.code, handled.at(31)?.parent], [0, handled.outer], beside.stdout + beside.stderr);
 }));
