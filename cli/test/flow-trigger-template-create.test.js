@@ -834,10 +834,11 @@ test('flows update finds a step by its order or exported name, keeps what is lef
   Object.assign(step(24), { parent: step(2).uiUniqueIdentifier, parentUiId: step(2).uiUniqueIdentifier });
   await applies({ logic: [{ order: 20, condition: '{{step_1.status}}=d' }] }, () => {});
   // A nested step can be saved with its block's order in front of its own.
-  const elseIf = step(22);
-  elseIf.order = '20➛22';
-  assert.equal((await update({ deleteSteps: [23], logic: [{ ...branches[3], order: 25 }] }, '--preview')).code, 0);
-  elseIf.order = '22';
+  const before = [21, 22].map(order => step(order));
+  for (const branch of before) branch.order = `20➛${branch.order}`;
+  const after = await update({ deleteSteps: [23], logic: [{ ...branches[3], order: 25 }] }, '--preview');
+  assert.equal(after.code, 0, after.text);
+  for (const branch of before) branch.order = branch.order.split('➛')[1];
   await applies({ deleteSteps: [20, 21, 22, 23, 24] }, () => {});
 
   // The same export also makes a second flow, since its pills name steps by order.
