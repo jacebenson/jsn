@@ -169,7 +169,7 @@ export function flowDesignerServer({ fail = () => null, patchEditor = 'self', ex
     const orphan = logic.find(step => /^Else/.test(step.flowLogicDefinition.name) && !logic.some(other => /^If/.test(other.flowLogicDefinition.name) && (other.parent || '') === (step.parent || '') && Number(other.order) < Number(step.order)));
     const errorMessage = orphan && `Unsupported flowLogic type: ${orphan.flowLogicDefinition.name.toUpperCase()}`;
     if (!orphan) Object.assign(flow, { status: 'published', active: true, snapshot: { sys_id: sysId(`snapshot ${flow.id}`), run_as: flow.runAs } });
-    return { result: { data: { id: flow.id, name: flow.name, status: flow.status, active: flow.active, ...(orphan ? { errorMessage, flowError: { message: errorMessage } } : {}) }, errorMessage: '', errorCode: 0, integrationsPluginActive: false } };
+    return { result: { data: { id: flow.id, name: flow.name, status: flow.status, active: flow.active, ...(orphan ? { errorMessage, flowError: { message: errorMessage } } : { errorMessage: flow.errorMessage }) }, errorMessage: '', errorCode: 0, integrationsPluginActive: false } };
   };
 
   const blankFlow = properties => ({
