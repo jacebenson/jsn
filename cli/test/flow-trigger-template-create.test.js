@@ -856,6 +856,14 @@ test('flows update finds a step by its order or exported name, keeps what is lef
   };
   const moved = await guard('Moved', { logic: [{ order: 2, condition: '{{step_1.status}}=found' }], subflows: [{ order: 4, parentOrder: 2 }], deleteSteps: [6] });
   assert.deepEqual([1, 2, 4, 6].map(order => moved.at(order)?.parent), [moved.outer, moved.outer, moved.at(2).uiUniqueIdentifier, undefined]);
+  // In a flow that has its error handler, the top-level steps are inside the Try at order 0, and an Else goes there too.
+  const branched = await guard('Branched', {});
+  const under = parentOrder => run('update', 'Branched', '--force', '--json', '--data', JSON.stringify({ logic: [{ order: 30, type: 'If', parentOrder: '0', condition: '{{step_1.status}}=a' }, { order: 31, type: 'Else', parentOrder }] }));
+  const nested = await under(30);
+  assert.match(nested.stdout + nested.stderr, /Else at order 31 is inside the If at order 30.*set parentOrder to \W+0\W+ No content write attempted/);
+  assert.equal(branched.at(30), undefined);
+  const beside = await under('0');
+  assert.deepEqual([beside.code, branched.at(31)?.parent], [0, branched.outer], beside.stdout + beside.stderr);
   const handled = await guard('Handled', { deleteSteps: [5] });
   assert.deepEqual([handled.at(4).parent, handled.at(5), pills(handled.at(String(Number(handled.handler.order) + 1))).ah_subject], [handled.outer, undefined, `{{${handled.handler.uiUniqueIdentifier}.__status__.message}}`]);
   // Its export is unchanged too, makes a copy with the handler, and switches the handler off.
@@ -868,11 +876,4 @@ test('flows update finds a step by its order or exported name, keeps what is lef
   assert.equal((await switched(true)).unchanged, true);
   assert.equal((await switched(false)).changes.length, 1);
   assert.equal(pills(handled.at('Top Level Catch')).enabled, '0');
-  // In a flow that has its error handler, the top-level steps are inside the Try at order 0, and an Else goes there too.
-  const under = parentOrder => run('update', 'Handled', '--force', '--json', '--data', JSON.stringify({ logic: [{ order: 30, type: 'If', parentOrder: '0', condition: '{{step_1.status}}=a' }, { order: 31, type: 'Else', parentOrder }] }));
-  const nested = await under(30);
-  assert.match(nested.stdout + nested.stderr, /Else at order 31 is inside the If at order 30.*set parentOrder to \W+0\W+ No content write attempted/);
-  assert.equal(handled.at(30), undefined);
-  const beside = await under('0');
-  assert.deepEqual([beside.code, handled.at(31)?.parent], [0, handled.outer], beside.stdout + beside.stderr);
 }));
