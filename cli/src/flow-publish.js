@@ -108,8 +108,10 @@ export async function publishFlowLifecycle(sdk, instance, flowId) {
     method: 'POST',
     body: JSON.stringify(definition),
   });
-  if (snapshot?.errors?.length || snapshot?.result?.errorMessage) {
-    throw new Error(`${isSubflow ? 'Subflow publish' : 'Flow snapshot'} failed for ${flowId}`);
+  // A flow that does not compile is answered with 200, an empty result.errorMessage and the reason inside result.data.
+  const reason = str(snapshot?.result, 'errorMessage') || str(snapshot?.result?.data, 'errorMessage');
+  if (snapshot?.errors?.length || reason) {
+    throw new Error(`${isSubflow ? 'Subflow publish' : 'Flow snapshot'} failed for ${flowId}${reason ? `: ${reason.replace(/\.$/, '')}` : ''}. Nothing new was published; an earlier published version, if there is one, keeps running.`);
   }
   const { version } = await createVerifiedFlowVersion(sdk, {
     instance, flowId, scope, type: 'Activate/Publish', annotation: isSubflow ? 'JSN subflow publish' : 'JSN flow publish',
@@ -117,6 +119,8 @@ export async function publishFlowLifecycle(sdk, instance, flowId) {
   const activeFlow = sdk.get ? await sdk.get('sys_hub_flow', flowId) : null;
   const active = String(activeFlow?.active?.value ?? activeFlow?.active ?? '').toLowerCase() === 'true';
   if (!active) throw new Error(`${isSubflow ? 'Subflow' : 'Flow'} ${flowId} publish did not persist active=true`);
+  // A flow published before stays active, so active alone does not show that this publish worked.
+  if (str(activeFlow, 'status').toLowerCase() === 'draft') throw new Error(`${isSubflow ? 'Subflow' : 'Flow'} ${flowId} is still a draft after publishing. An earlier published version, if there is one, keeps running. Open it in Flow Designer to see what it reports.`);
   return {
     flow_id: flowId,
     ...(isSubflow ? { type: 'subflow', via: 'processflow/subflow' } : {}),
