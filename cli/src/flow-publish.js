@@ -108,9 +108,8 @@ export async function publishFlowLifecycle(sdk, instance, flowId) {
     method: 'POST',
     body: JSON.stringify(definition),
   });
-  // A flow that does not compile is answered with 200, an empty result.errorMessage and the reason inside result.data, whose status stays draft.
-  const compiled = snapshot?.result?.data;
-  const reason = str(snapshot?.result, 'errorMessage') || (str(compiled, 'status').toLowerCase() === 'published' ? '' : str(compiled, 'errorMessage'));
+  // A flow that does not compile is answered with 200, an empty result.errorMessage and the reason inside result.data.
+  const reason = str(snapshot?.result, 'errorMessage') || str(snapshot?.result?.data, 'errorMessage');
   if (snapshot?.errors?.length || reason) {
     throw new Error(`${isSubflow ? 'Subflow publish' : 'Flow snapshot'} failed for ${flowId}${reason ? `: ${reason.replace(/\.$/, '')}` : ''}. Nothing new was published; an earlier published version, if there is one, is unchanged.`);
   }
