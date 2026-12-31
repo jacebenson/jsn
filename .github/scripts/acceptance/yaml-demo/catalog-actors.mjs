@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes, randomInt } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runPreflight } from './preflight.mjs';
 
@@ -385,9 +386,23 @@ export async function withCatalogActors(options, callback) {
       const loginEnv = isolatedEnv(configDir);
       loginEnv.SN_USERNAME = username;
       loginEnv.SN_PASSWORD = password;
-      spawnJson(cli, [
-        'auth', 'login', options.expectInstance, '--basic', '--name', profile,
-      ], { env: loginEnv, secret: password, label: `create ${def.symbol} Basic profile` });
+      // Role readback is necessary but does not prove the API authorizer has
+      // observed a newly provisioned user's roles. Retry only this exact gate
+      // after verified provisioning, never a bad password or an arbitrary 403.
+      // A denied login saves nothing; persistent denial still fails closed.
+      const authDelays = [2000, 4000, 8000, 16000];
+      for (let attempt = 0; ; attempt++) {
+        try {
+          spawnJson(cli, [
+            'auth', 'login', options.expectInstance, '--basic', '--name', profile,
+          ], { env: loginEnv, secret: password, label: `create ${def.symbol} Basic profile` });
+          break;
+        } catch (error) {
+          if (attempt >= authDelays.length
+            || !/HTTP 403.*Failed API level ACL Validation.*\[forbidden\]/.test(error.message)) throw error;
+          await (options.waitForActorAuth || delay)(authDelays[attempt]);
+        }
+      }
 
       const status = spawnJson(cli, [
         '--profile', profile, 'auth', 'status', '--details',
