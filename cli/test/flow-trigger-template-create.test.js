@@ -700,7 +700,7 @@ test('flows update accepts what flows export prints, writes nothing when it is u
   assert.deepEqual([stayed.code !== 0, stayed.writes], [true, ['snapshot', 'create_version']]);
 }));
 
-test('flows update finds a step by its order or exported name, keeps what is left out, and refuses the rest before any write', () => withRoundTrip(async ({ run, update, state, flow, exported, manifest }) => {
+test('flows update finds a step by its order or exported name, keeps what is left out, and refuses the rest before any write', () => withRoundTrip(async ({ run, update, state, flow, exported, manifest, requests }) => {
   const step = order => [...flow.actionInstances, ...flow.flowLogicInstances].find(candidate => candidate.order === String(order));
   const applies = async (changes, check) => {
     const result = await update(changes);
@@ -853,7 +853,11 @@ test('flows update finds a step by its order or exported name, keeps what is lef
   assert.deepEqual([handled.at(4).parent, handled.at(5), pills(handled.at(String(Number(handled.handler.order) + 1))).ah_subject], [handled.outer, undefined, `{{${handled.handler.uiUniqueIdentifier}.__status__.message}}`]);
   // Its export is unchanged too, makes a copy with the handler, and switches the handler off.
   const withHandler = JSON.parse((await run('export', 'Handled', '--json')).stdout).data.manifest;
-  const again = async changes => JSON.parse((await run('update', 'Handled', '--force', '--json', '--data', JSON.stringify(changes))).stdout).data;
+  const again = async changes => {
+    const result = await run('update', 'Handled', '--force', '--json', '--data', JSON.stringify(changes));
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    return JSON.parse(result.stdout).data;
+  };
   assert.equal((await again(withHandler)).unchanged, true);
   const handledCopy = await run('create', '--json', '--data', JSON.stringify({ ...withHandler, name: 'Handled copy' }));
   assert.equal(handledCopy.code, 0, handledCopy.stdout + handledCopy.stderr);
@@ -861,4 +865,36 @@ test('flows update finds a step by its order or exported name, keeps what is lef
   assert.equal((await switched(true)).unchanged, true);
   assert.equal((await switched(false)).changes.length, 1);
   assert.equal(pills(handled.at('Top Level Catch')).enabled, '0');
+
+  // Flow Designer saves its own error handler with no link from the Catch to the Try. The two are still a pair.
+  const catchStep = handled.at('Top Level Catch');
+  catchStep.connectedTo = '';
+  const inCatch = String(Number(catchStep.order) + 1);
+  assert.equal((await again({ actions: [{ order: Number(inCatch), inputs: { ah_subject: 'Failed' } }] })).changes.length, 1);
+  assert.equal(pills(handled.at(inCatch)).ah_subject, 'Failed');
+  assert.equal((await again({ errorHandling: { actions: [{ type: 'Send Email', inputs: { ah_subject: 'Broken' } }] } })).changes.length, 1);
+  assert.equal(pills(handled.at(inCatch)).ah_subject, 'Broken');
+  await again({ deleteSteps: [7] });
+  assert.deepEqual([handled.at(7), handled.at('Top Level Catch').connectedTo], [undefined, '']);
+  // Some flows open the same handler with an ordinary Try, at order 0 as well.
+  const tryStep = handled.at('Top Level Try');
+  const topLevelTry = tryStep.definitionId;
+  tryStep.definitionId = '07223332de022010ec58424b73829721';
+  assert.equal((await again({ actions: [{ order: Number(inCatch), inputs: { ah_subject: 'Ordinary' } }] })).changes.length, 1);
+  assert.equal(pills(handled.at(inCatch)).ah_subject, 'Ordinary');
+  tryStep.definitionId = topLevelTry;
+  // A Catch linked to something else, or left without its Try, is still refused before any write.
+  const refusesEdit = async () => {
+    requests.length = 0;
+    const result = await run('update', 'Handled', '--force', '--json', '--data', JSON.stringify({ actions: [{ order: Number(inCatch), inputs: { ah_subject: 'Again' } }] }));
+    assert.notEqual(result.code, 0, result.stdout);
+    assert.match(result.stdout + result.stderr, /Catch must connect to a compatible Try/);
+    assert.deepEqual(flowWrites(requests), []);
+  };
+  catchStep.connectedTo = handled.at(1).uiUniqueIdentifier;
+  await refusesEdit();
+  catchStep.connectedTo = '';
+  const { flowLogicInstances } = [...state.flows.values()].find(candidate => candidate.flowLogicInstances?.includes(catchStep));
+  flowLogicInstances.splice(flowLogicInstances.indexOf(tryStep), 1);
+  await refusesEdit();
 }));

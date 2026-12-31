@@ -159,7 +159,7 @@ export function columnChecks(sdk, problems, warnings) {
     async condition(where, table, query) {
       if (!plain(query)) return;
       const checked = await validateEncodedQuery({ sdk, table, query: plain(query), cache });
-      const wrong = checked.diagnostics.filter(item => item.severity === 'error' || item.code === 'unknown_field');
+      const wrong = checked.diagnostics.filter(item => item.severity === 'error' || ['unknown_field', 'text_search'].includes(item.code));
       if (wrong.length) problems.push(...wrong.map(item => `${where}: condition on ${table}: ${item.message}`));
       else if (checked.state !== 'valid') warnings.push(`${where}: its condition could not be checked in full (${checked.diagnostics[0]?.message || checked.state}).`);
     },
