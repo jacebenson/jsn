@@ -3,7 +3,7 @@
 // rendered as "invalid" or "absent"; reads may proceed, writes never do.
 
 import { parseEncodedQuery, CANONICAL_OPERATORS, CHANGE_OPERATORS, operatorSuggestions } from './query-parse.js';
-import { readTableMetadata, resolveField, QUERY_METADATA_LIMITS } from './query-metadata.js';
+import { readTableMetadata, readTextIndex, resolveField, QUERY_METADATA_LIMITS } from './query-metadata.js';
 import { createQueryMetadataCache, DEFAULT_TTL_MS } from './query-cache.js';
 import { errUsageHint } from './errors.js';
 
@@ -63,6 +63,23 @@ function joinHint(parsed, joined, joiners, kept) {
   const mixed = (joiners.has('AND') || joiners.has('&')) && joiners.has('OR');
   const run = mixed ? ': a^b^ORc means a and (b or c), and (a and b) or c needs ^NQ' : left ? `, not ${[...joiners].join(' or ')}, and leave out anything that is not a condition on a field of this table` : `: ${query}${parsed.original.slice(at)}`;
   return `Join conditions with ^${joiners.has('OR') ? ' (^OR for either one)' : ''}${run}. To match text that contains ${[...joiners].join(' or ')}, list with the part before it and pick records by sys_id.`;
+}
+
+// 123TEXTQUERY321=words is the platform's text search, not a column. It is ANDed with the whole query, however it is joined.
+async function textSearch(sdk, term, terms, metadata, table) {
+  const indexed = await readTextIndex(sdk, metadata.hierarchy);
+  const widened = term.connector === 'OR' || terms[terms.indexOf(term) + 1]?.connector === 'OR' || terms.some(item => item.connector === 'NQ');
+  const base = { code: 'text_search', severity: indexed && !widened ? 'info' : 'warning', state: 'unsupported', term: term.raw };
+  if (!indexed) {
+    return { ...base, message: `"${term.raw}" is a text search, ${indexed === false ? `but ${table} has no text index, its own or inherited, so it finds nothing` : `but whether ${table} has a text index could not be read; without one it finds nothing`}.`,
+      hint: 'Filter on a column instead, for example with LIKE. See jsn records list --help.' };
+  }
+  if (widened) {
+    return { ...base, message: `"${term.raw}" is a text search, which ServiceNow applies to the whole query, so ^OR and ^NQ do not widen it.`,
+      hint: 'Run the text search and the other condition as separate queries.' };
+  }
+  return { ...base, message: `"${term.raw}" is a text search, so jsn cannot check which records it matches.`,
+    hint: 'To write or export these records, list with this query and pick them by sys_id.' };
 }
 
 function diagnostic(state, term, reason) {
@@ -178,6 +195,12 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
         diagnostics.push({ code: 'unsupported_operands', severity: 'warning', state: 'unsupported', term: term.raw,
           message: `${term.operator} operand semantics are not fully verified; the original query is unchanged.`,
           hint: 'Use a filter whose complete operands can be verified before writing. See jsn records list --help.' });
+        continue;
+      }
+      // Only this exact name, alone or after GOTO, is a text search. The platform ignores it in lower case or dot-walked, and reads != as =.
+      if (/^(?:GOTO)?123TEXTQUERY321$/.test(term.field) && term.operator === '=') {
+        state = worse(state, 'unsupported');
+        diagnostics.push(await textSearch(sdk, term, parsed.terms, metadata, currentTable));
         continue;
       }
       const path = term.path || term.field.split('.');

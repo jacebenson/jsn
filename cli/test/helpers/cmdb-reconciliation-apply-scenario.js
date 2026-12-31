@@ -71,12 +71,12 @@ export async function applyScenario(t) {
   assert.match((await viewer('plan', file, '--styled')).stdout, /Would change the cmdb_ci_linux_server reconciliation rules: 3 rows added, 2 changed, 0 deleted; nothing written/);
 
   // Everything wrong with a file comes back in one answer, before any write: --yes makes no difference.
-  const bad = save({ class: LIN, rules: [first, { ...second, priority: 'soon' }, { discovery_source: 'feed a', attributes: 'naem' }, { discovery_source: 'Feed B', attributes: 'ram', condition: 'colour=red' }, { discovery_source: 'Feed B', attributes: 'ram,sys_updated_on', condition: 'colour=red' }],
+  const bad = save({ class: LIN, rules: [first, { ...second, priority: 'soon' }, { discovery_source: 'feed a', attributes: 'naem', condition: '123TEXTQUERY321=red' }, { discovery_source: 'Feed B', attributes: 'ram', condition: 'colour=red' }, { discovery_source: 'Feed B', attributes: 'ram,sys_updated_on', condition: 'colour=red' }],
     dynamic_rules: [idle, most, { rule_type: 'newest', attributes: 'cost' }, { rule_type: 'largest_value', attributes: 'cpu_name' }, { rule_type: 'first_reported', attributes: 'os' }], refresh_rules: [week, { discovery_source: 'Feed A', duration: '2d' }, { discovery_source: 'Feed C', duration: 'soon' }, { duration: '1d' }] });
   const refused = await verb('apply', bad, ...APPROVED);
   assert.equal(refused.exit, 2, refused.stdout);
   assert.deepEqual(refused.envelope.error.split('\n'), [
-    '14 problem(s) in the file. Nothing was written.',
+    '15 problem(s) in the file. Nothing was written.',
     '- rules[1] (discovery_source Feed B): priority must be a whole number, not "soon".',
     '- refresh_rules[2] (discovery_source Feed C): duration must be a period such as 7d, 12h, 1d 12h or 0, not "soon".',
     '- refresh_rules[3] needs discovery_source.',
@@ -86,6 +86,7 @@ export async function applyScenario(t) {
     '- dynamic_rules[1] (rule_type most_reported) and dynamic_rules[3] (rule_type largest_value) are dynamic rules that both name cpu_name. ServiceNow takes an attribute in one dynamic rule of a class only, active or not.',
     '- dynamic_rules[4] (rule_type first_reported): ServiceNow refuses os here while the attributes of dynamic_rules[0] (rule_type last_reported) hold os_domain, because it looks for the text of the name.',
     '- rules[2] (discovery_source feed a): cmdb_ci_linux_server has no column naem (attributes).',
+    '- rules[2] (discovery_source feed a): condition on cmdb_ci_linux_server: "123TEXTQUERY321=red" is a text search, but cmdb_ci_linux_server has no text index, its own or inherited, so it finds nothing.',
     '- rules[3] (discovery_source Feed B): condition on cmdb_ci_linux_server: Field "colour" is not visible on cmdb_ci_linux_server; it may be ACL-hidden or unknown.',
     '- rules[4] (discovery_source Feed B): ServiceNow does not reconcile sys_updated_on, and drops it from a rule.',
     '- rules[4] (discovery_source Feed B): condition on cmdb_ci_linux_server: Field "colour" is not visible on cmdb_ci_linux_server; it may be ACL-hidden or unknown.',

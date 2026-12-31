@@ -466,7 +466,7 @@ export function recordsCmd(wrap) {
               if (!query.trim()) throw errUsage('--query needs an encoded query, for example "priority=1^active=true".');
               // A misspelt field must not silently widen or empty the channel: refuse what is invalid, report what is unverified.
               const { query_validation: validation, warnings = [] } = queryDiagnostics(await validateReadQuery(app, { table: argv.table, query, refresh: argv['refresh-metadata'] }));
-              if (warnings.length) app.output.writeEvent({ type: 'query_validation', ...validation, warnings }, { line: warnings.map(warning => `⚠ ${warning}`).join('\n') });
+              if (validation) app.output.writeEvent({ type: 'query_validation', ...validation, warnings }, { line: (warnings.length ? warnings : validation.diagnostics.map(item => item.message)).map(warning => `⚠ ${warning}`).join('\n') });
             } else {
               if (argv['sys-id'] === undefined && argv.identifier === undefined) throw errUsage('Supply exactly one of --sys-id, --identifier or --query.');
               const record = await resolveRecord(app.sdk, { ...recordLookup(argv), fields: ['sys_id'] });
