@@ -8,7 +8,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateReadQuery, assertWriteQuery } from '../src/query-validate.js';
+import { validateReadQuery, assertWriteQuery, queryDiagnostics } from '../src/query-validate.js';
+import { recordsCmd } from '../src/commands/records.js';
 import { makeApp } from './support/app-test-helpers.js';
 import { queryMetadataFixture } from './support/query-metadata-fixture.js';
 
@@ -64,7 +65,7 @@ test('a shell-truncated query is refused as invalid before any provider traffic,
   }
 });
 
-test('intact filters are unchanged, including an empty value after =', async () => {
+test('intact filters are unchanged, including an empty value after = and a text search', async () => {
   const accepted = ['active=', 'sys_created_onRELATIVEGT@day@ago@7', 'sys_created_on>javascript:gs.daysAgoStart(7)', 'active=true^ORDERBYsys_created_on'];
   for (const query of accepted) {
     const f = gate();
@@ -72,6 +73,47 @@ test('intact filters are unchanged, including an empty value after =', async () 
     assert.notEqual(verdict.state, 'invalid', `${query} is not refused`);
     assert.equal(verdict.query, query, `${query} bytes preserved`);
   }
+
+  // 123TEXTQUERY321 is the platform's text search, not a column. A child table inherits its parent's text index.
+  const search = async (query, indexed = 'task', run = validateReadQuery, extra = {}) => {
+    const tables = { [`name=change_request`]: { sys_id: id('a'), name: 'change_request', super_class: id('c') }, [`sys_id=${id('c')}`]: { sys_id: id('c'), name: 'task', super_class: '' } };
+    const sdk = { listStrict: async (table, params, opts = {}) => {
+      const sent = params.get('sysparm_query');
+      if (table === 'sys_user') return [{ sys_id: id('b'), user_name: 'fixture' }];
+      if (table === 'sys_db_object') return [tables[sent]];
+      if (!sent.includes('text_index=true')) return queryMetadataFixture(table, params, opts, 'change_request', ['sys_id', 'active']);
+      if (indexed === 'denied') throw Object.assign(new Error('denied'), { status: 403 });
+      return sent.match(/nameIN([^^]*)/)[1].split(',').filter(name => name === indexed).map(name => ({ name }));
+    }, ambSession: async () => { throw new Error('no live channel in this fixture'); } };
+    return run(makeApp({ sdk, ...extra }), { table: 'change_request', query });
+  };
+  for (const query of ['123TEXTQUERY321=email', 'GOTO123TEXTQUERY321=email', 'active=true^ORactive=false^123TEXTQUERY321=email^ORDERBYactive']) {
+    const verdict = await search(query);
+    assert.equal(verdict.query, query, `${query} bytes preserved`);
+    assert.deepEqual(queryDiagnostics(verdict).warnings, [], `${query}: a text search on an indexed table has nothing wrong with it`);
+    await assert.rejects(search(query, 'task', assertWriteQuery), /refused: .*text_search.*cannot check which records/, `${query}: a filtered write is still refused`);
+  }
+  for (const [query, warning, indexed] of [
+    ['123TEXTQUERY321=email', /change_request has no text index, its own or inherited, so it finds nothing/, ''],
+    ['123TEXTQUERY321=email', /whether change_request has a text index could not be read/, 'denied'],
+    ['active=true^OR123TEXTQUERY321=email', /\^OR and \^NQ do not widen it/], ['123TEXTQUERY321=email^ORactive=true', /\^OR and \^NQ do not widen it/],
+    ['123TEXTQUERY321=email^active=true^NQactive=false', /\^OR and \^NQ do not widen it/],
+    ['GOTO123TEXTQUERY321=email', /has no text index/, ''],
+    // The instance ignores these two names and returns every row, and reads != as =.
+    ['123textquery321=email', /"123textquery321" is not visible/], ['123TEXTQUERY=email', /"123TEXTQUERY" is not visible/], ['123TEXTQUERY321!=email', /"123TEXTQUERY321" is not visible/],
+  ]) {
+    const { warnings } = queryDiagnostics(await search(query, indexed));
+    assert.equal(warnings.length, 1, `${query}: ${warnings}`);
+    assert.match(warnings[0], warning, query);
+  }
+  // A watch promises to report a filter it could not verify, before it connects.
+  const commands = [], events = [];
+  recordsCmd(handler => handler).builder({ command(spec) { commands.push(spec); return this; } });
+  const watch = commands.find(spec => spec.command.startsWith('watch'));
+  const watching = (app, argv) => watch.handler({ ...argv, state: 'never', reconnect: false }, app);
+  await assert.rejects(search('123TEXTQUERY321=email', 'task', watching, { output: { writeEvent: (event, { line }) => events.push([event.type, event.state, line]) } }), /no live channel/);
+  assert.deepEqual(events[0].slice(0, 2), ['query_validation', 'unsupported']);
+  assert.match(events[0][2], /is a text search, so jsn cannot check which records it matches/);
 });
 
 test('records aggregate never reaches the instance with a cut filter', async () => {

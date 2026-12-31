@@ -2158,10 +2158,12 @@ function validateFinalStepPlan(before, actionInserts, actionUpdates, actionDelet
     }
     const catchType = { '35d60003e6022010a5e40cdd1254dd21': '07223332de022010ec58424b73829721', '35d60003e6022010a5e40cdd1254dd23': 'e9060aa2c3013010ace8b740ad40dd51' }[step.definitionId];
     if (!catchType) continue;
-    const target = byUi.get(stringValue(step.connectedTo));
-    if (!target || target.definitionId !== catchType) throw new Error('Catch must connect to a compatible Try');
-    if (paired.has(step.connectedTo)) throw new Error('Ambiguous Catch pair: Try already paired');
-    paired.add(step.connectedTo);
+    // Flow Designer saves its error handler with no link. Its Try is the step at order 0, and some flows hold an ordinary Try there.
+    const linked = stringValue(step.connectedTo), handler = !linked && step.definitionId === '35d60003e6022010a5e40cdd1254dd23';
+    const target = handler ? steps.find(s => String(s.order) === '0') : byUi.get(linked);
+    if (!target || (target.definitionId !== catchType && !(handler && target.definitionId === '07223332de022010ec58424b73829721'))) throw new Error('Catch must connect to a compatible Try');
+    if (paired.has(target)) throw new Error('Ambiguous Catch pair: Try already paired');
+    paired.add(target);
     if (parentOf(target) !== parentOf(step)) throw new Error('Catch and Try must be siblings with compatible parents');
   }
 }

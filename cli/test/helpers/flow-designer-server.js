@@ -159,11 +159,21 @@ export function flowDesignerServer({ fail = () => null, patchEditor = 'self', ex
     for (const entry of [...patch.labelCache?.insert || [], ...patch.labelCache?.update || []]) cache.set(entry.name, { ...cache.get(entry.name), ...entry });
     flow.labelCacheAsJsonString = JSON.stringify([...cache.values()]);
     flow.updated = clock();
+    flow.status = 'draft';
     return reply;
   };
 
+  // Publishing answers 200 either way: a flow that does not compile stays a draft and the reason is inside `data`.
+  const publish = flow => {
+    const logic = flow.flowLogicInstances;
+    const orphan = logic.find(step => /^Else/.test(step.flowLogicDefinition.name) && !logic.some(other => /^If/.test(other.flowLogicDefinition.name) && (other.parent || '') === (step.parent || '') && Number(other.order) < Number(step.order)));
+    const errorMessage = orphan && `Unsupported flowLogic type: ${orphan.flowLogicDefinition.name.toUpperCase()}`;
+    if (!orphan) Object.assign(flow, { status: 'published', active: true, snapshot: { sys_id: sysId(`snapshot ${flow.id}`), run_as: flow.runAs } });
+    return { result: { data: { id: flow.id, name: flow.name, status: flow.status, active: flow.active, ...(orphan ? { errorMessage, flowError: { message: errorMessage } } : {}) }, errorMessage: '', errorCode: 0, integrationsPluginActive: false } };
+  };
+
   const blankFlow = properties => ({
-    flowId: '', description: '', runAs: 'user', security: { can_read: true, can_write: true }, updated: clock(),
+    flowId: '', status: 'draft', active: false, description: '', runAs: 'user', security: { can_read: true, can_write: true }, updated: clock(),
     triggerInstances: [], actionInstances: [], flowLogicInstances: [], subFlowInstances: [], flowVariables: [], inputs: [], outputs: [], stages: {}, labelCacheAsJsonString: '[]',
     ...properties,
   });
@@ -174,6 +184,7 @@ export function flowDesignerServer({ fail = () => null, patchEditor = 'self', ex
   };
   for (const subflow of subflows) addFlow({ type: 'subflow', scope: 'global', ...subflow });
 
+  const flowRow = flow => ({ sys_id: flow.id, name: flow.name, type: flow.type, status: flow.status, active: String(flow.active), sys_scope: flow.scope, sys_updated_on: flow.updated, run_as: flow.runAs, master_snapshot: flow.snapshot?.sys_id || '' });
   const tables = {
     sys_hub_trigger_definition: query => {
       const [, type = 'record_create'] = /\btype=(\w+)/.exec(query.get('sysparm_query')) || [];
@@ -190,7 +201,7 @@ export function flowDesignerServer({ fail = () => null, patchEditor = 'self', ex
     sys_hub_action_type_definition: query => types.filter(type => query.get('sysparm_query').startsWith(`name=${type.name}^`)),
     sys_hub_flow: query => {
       const wanted = query.get('sysparm_query') || '';
-      return [...state.flows.values()].filter(flow => wanted.includes(flow.id) || wanted.includes(`name=${flow.name}`)).map(flow => ({ sys_id: flow.id, name: flow.name, type: flow.type, status: 'draft', active: 'false', sys_scope: flow.scope, sys_updated_on: flow.updated, run_as: flow.runAs, master_snapshot: flow.snapshot?.sys_id || '' }));
+      return [...state.flows.values()].filter(flow => wanted.includes(flow.id) || wanted.includes(`name=${flow.name}`)).map(flowRow);
     },
     sys_hub_flow_snapshot: query => [...state.flows.values()].map(flow => flow.snapshot).filter(snapshot => snapshot && query.get('sysparm_query') === `sys_id=${snapshot.sys_id}`),
     sys_hub_flow_version: () => state.versions,
@@ -201,6 +212,7 @@ export function flowDesignerServer({ fail = () => null, patchEditor = 'self', ex
     const [, table, id] = /^\/api\/now\/table\/(\w+)(?:\/(\w+))?$/.exec(url.pathname) || [];
     if (method === 'DELETE' && table === 'sys_hub_flow') { state.flows.delete(id); state.deleted.push(id); return {}; }
     if (method === 'PUT' && table === 'sys_hub_flow') { const flow = state.flows.get(id); flow.runAs = JSON.parse(body).run_as; return { result: { sys_id: id, run_as: flow.runAs } }; }
+    if (method === 'GET' && table === 'sys_hub_flow' && id) return { result: flowRow(state.flows.get(id)) };
     // Tables that extend the one named, at any depth: `super_class.name=<t>^ORsuper_class.super_class.name=<t>...`.
     if (url.pathname === '/api/now/stats/sys_db_object') {
       const [, base] = /name=(\w+)/.exec(url.searchParams.get('sysparm_query')) || [];
@@ -224,6 +236,8 @@ export function flowDesignerServer({ fail = () => null, patchEditor = 'self', ex
     }
     const [, flowPath] = /^\/api\/now\/processflow\/flow(?:\/(\w+))?$/.exec(url.pathname) || [];
     if (url.pathname === '/api/now/processflow/flow' && method === 'POST') return { result: { data: { sys_id: addFlow(JSON.parse(body)) } } };
+    const [, publishing] = /^\/api\/now\/processflow\/flow\/(\w+)\/(?:snapshot|subflow)$/.exec(url.pathname) || [];
+    if (publishing && method === 'POST') return publish(state.flows.get(publishing));
     if (flowPath) return { result: { data: state.flows.get(flowPath) } };
     if (url.pathname === '/api/now/graphql') {
       const { query } = JSON.parse(body);
