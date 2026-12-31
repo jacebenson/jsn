@@ -673,6 +673,31 @@ test('flows update accepts what flows export prints, writes nothing when it is u
   const back = await update(runsAs.manifest);
   assert.deepEqual([back.data?.unchanged, back.writes], [true, []], back.text);
   assert.match((await run('show', flow.id, '--styled')).stdout, /Run as: the system user/);
+
+  // Publishing succeeds only when the flow is no longer a draft. The instance answers a flow it cannot compile with 200 and the reason inside `data`, and no version is made of it.
+  const publish = async id => {
+    const result = await run('publish', id, '--yes', '--json');
+    return { code: result.code, text: result.stdout + result.stderr, data: result.code === 0 ? JSON.parse(result.stdout).data : null, writes: flowWrites(requests).map(({ pathname }) => pathname.split('/').at(-1)) };
+  };
+  const subflow = [...state.flows.values()].find(candidate => candidate.name === 'Find owner');
+  for (const [published, endpoint] of [[flow, 'snapshot'], [subflow, 'subflow']]) {
+    const good = await publish(published.id);
+    assert.deepEqual([good.data?.active, good.data?.snapshot.data.status, good.writes], [true, 'published', [endpoint, 'create_version']], good.text);
+  }
+  const versions = state.versions.length;
+  // The flow is still active from the publish before, so only its status and the reply say this one did nothing.
+  flow.status = 'draft';
+  flow.flowLogicInstances.push({ id: sysId('nested else'), uiUniqueIdentifier: 'f0000000-0000-4000-8000-000000000006', order: '4', name: 'Else', parent: step(2).uiUniqueIdentifier, flowLogicDefinition: { name: 'Else' }, inputs: [] });
+  const uncompiled = await publish(flow.id);
+  assert.match(uncompiled.text, /Flow snapshot failed for \w+: Unsupported flowLogic type: ELSE\. Nothing new was published; an earlier published version, if there is one, is unchanged\./);
+  assert.deepEqual([uncompiled.code !== 0, uncompiled.writes, state.versions.length], [true, ['snapshot'], versions]);
+  flow.flowLogicInstances.pop();
+  const corrected = await publish(flow.id);
+  assert.deepEqual([corrected.code, corrected.writes], [0, ['snapshot', 'create_version']], corrected.text);
+  Object.defineProperty(flow, 'status', { enumerable: true, get: () => 'draft', set: () => {} });
+  const stayed = await publish(flow.id);
+  assert.match(stayed.text, /Flow \w+ is still a draft after publishing/);
+  assert.deepEqual([stayed.code !== 0, stayed.writes], [true, ['snapshot', 'create_version']]);
 }));
 
 test('flows update finds a step by its order or exported name, keeps what is left out, and refuses the rest before any write', () => withRoundTrip(async ({ run, update, state, flow, exported, manifest, requests }) => {
