@@ -208,7 +208,7 @@ export class OutputWriter {
       process.exitCode = 1;
       return;
     }
-    const saved = { out, bytes: Buffer.byteLength(text), ...(opts.document ? {} : this.jqFilter ? { get: this.jqFilter } : { format: this.effectiveFormat() }), ...(opts.summary ? { summary: clip(opts.summary.split('\n')[0], 200) } : {}), ...summarizeResult(data) };
+    const saved = { out, bytes: Buffer.byteLength(text), ...(opts.document ? {} : this.jqFilter ? { get: this.jqFilter } : { format: this.effectiveFormat() }), ...(opts.summary ? { summary: clip(opts.summary.split('\n')[0], 200) } : {}), ...summarizeResult(data), ...(this.jqFilter && this.heldWarnings?.length ? { warnings: this.heldWarnings } : {}) };
     if (isTTY(this.writer)) {
       this.writer.write(`Saved ${saved.bytes} bytes${saved.rows === undefined ? '' : `, ${saved.rows} row(s),`} to ${out}\n`);
       if (saved.summary) this.writer.write(`${saved.summary}\n`);
@@ -236,6 +236,8 @@ export class OutputWriter {
     // pipeline failed to parse it. Present null/false/0/"" still print as-is.
     if (this.jqFilter) {
       const value = this.validateExtraction(data, opts);
+      // The extracted rows leave the query's validation behind, so say on stderr that the filter was not verified, unless the path asks for it.
+      if (data?.query_validation && !/^\.?data(\.(query_validation|warnings)\b.*)?$/.test(this.jqFilter)) this.writeWarnings(data, opts);
       const indent = this.verbose && !this.raw ? 2 : undefined;
       const text = this.raw && typeof value === 'string' ? value : JSON.stringify(value, null, indent);
       this.writer.write(text + '\n');
