@@ -46,7 +46,8 @@ function setup(t, extraEnv = {}) {
 }
 
 test('provisioning keeps human actors without direct WSAO override and reads back identity and role evidence before login', async t => {
-  const { env, calls, secrets } = setup(t);
+  const { env, calls, secrets } = setup(t, { JSN_CATALOG_GATE_FAILURES: '1' });
+  const waits = [];
   let context = null, callbackRan = false;
   const result = await withCatalogActors({
     cli: fakeCli,
@@ -54,6 +55,7 @@ test('provisioning keeps human actors without direct WSAO override and reads bac
     expectInstance: 'https://dev.example.com',
     expectUser: 'admin',
     runName: 'catalog-test',
+    waitForActorAuth: async ms => { waits.push(ms); },
   }, async ctx => {
     callbackRan = true;
     context = ctx;
@@ -71,6 +73,9 @@ test('provisioning keeps human actors without direct WSAO override and reads bac
 
   const logged = calls();
   const creates = logged.filter(args => args.includes('users') && args.includes('create'));
+  assert.deepEqual(waits, [2000]);
+  assert.equal(logged.filter(args => args.includes('auth') && args.includes('login')
+    && String(args[args.indexOf('--name') + 1]).startsWith('actor-fulfiller-')).length, 2);
   assert.equal(creates.length, 3);
   for (const args of creates) {
     assert.ok(args.includes('identity_type=human'), `create missing human identity: ${args.join(' ')}`);
@@ -129,6 +134,30 @@ test('provisioning keeps human actors without direct WSAO override and reads bac
     assert.equal(output.includes(password), false, 'structured evidence/result leaked a generated password');
     assert.equal(readFileSync(env.JSN_CATALOG_LOG, 'utf8').includes(password), false, 'call log leaked a generated password');
   }
+});
+
+test('persistent API gate denial exhausts bounded readiness waits and cleans up without starting the scenario', async t => {
+  const { env, calls } = setup(t, { JSN_CATALOG_GATE_FAILURES: '99' });
+  const waits = [];
+  let callbackRan = false;
+  let thrown;
+  try {
+    await withCatalogActors({
+      cli: fakeCli, profile: 'selected', expectInstance: 'https://dev.example.com',
+      waitForActorAuth: async ms => { waits.push(ms); },
+    }, async () => { callbackRan = true; });
+  } catch (error) { thrown = error; }
+  assert.match(thrown?.message || '', /Failed API level ACL Validation/);
+  assert.deepEqual(waits, [2000, 4000, 8000, 16000]);
+  assert.equal(callbackRan, false);
+  assert.equal(thrown.catalogActorEvidence.cleanup.ok, true);
+  const logins = calls().filter(args => args.includes('auth') && args.includes('login')
+    && String(args[args.indexOf('--name') + 1]).startsWith('actor-fulfiller-'));
+  assert.equal(logins.length, 5);
+  const state = JSON.parse(readFileSync(env.JSN_CATALOG_STATE, 'utf8'));
+  assert.deepEqual(state.users, {});
+  assert.deepEqual(state.roles, []);
+  assert.equal(Object.keys(state.profiles).some(name => name.startsWith('actor-fulfiller-')), false);
 });
 
 test('readback mismatch fails clearly before login and still cleans up', async t => {

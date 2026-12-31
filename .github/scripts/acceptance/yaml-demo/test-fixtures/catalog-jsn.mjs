@@ -56,12 +56,19 @@ if (failMatches('auth_login') && args.includes('auth') && args.includes('login')
   reply({ profiles: [profile] });
 } else if (args.includes('auth') && args.includes('login')) {
   const name = flag('--name');
-  const loginAt = args.indexOf('login');
-  const instance = args[loginAt + 1];
-  const username = process.env.SN_USERNAME || '';
-  state.profiles[name] = { name, instance, username };
+  state.loginAttempts ??= {};
+  state.loginAttempts[name] = (state.loginAttempts[name] || 0) + 1;
   save(state);
-  reply({ name, username });
+  if (name.includes('fulfiller') && state.loginAttempts[name] <= Number(process.env.JSN_CATALOG_GATE_FAILURES || 0)) {
+    deny('Access forbidden (HTTP 403): User Not Authorized: Failed API level ACL Validation. Nothing was saved.', 'forbidden');
+  } else {
+    const loginAt = args.indexOf('login');
+    const instance = args[loginAt + 1];
+    const username = process.env.SN_USERNAME || '';
+    state.profiles[name] = { name, instance, username };
+    save(state);
+    reply({ name, username });
+  }
 } else if (args.includes('users') && args.includes('create')) {
   const id = `user-${state.nextId++}`;
   const fields = Object.fromEntries(flags('--field').map(pair => {
