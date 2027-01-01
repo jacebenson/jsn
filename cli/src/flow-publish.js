@@ -291,7 +291,7 @@ export async function flowStatus(sdk, sysID, { flow: read, trigger } = {}) {
   // At 1 it looks in the (empty) v1 tables and publish fails with the very
   // misleading "No Trigger instance found in the flow definition".
   // Flows built on the older engine have no version, and their published copies
-  // still run.
+  // still run. A blank version without a published snapshot is not that case.
   const version = str(flow, 'version');
   const older = !version && Boolean(snapshot);
   checks.push({
