@@ -414,6 +414,34 @@ export async function readFieldTypes(sdk, tables) {
   return types;
 }
 
+const PARENT_NAMES = Array.from({ length: 10 }, (_, level) => `${'super_class.'.repeat(level)}name`);
+
+/**
+ * `<table>.<column>` for every column an install fills in when a record leaves it
+ * out: one with a default, its own or a parent table's. A blank there is a value.
+ * A true/false column is never blank, so it is not one of them.
+ */
+export async function readFilledColumns(sdk, tables) {
+  const names = [...tables].filter(Boolean).sort();
+  const chains = new Map(names.map(name => [name, [name]]));
+  const read = async (table, query, fields, limit) => sdk.listStrict(table, new URLSearchParams({
+    sysparm_query: query, sysparm_fields: fields, sysparm_display_value: 'false', sysparm_limit: String(limit),
+  }));
+  for (let index = 0; index < names.length; index += 50) {
+    for (const row of await read('sys_db_object', `nameIN${names.slice(index, index + 50).join(',')}`, PARENT_NAMES.join(','), 50)) {
+      if (chains.has(text(row.name))) chains.set(text(row.name), PARENT_NAMES.map(field => text(row[field])).filter(Boolean));
+    }
+  }
+  const owners = [...new Set([...chains.values()].flat())].sort();
+  const columns = new Map(owners.map(owner => [owner, []]));
+  for (let index = 0; index < owners.length; index += 20) {
+    for (const row of await read('sys_dictionary', `nameIN${owners.slice(index, index + 20).join(',')}^elementISNOTEMPTY^default_valueISNOTEMPTY`, 'name,element,internal_type,default_value', 10000)) {
+      if (text(row.default_value) && text(row.internal_type) !== 'boolean') columns.get(text(row.name))?.push(text(row.element));
+    }
+  }
+  return new Set([...chains].flatMap(([table, chain]) => chain.flatMap(owner => columns.get(owner).map(element => `${table}.${element}`))));
+}
+
 /**
  * One record's readable values.
  *
@@ -526,7 +554,7 @@ export function splitRecordFields(table, values, types) {
       continue;
     }
     // Blank where the column has a default is a value: left out, an install fills the default in.
-    if (value === '' && !defaults?.get(key)) continue;
+    if (value === '' && !types?.filled?.has(key)) continue;
     fields[element] = value;
   }
   return { fields, code };
@@ -600,7 +628,9 @@ export async function pullApplication(sdk, identifier, { allowPartial = false, a
   const includePackage = app.scope === 'global' && app.sys_id !== 'global';
   const metadata = await readMetadataRecords(sdk, app.sys_id, { includePackage });
   const owned = await readOwnedTables(sdk, app.sys_id);
-  const types = await readFieldTypes(sdk, new Set(metadata.records.map(record => record.table)));
+  const tables = new Set(metadata.records.map(record => record.table));
+  const types = await readFieldTypes(sdk, tables);
+  types.filled = await readFilledColumns(sdk, tables);
 
   const records = [];
   const unreadable = [];
@@ -745,6 +775,9 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false, defa
   const extra = [];
   const skipped = [];
   const seen = new Set(records.map(r => `${r.table}:${r.sys_id}`));
+  const present = new Set(records.map(r => r.table));
+  const childTables = LAYOUT_CHILD_TABLES.filter(spec => present.has(spec.parentTable) && present.add(spec.childTable)).map(spec => spec.childTable);
+  const filled = await readFilledColumns(sdk, new Set(childTables));
   // A layout read that fails is not "the form has no elements": the parents are
   // written either way, so swallowing the error ships a project that claims a
   // complete layout it does not have. Refuse the pull instead, unless the caller
@@ -792,7 +825,7 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false, defa
           for (const [key, val] of Object.entries(row)) {
             if (isStrippedField(key)) continue;
             const s = text(cellValue(val));
-            if (s === '' && !defaults?.get(`${spec.childTable}.${key}`)) continue;
+            if (s === '' && !filled.has(`${spec.childTable}.${key}`)) continue;
             if (defaults) {
               const def = defaults.get(`${spec.childTable}.${key}`)
                 ?? (DICTIONARY_CHILD_TABLES.has(spec.childTable) ? defaults.get(`sys_dictionary.${key}`) : undefined);

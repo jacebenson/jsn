@@ -27,7 +27,8 @@ import {
 } from '../src/app-build-update-set.js';
 import { buildRecordXml } from '../src/app-build-package.js';
 import { planFluentConversion } from '../src/app-convert.js';
-import { splitRecordFields } from '../src/app-pull.js';
+import { pullApplication } from '../src/app-pull.js';
+import { fieldDifference } from '../src/app-deploy.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { appCmd } from '../src/commands/app.js';
@@ -200,10 +201,12 @@ test('builds one envelope the importer accepts, with one member per record', (t)
     children: [{ sys_id: SYS_ID_B, table: 'sys_choice', fields: { name: 'x_1_demo_loan', element: 'state', value: '1', label } }],
   }] }, { now: NOW }).members.map(member => member.fields.sys_id);
   assert.equal(memberIds('Open').length, 2);
+  // jsn 6.0.0 gave this record 8a91f5d69f7a979c. The payload is written differently now, so a rebuilt set is a new set to the target.
+  assert.notEqual(contentFingerprint([{ sys_id: 'a'.repeat(32), table: 'sys_script', fields: { name: 'Rule' }, code: {} }]), '8a91f5d69f7a979c');
   assert.deepEqual(memberIds('Open').filter(sysId => memberIds('Opened').includes(sysId)), []);
 });
 
-test('the payload describes the record, its fields, and its script as escaped text', (t) => {
+test('the payload describes the record, its fields, and its script as escaped text', async (t) => {
   const project = buildFixtureProject(t);
   const payload = buildRecordPayload(project.records[0]);
   // `apply_defaults`: without it a commit leaves every column the record omits blank and its switches off.
@@ -229,7 +232,7 @@ test('the payload describes the record, its fields, and its script as escaped te
   // Two levels of escaping: the payload's own `&#13;` is text in the envelope.
   assert.ok(xml.includes('&amp;#13;'), 'CR survives as a reference inside the escaped payload');
 
-  // A list is loaded by the table named on its wrapper, and dropped without a domain (dev516729).
+  // A list is loaded by the table named on its wrapper, and dropped without a domain.
   const list = { sys_id: SYS_ID_A, table: 'sys_ui_list', fields: { name: 'x_1_demo_loan', view: 'Default view' } };
   const wrapper = '<sys_ui_list table="x_1_demo_loan" parent="" relationship="" sys_domain="global" view="">';
   const inline = document => document.replace(/^<\?xml[^>]*>/, '').replace(/>\s+</g, '><').trim();
@@ -252,9 +255,35 @@ test('the payload describes the record, its fields, and its script as escaped te
   }
   assert.deepEqual(planFluentConversion({ dir: sdk }).records.map(record => record.fields),
     [{ choice_action: '', source_field: 'u_name' }, { comments: '', name: 'Laptop' }, { comments: '', name: 'Laptop' }]);
-  const types = Object.assign(new Map(), { defaults: new Map([['sys_transform_entry.choice_action', 'create']]) });
-  assert.deepEqual(splitRecordFields('sys_transform_entry', { choice_action: '', source_script: '', target_field: 'name' }, types).fields,
-    { choice_action: '', target_field: 'name' });
+  // A pull keeps one too, whether the default is the table's own, a parent table's or a layout row's. Any other blank is left out.
+  const [ENTRY, JOB, SECTION, ELEMENT] = ['1', '2', '3', '4'].map(digit => digit.repeat(32));
+  const rows = {
+    sys_app: [{ sys_id: APP_SYS_ID, name: 'Demo App', scope: 'x_1_demo', version: '1.0.0' }],
+    sys_metadata: [['sys_transform_entry', ENTRY], ['sysauto_script', JOB], ['sys_ui_section', SECTION]]
+      .map(([table, sysId]) => ({ sys_id: sysId, sys_scope: APP_SYS_ID, sys_class_name: table, sys_update_name: `${table}_${sysId}` })),
+    sys_transform_entry: [{ sys_id: ENTRY, choice_action: '', source_script: '', target_field: 'name' }],
+    sysauto_script: [{ sys_id: JOB, name: 'Nightly', run_as: '', run_dayofmonth: '' }],
+    sys_ui_section: [{ sys_id: SECTION, name: 'x_1_demo_loan' }],
+    sys_ui_element: [{ sys_id: ELEMENT, sys_ui_section: SECTION, element: 'due', type: '', position: '0' }],
+    sys_db_object: [{ name: 'sysauto_script', 'super_class.name': 'sysauto' }],
+    sys_dictionary: [['sys_transform_entry', 'choice_action', 'create'], ['sysauto', 'run_as', 'javascript:gs.getUserID()'], ['sys_ui_element', 'type', 'element']]
+      .map(([name, element, value]) => ({ name, element, internal_type: 'string', default_value: value })),
+  };
+  const matches = query => row => query.split('^').every((term) => {
+    const [, field, operator, wanted] = term.match(/^(\w+?)(=|IN)(.*)$/) ?? [];
+    return !field || (operator === 'IN' ? wanted.split(',').includes(row[field]) : row[field] === wanted);
+  });
+  const { records } = await pullApplication({
+    aggregateCount: async (table, query) => (rows[table] ?? []).filter(matches(query)).length,
+    listStrict: async (table, params) => (rows[table] ?? []).filter(matches(params.get('sysparm_query'))),
+  }, 'x_1_demo');
+  const pulled = sysId => records.find(record => record.sys_id === sysId).fields;
+  assert.deepEqual(pulled(ENTRY), { choice_action: '', target_field: 'name' });
+  assert.deepEqual(pulled(JOB), { name: 'Nightly', run_as: '' });
+  assert.equal(pulled(ELEMENT).type, '');
+  // The platform reads a switch left blank as false, which is no change; a blank it filled in is one.
+  assert.equal(fieldDifference({ name: 'active', value: '' }, 'false'), null);
+  assert.deepEqual(fieldDifference({ name: 'active', value: '' }, 'true'), { code: false, package_value: '', instance_value: 'true' });
 });
 
 test('a re-serialized envelope is byte-identical and still inspects, and script text round-trips through the parsed payload', (t) => {

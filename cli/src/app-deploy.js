@@ -309,7 +309,8 @@ export function fieldDifference(field, actualRaw) {
       first_difference_byte: offset,
     };
   }
-  if (field.value !== actual) {
+  // The platform reads a true/false column left blank as false.
+  if (field.value !== actual && !(field.value === '' && actual === 'false')) {
     return { code: false, package_value: field.value, instance_value: actual };
   }
   return null;
