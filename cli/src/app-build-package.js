@@ -41,7 +41,8 @@
 // unchanged.
 
 import { createHash } from 'node:crypto';
-import { escapeXmlText, escapeXmlAttribute, derivedSysId, listWrapper, listViewNames } from './app-build-update-set.js';
+import { escapeXmlText, escapeXmlAttribute, derivedSysId, fieldElement, listWrapper, listViewNames } from './app-build-update-set.js';
+import { referencedName } from './app-named-reference.js';
 import {
   METADATA, WRAPPED, buildMetadataLinkXml, decisionFor, defaultWrappedWarning, metadataLinkXmlPath,
 } from './app-metadata-link.js';
@@ -307,11 +308,12 @@ export function scopeVerificationFields(project) {
  *
  * Same contract as scopeVerificationFields: this is what the XML writes and
  * what a deploy compares. Code values keep their exact text, so a readback
- * comparison is byte-for-byte.
+ * comparison is byte-for-byte. `readAs` is the column that answers a reference
+ * held by name: the instance stores the sys_id it resolved.
  *
  * @param {object} record — from readAppProject()
  * @param {object} app
- * @returns {Array<{name: string, value: string, code?: boolean}>}
+ * @returns {Array<{name: string, value: string, code?: boolean, readAs?: string}>}
  */
 export function recordVerificationFields(record, app) {
   const fields = [
@@ -325,7 +327,7 @@ export function recordVerificationFields(record, app) {
   ];
   for (const [name, value] of Object.entries(record.fields ?? {})) {
     if (name === 'sys_id' || RESERVED_RECORD_FIELDS.includes(name)) continue; // emitted once, from the identity
-    fields.push({ name, value: String(value) });
+    fields.push({ name, value: String(value), ...(referencedName(record.table, name, value) && { readAs: `${name}.name` }) });
   }
   // The installer drops a list that does not say which domain it is in.
   if (record.table === 'sys_ui_list' && !record.fields?.sys_domain) fields.push({ name: 'sys_domain', value: 'global' });
@@ -413,7 +415,7 @@ function recordElementLines(record, app, fields = recordVerificationFields(recor
   for (const field of fields) {
     lines.push(field.name === 'sys_scope'
       ? `    <sys_scope display_value="${escapeXmlAttribute(app.scope)}">${escapeXmlText(field.value)}</sys_scope>`
-      : `    <${field.name}>${escapeXmlText(field.value)}</${field.name}>`);
+      : `    ${fieldElement(table, field.name, field.value)}`);
   }
   lines.push(`  </${table}>`);
   return lines;

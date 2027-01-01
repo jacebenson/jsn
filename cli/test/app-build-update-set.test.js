@@ -33,7 +33,7 @@ import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { appCmd } from '../src/commands/app.js';
 import { deployAppPackage, fieldDifference, verifyInstall } from '../src/app-deploy.js';
-import { planAppPackage } from '../src/app-plan.js';
+import { planAppPackage, planSummary } from '../src/app-plan.js';
 import { quoteShellArg } from '../src/helpers.js';
 import { createYamlWorkflowMock } from './helpers/yaml-workflow-mock.js';
 import {
@@ -255,17 +255,67 @@ test('the payload describes the record, its fields, and its script as escaped te
   // Two levels of escaping: the payload's own `&#13;` is text in the envelope.
   assert.ok(xml.includes('&amp;#13;'), 'CR survives as a reference inside the escaped payload');
 
+  // The platform resolves these by the name attribute; an id is left as it is.
+  const table = value => ({ sys_id: SYS_ID_A, table: 'sys_db_object', fields: { name: 'x_1_demo_loan', super_class: value } });
+  const writers = [buildRecordPayload, record => buildRecordXml(record, project.app)];
+  for (const write of writers) {
+    assert.ok(write(table('task')).includes('<super_class name="task">task</super_class>'));
+    assert.ok(write(table(SYS_ID_B)).includes(`<super_class>${SYS_ID_B}</super_class>`));
+    const other = { sys_db_object: { user_role: 'itil' }, sys_ui_action_view: { sys_ui_view: 'ess' } };
+    assert.deepEqual(Object.entries(other).map(([name, fields]) => write({ sys_id: SYS_ID_A, table: name, fields }).match(/<(\w+) name="(\w+)">\2<\/\1>/)?.[0]),
+      ['<user_role name="itil">itil</user_role>', '<sys_ui_view name="ess">ess</sys_ui_view>']);
+    // Escaping keeps the attribute and text exact; a role's literal "NULL" is not a view sentinel.
+    const contains = write({
+      sys_id: SYS_ID_A, table: 'sys_user_role_contains',
+      fields: { role: 'NULL', contains: 'A & B "quote" <tag>' },
+    });
+    assert.ok(contains.includes('<role name="NULL">NULL</role>'));
+    assert.ok(contains.includes('<contains name="A &amp; B &quot;quote&quot; &lt;tag>">A &amp; B "quote" &lt;tag&gt;</contains>'));
+  }
+  // The instance answers with its own sys_id for that parent, so the readback compares the name.
+  const readback = (parent, hidden = [], run = verifyInstall) => {
+    const list = async (name, query) => (name === 'sys_app' ? [{ sys_id: APP_SYS_ID, name: 'Demo App', scope: 'x_1_demo', version: '1.0.0', active: 'true', js_level: 'es_latest', licensable: 'true', private: 'false', source: 'x_1_demo', trackable: 'true' }] : [Object.fromEntries(query.get('sysparm_fields').split(',').filter(field => !hidden.includes(field))
+      .map(field => [field, { sys_id: SYS_ID_A, sys_scope: APP_SYS_ID, name: 'x_1_demo_loan', super_class: SYS_ID_B, 'super_class.name': parent }[field] ?? '']))]);
+    return run({
+      project: { app: { ...project.app, version: '1.0.0' }, records: [table('task')], tombstones: [] }, sdk: { list, listStrict: list },
+      schema: { tables: { sys_db_object: { name: { type: 'string' }, super_class: { type: 'reference' } } } },
+    });
+  };
+  assert.equal((await readback('task')).verified, 1);
+  assert.match((await readback('cmdb_ci')).mismatches.at(-1), /super_class/);
+  // A parent the instance does not show leaves the table unverified, with the reason.
+  const unread = await readback('task', ['super_class.name']);
+  assert.equal(unread.verified, 0);
+  assert.deepEqual(unread.skipped, [`sys_db_object/${SYS_ID_A} super_class: the instance did not show super_class.name`]);
+  // The preview compares the same name, so a deployed parent is no change.
+  const planned = async (...args) => { const plan = await readback(...args, planAppPackage); return [plan.changes.flatMap(row => row.fields.map(field => field.field)), plan.unverified_fields]; };
+  assert.deepEqual(await planned('task', []), [[], []]);
+  assert.deepEqual(await planned('cmdb_ci', []), [['super_class'], []]);
+  assert.deepEqual(await planned('task', ['super_class.name']), [[], unread.skipped]);
+  assert.match(planSummary(await readback('task', ['super_class.name'], planAppPackage), 'fixture'),
+    /could not be compared/);
+  // A resumed deploy names what it could not compare too.
+  const resumedDeploy = await readback('task', ['super_class.name'], input => deployAppPackage({
+    ...input, resume: SYS_ID_B, sdk: { ...input.sdk, baseURL: '', request: async () => ({ result: { status: '2', status_label: 'Successful', percent_complete: 100 } }) },
+  }));
+  assert.deepEqual([resumedDeploy.records.verified, resumedDeploy.unverified_fields], [0, unread.skipped]);
+  // jsn 6.0.0 wrote this record without the name, so its set must not be taken for this one.
+  assert.notEqual(contentFingerprint([table('task')]), '5073d120919a3b30');
+
   // A list is loaded by the table named on its wrapper, and dropped without a domain.
   // A named view's wrapper carries the view's coalesced name; the inner <view> still carries its sys_id.
   const NAMED_VIEW = '9'.repeat(32), NAMED_VIEW_NAME = 'x_1_demo_loan_detailed';
   const viewNames = new Map([[NAMED_VIEW, NAMED_VIEW_NAME]]);
   const inline = document => document.replace(/^<\?xml[^>]*>/, '').replace(/>\s+</g, '><').trim();
-  for (const [view, expected] of [['Default view', ''], [NAMED_VIEW, NAMED_VIEW_NAME], ['named_string_view', 'named_string_view']]) {
+  for (const [view, expected] of [
+    ['Default view', ''], ['default_view', ''], ['NULL', ''],
+    [NAMED_VIEW, NAMED_VIEW_NAME], ['named_string_view', 'named_string_view'],
+  ]) {
     const list = { sys_id: SYS_ID_A, table: 'sys_ui_list', fields: { name: 'x_1_demo_loan', view } };
     const wrapper = `<sys_ui_list table="x_1_demo_loan" parent="" relationship="" sys_domain="global" view="${expected}">`;
     for (const document of [buildRecordPayload(list, [], viewNames), inline(buildRecordXml(list, project.app, { viewNames }))]) {
       assert.ok(document.startsWith(`<record_update>${wrapper}<sys_ui_list action="INSERT_OR_UPDATE" apply_defaults="true">`), document);
-      assert.ok(document.includes(`<view>${view}</view>`), document);
+      assert.ok(document.includes(view === 'named_string_view' ? `<view name="${view}">${view}</view>` : `<view>${view}</view>`), document);
       assert.ok(document.endsWith('<sys_domain>global</sys_domain></sys_ui_list></sys_ui_list></record_update>'), document);
     }
   }
@@ -285,6 +335,18 @@ test('the payload describes the record, its fields, and its script as escaped te
   }
   assert.deepEqual(planFluentConversion({ dir: sdk }).records.map(record => record.fields),
     [{ choice_action: '', source_field: 'u_name' }, { comments: '', name: 'Laptop' }, { comments: '', name: 'Laptop' }]);
+  // A default view's made-up id becomes the literal default view; escaped names and a role's "NULL" stay exact.
+  const namedSdk = writeSdkBuild(t, {
+    sys_ui_list: [`<sys_ui_list action="INSERT_OR_UPDATE"><sys_id>${SYS_ID_A}</sys_id><name>x_1_demo_loan</name>`
+      + `<view name="Default view">${SYS_ID_B}</view></sys_ui_list>`],
+    sys_user_role_contains: [`<sys_user_role_contains action="INSERT_OR_UPDATE"><sys_id>${SYS_ID_A}</sys_id>`
+      + `<role name="NULL">${SYS_ID_B}</role><contains name="A &amp; B &quot;quote&quot; &lt;tag&gt;">${'7'.repeat(32)}</contains>`
+      + '</sys_user_role_contains>'],
+  });
+  const named = planFluentConversion({ dir: namedSdk.sdk }).records;
+  assert.equal(named.find(record => record.table === 'sys_ui_list').fields.view, 'Default view');
+  assert.deepEqual(named.find(record => record.table === 'sys_user_role_contains').fields,
+    { role: 'NULL', contains: 'A & B "quote" <tag>' });
   // A pull keeps one too, whether the default is the table's own, a parent table's, a layout row's or an override's. Any other blank is left out.
   const [ENTRY, JOB, SECTION, ELEMENT, ASSET] = ['1', '2', '3', '4', '5'].map(digit => digit.repeat(32));
   const rows = {
@@ -1254,6 +1316,11 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
         sdkRow('sys_hub_action_status_metadata', RULES, { action_type_id: ACTION }),
         sdkClear('sys_hub_status_condition', `action_status_metadata_id=${RULES}`),
       ],
+      // The SDK makes up an id for a parent table it does not ship; the name beside it is what resolves.
+      sys_db_object: [
+        sdkRow('sys_db_object', id('89').slice(32), { name: 'x_test_app_order', super_class: OTHER }).replace('<super_class>', '<super_class name="task">'),
+        sdkRow('sys_db_object', id('98').slice(32), { name: 'x_test_app_line', super_class: id('89').slice(32) }).replace('<super_class>', '<super_class name="x_test_app_order">'),
+      ],
     });
 
     const converted = runApp(project, ['convert', project.sdk, '--out', project.out]);
@@ -1261,6 +1328,11 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
     const artifact = path.join(path.dirname(project.out), 'app.xml');
     const built = runApp(project, ['build', '--dir', project.out, '--out', artifact]);
     assert.equal(built.status, 0, built.stderr);
+    const parents = [...fs.readFileSync(artifact, 'utf8').matchAll(/&lt;super_class.*?\/super_class&gt;/g)].map(match => match[0]);
+    assert.deepEqual(parents.sort(), [
+      '&lt;super_class name="task"&gt;task&lt;/super_class&gt;',
+      `&lt;super_class&gt;${id('89').slice(32)}&lt;/super_class&gt;`,
+    ]);
 
     const row = (table, sysId, fields) => [`${table}/${sysId}`, { table, fields: { sys_id: sysId, ...fields } }];
     const state = new Map([
@@ -1295,6 +1367,8 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
     assert.deepEqual([...state.keys()].sort(), [
       `sys_choice/${CHOICE}`,
       `sys_choice/${FLOW_CHOICE}`,
+      `sys_db_object/${id('89').slice(32)}`,
+      `sys_db_object/${id('98').slice(32)}`,
       `sys_documentation/${id('a')}`,
       `sys_element_mapping/${id('c')}`,
       `sys_hub_action_instance_v2/${KEPT}`,

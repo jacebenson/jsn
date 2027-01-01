@@ -282,6 +282,12 @@ export function rawText(value) {
   return String(value);
 }
 
+/** The column that answers this field: a reference held by name is read as its target's name. */
+export const readbackColumn = field => field.readAs ?? field.name;
+
+/** Why the instance's row did not answer for this field. */
+export const unreadReason = field => (field.readAs ? `the instance did not show ${field.readAs}` : 'not a column on this table');
+
 /**
  * How one field the package carries differs from what the instance stored.
  *
@@ -600,7 +606,7 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
   for (const record of projectRecords(project)) {
     const fields = recordVerificationFields(record, app);
     const columns = schema?.tables?.[record.table];
-    const fieldNames = fields.map(field => field.name);
+    const fieldNames = fields.map(readbackColumn);
     // A partial sys_db_object update can omit name from the package record;
     // ask for it so the probe uses the installed row's name, not the declaration.
     if (record.table === 'sys_db_object' && !fieldNames.includes('name')) fieldNames.push('name');
@@ -612,6 +618,7 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
       continue;
     }
     const differences = [];
+    let unread = false;
     // A matching sys_db_object row does not prove that the installer made
     // the table. Probe the actual Table API, including empty existing tables,
     // before either install success or Flow Designer publication is allowed.
@@ -653,17 +660,19 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
       if (field.verify === false) continue;
       // Found by its key, the row carries the platform's sys_id, not the package's.
       if (read.key && field.name === 'sys_id') continue;
-      if (!read.present.has(field.name)) {
-        skipped.push(`${record.table}/${record.sys_id} ${field.name}: not a column on this table`);
+      if (!read.present.has(readbackColumn(field))) {
+        skipped.push(`${record.table}/${record.sys_id} ${field.name}: ${unreadReason(field)}`);
+        // The column is there and what it refers to was not shown, so this record is not verified.
+        if (field.readAs) unread = true;
         continue;
       }
       const difference = compareField({
-        table: record.table, sysId: record.sys_id, field: typedField(field, columns), actual: rawText(found[0][field.name]),
+        table: record.table, sysId: record.sys_id, field: typedField(field, columns), actual: rawText(found[0][readbackColumn(field)]),
       });
       if (difference) differences.push(difference);
     }
     if (differences.length) mismatches.push(...differences);
-    else {
+    else if (!unread) {
       verified += 1;
       if (read.key) matchedByKey.push(`${record.table}/${record.sys_id} is ${record.table}/${read.sysId} (${read.key})`);
     }
@@ -1080,7 +1089,7 @@ export async function deployAppPackage({
         app_verified: verification.app_verified,
       },
       matched_by_key: verification.matched_by_key,
-      unverified_fields: verification.unverified_fields,
+      unverified_fields: verification.skipped,
       deletes: { verified: 0, total: 0, already_absent: 0, unverified: [] },
       schema: { checked: false, source: 'resumed' },
       warnings: [],
