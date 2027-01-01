@@ -475,7 +475,7 @@ export function flowsCmd(wrap) {
             if (!argv.action) {
               const lifecycle = await publishFlowLifecycle(app.sdk, app.getEffectiveInstance(), sysID);
               return app.ok(lifecycle, {
-                summary: `Published ${sysID}; active=${lifecycle.active}; version=${lifecycle.version?.sys_id ?? lifecycle.version?.id ?? 'read back'}`,
+                summary: `Published ${sysID}; active=${lifecycle.active}; version=${unwrapSysId(lifecycle.version) || 'read back'}`,
                 breadcrumbs: [{ action: 'status', cmd: `jsn flows status ${sysID}`, description: 'Verify the flow will run' }],
               });
             }

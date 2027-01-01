@@ -204,7 +204,7 @@ export function flowDesignerServer({ fail = () => null, patchEditor = 'self', ex
       return [...state.flows.values()].filter(flow => wanted.includes(flow.id) || wanted.includes(`name=${flow.name}`)).map(flowRow);
     },
     sys_hub_flow_snapshot: query => [...state.flows.values()].map(flow => flow.snapshot).filter(snapshot => snapshot && query.get('sysparm_query') === `sys_id=${snapshot.sys_id}`),
-    sys_hub_flow_version: () => state.versions,
+    sys_hub_flow_version: () => state.versions.map(version => ({ ...version, sys_id: { value: version.sys_id, display_value: version.sys_id } })),
     sys_update_xml: () => state.versions.slice(-1).map(version => ({ sys_id: sysId('update'), name: `sys_hub_flow_${version.flow}`, type: 'Flow', update_set: { value: contextSet, display_value: 'Fixture' }, payload: `<record_update><sys_hub_flow><sys_id>${version.flow}</sys_id><version_record>${version.sys_id}</version_record></sys_hub_flow></record_update>` })),
   };
 
