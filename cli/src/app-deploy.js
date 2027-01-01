@@ -155,7 +155,7 @@ function notInstalled(message, hint, cause = null) {
  * Every rejection here happens before the platform has been asked to install
  * anything, so the message can say so plainly.
  *
- * @param {{sdk: object, project: object, zip: Buffer, demoData?: boolean, foreign?: boolean}} input — `foreign`: the scope is under another vendor's code
+ * @param {{sdk: object, project: object, zip: Buffer, demoData?: boolean, foreign?: boolean}} input `foreign`: the scope is under another vendor's code
  * @returns {Promise<{tracker: string}>}
  */
 async function startInstall({ sdk, project, zip, demoData = false, foreign = false }) {
