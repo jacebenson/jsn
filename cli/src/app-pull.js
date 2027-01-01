@@ -1200,6 +1200,7 @@ function autoGroupRecords(ordered, claimedByDisk, customGrouping = null) {
     }
   }
 
+  const flowVariableOwner = name => /^var__m_sys_hub_(?:flow|action)_(?:input|output|variable)_([0-9a-f]{32})$/.exec(name ?? '')?.[1];
   const attach = (parentNode, childRecord) => {
     const childId = recordIdentity(childRecord);
     if (!parentNode || claimedByDisk.has(childId) || grouped.has(childId)) return;
@@ -1210,15 +1211,14 @@ function autoGroupRecords(ordered, claimedByDisk, customGrouping = null) {
   for (const record of ordered) {
     if (record.table === 'sys_dictionary_override' && record.fields.name && record.fields.element) {
       attach(dictsByTableAndElement.get(`${record.fields.name}:${record.fields.element}`), record);
+    } else if ((record.table === 'sys_documentation' || record.table === 'sys_choice') && flowVariableOwner(record.fields.name)) {
+      const ownerId = flowVariableOwner(record.fields.name);
+      attach(byTableAndId.get(`sys_hub_flow:${ownerId}`)
+        ?? byTableAndId.get(`sys_hub_flow_snapshot:${ownerId}`)
+        ?? byTableAndId.get(`sys_hub_action_type_definition:${ownerId}`)
+        ?? byTableAndId.get(`sys_hub_action_type_snapshot:${ownerId}`), record);
     } else if (record.table === 'sys_documentation' && record.fields.name) {
-      const flowDocMatch = record.fields.name.match(/^var__m_sys_hub_(?:flow|action)_(?:input|output|variable)_([0-9a-f]{32})$/);
-      if (flowDocMatch) {
-        const ownerId = flowDocMatch[1];
-        attach(byTableAndId.get(`sys_hub_flow:${ownerId}`)
-          ?? byTableAndId.get(`sys_hub_flow_snapshot:${ownerId}`)
-          ?? byTableAndId.get(`sys_hub_action_type_definition:${ownerId}`)
-          ?? byTableAndId.get(`sys_hub_action_type_snapshot:${ownerId}`), record);
-      } else if (record.fields.element) {
+      if (record.fields.element) {
         attach(dictsByTableAndElement.get(`${record.fields.name}:${record.fields.element}`)
           ?? tablesByName.get(record.fields.name), record);
       } else {

@@ -47,7 +47,7 @@ import {
   METADATA, WRAPPED, buildMetadataLinkXml, decisionFor, defaultWrappedWarning, metadataLinkXmlPath,
 } from './app-metadata-link.js';
 import { errInvalidProject, installDirectory } from './app-project.js';
-import { childPlacement, projectInstallRecords, projectRecords } from './app-install-unit.js';
+import { childPlacement, nestedChoiceLists, projectInstallRecords, projectRecords } from './app-install-unit.js';
 import { writeZip } from './zip-writer.js';
 
 /** The inventory's `#version` line: the package format, not the app version. */
@@ -395,12 +395,28 @@ export function buildRecordXml(record, app, { packageFields = true, placement = 
       if (placement(parent.table, child.table) !== 'nested') continue;
       // sys_choice children of sys_dictionary are emitted as a dedicated
       // /update/sys_choice_<table>_<element>.xml <sys_choice_set> document.
-      if (parent.table === 'sys_dictionary' && child.table === 'sys_choice') continue;
+      if (child.table === 'sys_choice') continue;
       lines.push(...recordElementLines(child, app));
       addNested(child);
     }
   };
   addNested(record);
+  // A flow's choices sit one level down, on its snapshot. Follow only nested
+  // placement: a standalone child's choices belong to its own document.
+  const collectChoiceLists = (parent) => [
+    ...nestedChoiceLists(parent),
+    ...(parent.children ?? [])
+      .filter(child => child.table !== 'sys_choice' && placement(parent.table, child.table) === 'nested')
+      .flatMap(collectChoiceLists),
+  ];
+  // A choice is not an application file; its choice set or list element names
+  // the app, so the row carries neither package field.
+  const choiceRowFields = row => recordVerificationFields(row, app)
+    .filter(field => field.name !== 'sys_scope' && field.name !== 'sys_update_name');
+  for (const { table: owner, field, rows } of collectChoiceLists(record)) {
+    lines.push(`  <sys_choice field="${escapeXmlAttribute(field)}" table="${escapeXmlAttribute(owner)}">`,
+      ...rows.flatMap(row => recordElementLines(row, app, choiceRowFields(row))), '  </sys_choice>');
+  }
   if (list) lines.push('</sys_ui_list>');
   lines.push('</record_update>', '');
   return lines.join('\n');

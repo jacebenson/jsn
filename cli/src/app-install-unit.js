@@ -138,6 +138,10 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
       placement: 'nested',
       reason: 'Flow Designer input and output documentation (var__m_sys_hub_action_*) travels nested inside its sys_hub_action_type_definition update document.',
     }),
+    sys_choice: Object.freeze({
+      placement: 'nested',
+      reason: 'Flow Designer input and output choices (var__m_sys_hub_action_*) travel nested inside their sys_hub_action_type_definition update document.',
+    }),
   }),
   sys_hub_action_type_snapshot: Object.freeze({
     sys_hub_action_input: Object.freeze({
@@ -158,6 +162,10 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
     sys_documentation: Object.freeze({
       placement: 'nested',
       reason: 'Flow Designer snapshot input and output documentation travels nested inside its sys_hub_action_type_snapshot update document.',
+    }),
+    sys_choice: Object.freeze({
+      placement: 'nested',
+      reason: 'Flow Designer snapshot input and output choices (var__m_sys_hub_action_*) travel nested inside their sys_hub_action_type_snapshot update document.',
     }),
   }),
   sys_hub_step_instance: Object.freeze({
@@ -267,6 +275,10 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
       placement: 'nested',
       reason: 'Flow Designer variable documentation (var__m_sys_hub_flow_*) travels nested inside its sys_hub_flow update document.',
     }),
+    sys_choice: Object.freeze({
+      placement: 'nested',
+      reason: 'Flow Designer input and output choices (var__m_sys_hub_flow_*) travel nested inside their sys_hub_flow update document.',
+    }),
   }),
   sys_hub_flow_snapshot: Object.freeze({
     sys_hub_trigger_instance: Object.freeze({
@@ -342,6 +354,10 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
     sys_documentation: Object.freeze({
       placement: 'nested',
       reason: 'Flow Designer snapshot variable documentation travels nested inside its sys_hub_flow_snapshot update document.',
+    }),
+    sys_choice: Object.freeze({
+      placement: 'nested',
+      reason: 'Flow Designer snapshot input and output choices (var__m_sys_hub_flow_*) travel nested inside their sys_hub_flow_snapshot update document.',
     }),
   }),
   sys_hub_action_instance: Object.freeze({
@@ -501,6 +517,24 @@ export function childInheritedFields(parentTable, childTable, parentRecord) {
  */
 export function childPlacement(parentTable, childTable) {
   return INSTALL_UNIT_DECISIONS[parentTable]?.[childTable]?.placement ?? null;
+}
+
+/**
+ * A flow or action record's nested choices, one list per variable. The platform
+ * drops a choice row that loads bare beside its input; it keeps the rows inside
+ * a `<sys_choice field table>` element, the form the Now SDK writes.
+ */
+export function nestedChoiceLists(record) {
+  const lists = new Map();
+  if (record.table === 'sys_dictionary') return [];
+  for (const child of record.children ?? []) {
+    if (child.table !== 'sys_choice' || childPlacement(record.table, child.table) !== 'nested') continue;
+    const { name: table = '', element: field = '' } = child.fields;
+    const key = `${table}:${field}`;
+    if (!lists.has(key)) lists.set(key, { table, field, rows: [] });
+    lists.get(key).rows.push(child);
+  }
+  return [...lists.values()];
 }
 
 /**
