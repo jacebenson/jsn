@@ -38,7 +38,7 @@ node .github/scripts/check-docs.mjs
 ```
 
 - `npm test` runs the offline CLI suite and prints
-  `Offline registered tests: N / 1000`.
+  `Offline registered tests: N; duration: D ms (informational)`.
 - `npm run test:workflows` runs GitHub tooling tests and selector/live-gate
   contract tests in `.github/tests/`.
 - `node .github/scripts/check-docs.mjs` checks Markdown paths, relative links
@@ -52,15 +52,19 @@ the same runner and credentials setup documented there.
 
 ## Offline CLI suite
 
-### Budget
+### Outcome policy
 
-The offline CLI suite has a hard ceiling of **1,000 registered tests** and
-currently has **93 files / 1,000 tests**. `cli/scripts/test.mjs` reads Node's final
-test-runner summary through `cli/scripts/test-count-reporter.mjs`, prints the
-count, and exits nonzero if the count exceeds 1,000 or the summary is missing or
-malformed. `.github/workflows/cli.yml` saves the summary on the Ubuntu lane and
-runs `.github/scripts/check-test-budget.mjs` as a separate CI step, which also
-rejects a missing, malformed, zero-count or non-clean summary.
+`cli/scripts/test.mjs` reads Node's final test-runner summary through
+`cli/scripts/test-count-reporter.mjs` and preserves the runner's nonzero exit
+status. A summary must have a positive registered count, nonnegative integer
+outcome counts that add up to that total, and zero failures or cancellations.
+Missing, malformed or incomplete summaries fail. `.github/workflows/cli.yml`
+saves the summary on the Ubuntu lane and independently validates it with
+`.github/scripts/check-test-budget.mjs` using the same rules.
+
+Count and duration are informational; neither has a numeric gate. Duration is
+reported from the final runner event when available. Coverage decisions follow
+the outcome and costly-failure rules above.
 
 Keep tests fast and deterministic: use fixture credentials/transports, no live
 instance or real keyring, no multi-second sleeps or real-time polling loops, and
