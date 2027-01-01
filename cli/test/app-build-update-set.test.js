@@ -33,7 +33,7 @@ import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { appCmd } from '../src/commands/app.js';
 import { deployAppPackage, fieldDifference, verifyInstall } from '../src/app-deploy.js';
-import { planAppPackage } from '../src/app-plan.js';
+import { planAppPackage, planSummary } from '../src/app-plan.js';
 import { quoteShellArg } from '../src/helpers.js';
 import { createYamlWorkflowMock } from './helpers/yaml-workflow-mock.js';
 import {
@@ -257,12 +257,20 @@ test('the payload describes the record, its fields, and its script as escaped te
 
   // The platform resolves these by the name attribute; an id is left as it is.
   const table = value => ({ sys_id: SYS_ID_A, table: 'sys_db_object', fields: { name: 'x_1_demo_loan', super_class: value } });
-  for (const write of [buildRecordPayload, record => buildRecordXml(record, project.app)]) {
+  const writers = [buildRecordPayload, record => buildRecordXml(record, project.app)];
+  for (const write of writers) {
     assert.ok(write(table('task')).includes('<super_class name="task">task</super_class>'));
     assert.ok(write(table(SYS_ID_B)).includes(`<super_class>${SYS_ID_B}</super_class>`));
     const other = { sys_db_object: { user_role: 'itil' }, sys_ui_action_view: { sys_ui_view: 'ess' } };
     assert.deepEqual(Object.entries(other).map(([name, fields]) => write({ sys_id: SYS_ID_A, table: name, fields }).match(/<(\w+) name="(\w+)">\2<\/\1>/)?.[0]),
       ['<user_role name="itil">itil</user_role>', '<sys_ui_view name="ess">ess</sys_ui_view>']);
+    // Escaping keeps the attribute and text exact; a role's literal "NULL" is not a view sentinel.
+    const contains = write({
+      sys_id: SYS_ID_A, table: 'sys_user_role_contains',
+      fields: { role: 'NULL', contains: 'A & B "quote" <tag>' },
+    });
+    assert.ok(contains.includes('<role name="NULL">NULL</role>'));
+    assert.ok(contains.includes('<contains name="A &amp; B &quot;quote&quot; &lt;tag>">A &amp; B "quote" &lt;tag&gt;</contains>'));
   }
   // The instance answers with its own sys_id for that parent, so the readback compares the name.
   const readback = (parent, hidden = [], run = verifyInstall) => {
@@ -284,6 +292,8 @@ test('the payload describes the record, its fields, and its script as escaped te
   assert.deepEqual(await planned('task', []), [[], []]);
   assert.deepEqual(await planned('cmdb_ci', []), [['super_class'], []]);
   assert.deepEqual(await planned('task', ['super_class.name']), [[], unread.skipped]);
+  assert.match(planSummary(await readback('task', ['super_class.name'], planAppPackage), 'fixture'),
+    /could not be compared/);
   // A resumed deploy names what it could not compare too.
   const resumedDeploy = await readback('task', ['super_class.name'], input => deployAppPackage({
     ...input, resume: SYS_ID_B, sdk: { ...input.sdk, baseURL: '', request: async () => ({ result: { status: '2', status_label: 'Successful', percent_complete: 100 } }) },
@@ -297,7 +307,10 @@ test('the payload describes the record, its fields, and its script as escaped te
   const NAMED_VIEW = '9'.repeat(32), NAMED_VIEW_NAME = 'x_1_demo_loan_detailed';
   const viewNames = new Map([[NAMED_VIEW, NAMED_VIEW_NAME]]);
   const inline = document => document.replace(/^<\?xml[^>]*>/, '').replace(/>\s+</g, '><').trim();
-  for (const [view, expected] of [['Default view', ''], [NAMED_VIEW, NAMED_VIEW_NAME], ['named_string_view', 'named_string_view']]) {
+  for (const [view, expected] of [
+    ['Default view', ''], ['default_view', ''], ['NULL', ''],
+    [NAMED_VIEW, NAMED_VIEW_NAME], ['named_string_view', 'named_string_view'],
+  ]) {
     const list = { sys_id: SYS_ID_A, table: 'sys_ui_list', fields: { name: 'x_1_demo_loan', view } };
     const wrapper = `<sys_ui_list table="x_1_demo_loan" parent="" relationship="" sys_domain="global" view="${expected}">`;
     for (const document of [buildRecordPayload(list, [], viewNames), inline(buildRecordXml(list, project.app, { viewNames }))]) {
@@ -322,6 +335,18 @@ test('the payload describes the record, its fields, and its script as escaped te
   }
   assert.deepEqual(planFluentConversion({ dir: sdk }).records.map(record => record.fields),
     [{ choice_action: '', source_field: 'u_name' }, { comments: '', name: 'Laptop' }, { comments: '', name: 'Laptop' }]);
+  // A default view's made-up id becomes the literal default view; escaped names and a role's "NULL" stay exact.
+  const namedSdk = writeSdkBuild(t, {
+    sys_ui_list: [`<sys_ui_list action="INSERT_OR_UPDATE"><sys_id>${SYS_ID_A}</sys_id><name>x_1_demo_loan</name>`
+      + `<view name="Default view">${SYS_ID_B}</view></sys_ui_list>`],
+    sys_user_role_contains: [`<sys_user_role_contains action="INSERT_OR_UPDATE"><sys_id>${SYS_ID_A}</sys_id>`
+      + `<role name="NULL">${SYS_ID_B}</role><contains name="A &amp; B &quot;quote&quot; &lt;tag&gt;">${'7'.repeat(32)}</contains>`
+      + '</sys_user_role_contains>'],
+  });
+  const named = planFluentConversion({ dir: namedSdk.sdk }).records;
+  assert.equal(named.find(record => record.table === 'sys_ui_list').fields.view, 'Default view');
+  assert.deepEqual(named.find(record => record.table === 'sys_user_role_contains').fields,
+    { role: 'NULL', contains: 'A & B "quote" <tag>' });
   // A pull keeps one too, whether the default is the table's own, a parent table's, a layout row's or an override's. Any other blank is left out.
   const [ENTRY, JOB, SECTION, ELEMENT, ASSET] = ['1', '2', '3', '4', '5'].map(digit => digit.repeat(32));
   const rows = {

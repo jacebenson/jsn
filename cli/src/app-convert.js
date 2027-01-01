@@ -36,7 +36,7 @@ import { SaxesParser } from 'saxes';
 import { AppError, errUsage } from './errors.js';
 import { SCRIPT_ELEMENTS } from './app-pull.js';
 import { cleanupKey, cleanupScopeProblem, parseCleanupQuery } from './app-cleanup.js';
-import { referencedName } from './app-named-reference.js';
+import { carriedReferenceName } from './app-named-reference.js';
 
 export const CONFIG_FILE = 'now.config.json';
 export const BUILD_DIR = path.join('dist', 'app');
@@ -535,8 +535,9 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
   const shipped = new Set(converted.map(record => record.sys_id));
   for (const { record, names } of namedReferences) {
     for (const [field, name] of names) {
-      const id = record.fields[field];
-      if (SYS_ID.test(id ?? '') && !shipped.has(id) && referencedName(record.table, field, name)) record.fields[field] = name.trim();
+      const id = String(record.fields[field] ?? '').trim();
+      const carried = carriedReferenceName(record.table, field, name);
+      if (SYS_ID.test(id) && !shipped.has(id) && carried) record.fields[field] = carried;
     }
   }
 

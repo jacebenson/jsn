@@ -414,7 +414,9 @@ export function planSummary(plan, instance) {
   for (const problem of plan.problems) lines.push(`  problem: ${problem}`);
   lines.push(plan.adds.length || plan.changes.length || plan.deletes.length || plan.unmanaged.length
     ? 'Nothing was written.'
-    : 'No changes: the instance holds exactly what this package carries.');
+    : plan.unverified_fields.length
+      ? 'No changes in the fields compared; the fields above could not be compared.'
+      : 'No changes: the instance holds exactly what this package carries.');
   return lines.join('\n');
 }
 
