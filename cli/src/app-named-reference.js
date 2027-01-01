@@ -5,7 +5,7 @@
 // matches the element's `name` attribute instead, so a project holds the name
 // (`"super_class": "task"`) and both backends write that attribute.
 
-const SYS_ID = /^[a-f0-9]{32}$/;
+const SYS_ID = /^[a-f0-9]{32}$/i;
 const NAMED_REFERENCES = Object.freeze({
   sys_db_object: ['super_class', 'user_role'],
   sys_index: ['table'],
@@ -19,15 +19,26 @@ const NAMED_REFERENCES = Object.freeze({
   sys_ui_section: ['view'],
 });
 // The Default view is a row whose sys_id is this text, on every instance.
-const DEFAULT_VIEW = 'Default view';
+// listWrapper also treats these spellings of the default/NULL view as blank.
+const DEFAULT_VIEWS = new Set(['Default view', 'default_view', 'NULL']);
+const VIEW_FIELDS = new Set(['view', 'sys_ui_view']);
 
 /** Whether this field is a reference the platform resolves by name. */
 export function isNamedReference(table, field) {
   return Object.hasOwn(NAMED_REFERENCES, table) && NAMED_REFERENCES[table].includes(field);
 }
 
+/** The name an SDK build carries beside a reference id, or '' for blank/sys_id/other fields. */
+export function carriedReferenceName(table, field, value) {
+  if (!isNamedReference(table, field)) return '';
+  const raw = String(value ?? '');
+  const name = raw.trim();
+  return name && !SYS_ID.test(name) ? raw : '';
+}
+
 /** The name this value refers to, or '' when it is a sys_id, blank or not such a reference. */
 export function referencedName(table, field, value) {
-  const name = String(value ?? '').trim();
-  return name && name !== DEFAULT_VIEW && !SYS_ID.test(name) && isNamedReference(table, field) ? name : '';
+  const name = carriedReferenceName(table, field, value);
+  if (!name) return '';
+  return VIEW_FIELDS.has(field) && DEFAULT_VIEWS.has(name.trim()) ? '' : name;
 }
