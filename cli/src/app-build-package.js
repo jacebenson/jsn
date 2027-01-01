@@ -41,7 +41,7 @@
 // unchanged.
 
 import { createHash } from 'node:crypto';
-import { escapeXmlText, escapeXmlAttribute, derivedSysId } from './app-build-update-set.js';
+import { escapeXmlText, escapeXmlAttribute, derivedSysId, listWrapper, listViewNames } from './app-build-update-set.js';
 import {
   METADATA, WRAPPED, buildMetadataLinkXml, decisionFor, defaultWrappedWarning, metadataLinkXmlPath,
 } from './app-metadata-link.js';
@@ -345,6 +345,8 @@ export function recordVerificationFields(record, app) {
     if (name === 'sys_id' || RESERVED_RECORD_FIELDS.includes(name)) continue; // emitted once, from the identity
     fields.push({ name, value: String(value) });
   }
+  // The installer drops a list that does not say which domain it is in.
+  if (record.table === 'sys_ui_list' && !record.fields?.sys_domain) fields.push({ name: 'sys_domain', value: 'global' });
   for (const [name, entry] of Object.entries(record.code ?? {})) {
     fields.push({ name, value: String(entry.text), code: true });
   }
@@ -394,14 +396,15 @@ export function buildScopeXml(project) {
  * @param {{packageFields?: boolean, placement?: Function}} [options]
  * @returns {string}
  */
-export function buildRecordXml(record, app, { packageFields = true, placement = childPlacement } = {}) {
+export function buildRecordXml(record, app, { packageFields = true, placement = childPlacement, viewNames = null } = {}) {
   const table = record.table;
   const fields = packageFields
     ? recordVerificationFields(record, app)
     : recordVerificationFields(record, app).filter(field => field.name !== 'sys_scope' && field.name !== 'sys_update_name');
+  const list = listWrapper(record, viewNames);
   const lines = [
     '<?xml version="1.0"?>',
-    `<record_update table="${escapeXmlAttribute(table)}">`,
+    ...(list ? ['<record_update>', `<${list}>`] : [`<record_update table="${escapeXmlAttribute(table)}">`]),
     ...recordElementLines(record, app, fields),
   ];
   for (const child of record.children ?? []) {
@@ -412,6 +415,7 @@ export function buildRecordXml(record, app, { packageFields = true, placement = 
       lines.push(...recordElementLines(child, app));
     }
   }
+  if (list) lines.push('</sys_ui_list>');
   lines.push('</record_update>', '');
   return lines.join('\n');
 }
@@ -696,6 +700,7 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
     }
   }
 
+  const viewNames = listViewNames(projectRecords(project));
   const recordFiles = [];
   for (const record of ordered) {
     if (record.table === 'sys_choice' && record.fields?.name && record.fields?.element) {
@@ -704,7 +709,7 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
     }
     const decision = decisions.get(record.sys_id);
     if (decision.decision === METADATA) {
-      recordFiles.push({ name: recordXmlPath(record), bytes: Buffer.from(buildRecordXml(record, app), 'utf8') });
+      recordFiles.push({ name: recordXmlPath(record), bytes: Buffer.from(buildRecordXml(record, app, { viewNames }), 'utf8') });
       continue;
     }
     // One warning per table: two defaulted rows on the same table are one
@@ -717,7 +722,7 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
     // sys_scope/sys_update_name write instructions, which are the package's
     // bookkeeping and not the row's fields. The installer scopes the row
     // from the snapshot and computes the update name itself.
-    const innerXml = buildRecordXml(record, app, { packageFields: false });
+    const innerXml = buildRecordXml(record, app, { packageFields: false, viewNames });
     recordFiles.push({
       name: metadataLinkXmlPath(record),
       bytes: Buffer.from(buildMetadataLinkXml({ record, app, appSysId, innerXml }), 'utf8'),

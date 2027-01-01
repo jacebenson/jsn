@@ -42,7 +42,7 @@ import {
 } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
 import { projectRecords } from './app-install-unit.js';
-import { checkRecordsAgainstSchema, readInstanceSchema, uncheckedRecordsError } from './app-schema.js';
+import { checkRecordsAgainstSchema, mergePackageSchema, readInstanceSchema, uncheckedRecordsError } from './app-schema.js';
 import { isSuccessfulProgress, waitForCicdProgress } from './update-set-apply.js';
 import { publishFlows } from './flow-publish.js';
 import { parseUploadFormCSRF } from './sdk.js';
@@ -309,10 +309,19 @@ export function fieldDifference(field, actualRaw) {
       first_difference_byte: offset,
     };
   }
-  if (field.value !== actual) {
+  // The platform reads a true/false column left blank as false. Only a column
+  // whose schema establishes that type gets this reading; an unknown or string
+  // column holding the literal "false" is a real disagreement.
+  if (field.value !== actual && !(field.type === 'boolean' && field.value === '' && actual === 'false')) {
     return { code: false, package_value: field.value, instance_value: actual };
   }
   return null;
+}
+
+/** Copy a field with its dictionary type when the schema establishes one. */
+function typedField(field, columns) {
+  const type = columns && Object.hasOwn(columns, field.name) ? columns[field.name]?.type : '';
+  return type ? { ...field, type } : field;
 }
 
 /**
@@ -552,12 +561,13 @@ async function checkDeletes({ sdk, project, before }) {
  *   deletes_verified: number, deletes_total: number, deletes_already_absent: string[],
  *   deletes_unverified: string[], mismatches: string[]}>}
  */
-export async function verifyInstall({ sdk, project, before = null }) {
+export async function verifyInstall({ sdk, project, before = null, schema = null }) {
   const app = project.app;
   const appSysId = packageAppSysId(app);
   const mismatches = [];
 
   const scopeFields = scopeVerificationFields(project);
+  const appColumns = schema?.tables?.sys_app;
   const rows = await sdk.list('sys_app', new URLSearchParams({
     sysparm_query: `scope=${app.scope}`,
     sysparm_fields: scopeFields.map(field => field.name).join(','),
@@ -573,7 +583,9 @@ export async function verifyInstall({ sdk, project, before = null }) {
   } else {
     appVerified = true;
     for (const field of scopeFields.filter(entry => entry.verify !== false)) {
-      const difference = compareField({ table: 'sys_app', sysId: appSysId, field, actual: rawText(appRows[0][field.name]) });
+      const difference = compareField({
+        table: 'sys_app', sysId: appSysId, field: typedField(field, appColumns), actual: rawText(appRows[0][field.name]),
+      });
       if (difference) mismatches.push(difference);
     }
   }
@@ -583,6 +595,7 @@ export async function verifyInstall({ sdk, project, before = null }) {
   const matchedByKey = [];
   for (const record of packagedRecords(project)) {
     const fields = recordVerificationFields(record, app);
+    const columns = schema?.tables?.[record.table];
     const read = await readInstalledRow(sdk, record, fields.map(field => field.name));
     const found = read.rows;
     if (found.length !== 1) {
@@ -603,7 +616,7 @@ export async function verifyInstall({ sdk, project, before = null }) {
         continue;
       }
       const difference = compareField({
-        table: record.table, sysId: record.sys_id, field, actual: rawText(found[0][field.name]),
+        table: record.table, sysId: record.sys_id, field: typedField(field, columns), actual: rawText(found[0][field.name]),
       });
       if (difference) differences.push(difference);
     }
@@ -872,7 +885,7 @@ export async function activatePackagedDesignerRecords(sdk, project, options = {}
  * @param {{sdk: object, project: object, schema: object|null}} input
  * @returns {Promise<object>} a versioned schema document
  */
-async function loadDeploySchema({ sdk, project, schema }) {
+async function loadDeploySchema({ sdk, project, schema, resuming = false }) {
   if (schema) return schema;
   // Children install too, so their tables must be in the dictionary read: a
   // child table missing here would fail the check as "not in the schema"
@@ -884,10 +897,16 @@ async function loadDeploySchema({ sdk, project, schema }) {
     const detail = String(error?.message || error).split('\n')[0].trim();
     throw new AppError(
       CodeAPI,
-      `The table dictionary could not be read, so the package was not uploaded: ${detail}`,
-      'jsn app deploy validates every record field against sys_dictionary before it uploads anything. '
-      + 'Grant the account read access to sys_dictionary (and sys_db_object for table inheritance), '
-      + 'or pass --schema <file> with an offline dictionary cache, then re-run.',
+      resuming
+        ? `The table dictionary could not be read, so the installed package could not be verified: ${detail}`
+        : `The table dictionary could not be read, so the package was not uploaded: ${detail}`,
+      resuming
+        ? 'jsn app deploy --resume verifies every installed record field against sys_dictionary. '
+          + 'Grant the account read access to sys_dictionary (and sys_db_object for table inheritance), '
+          + 'or pass --schema <file> with an offline dictionary cache, then re-run.'
+        : 'jsn app deploy validates every record field against sys_dictionary before it uploads anything. '
+          + 'Grant the account read access to sys_dictionary (and sys_db_object for table inheritance), '
+          + 'or pass --schema <file> with an offline dictionary cache, then re-run.',
       Number(error?.status) || 0,
       error,
     );
@@ -978,7 +997,9 @@ export async function deployAppPackage({
 
   if (resume) {
     const progress = await awaitInstall(sdk, resume, trackerOpts);
-    const verification = await verifyInstall({ sdk, project, before: new Map() });
+    const dictionary = await loadDeploySchema({ sdk, project, schema, resuming: true });
+    const verificationSchema = mergePackageSchema(project, dictionary);
+    const verification = await verifyInstall({ sdk, project, before: new Map(), schema: verificationSchema });
     if (verification.mismatches.length) {
       const listed = verification.mismatches.map(line => `  - ${line}`).join('\n');
       const error = new AppError(
@@ -1067,7 +1088,7 @@ export async function deployAppPackage({
   const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData });
   const progress = await awaitInstall(sdk, tracker, trackerOpts);
 
-  const verification = await verifyInstall({ sdk, project, before: beforeDeletes });
+  const verification = await verifyInstall({ sdk, project, before: beforeDeletes, schema: outcome.schema });
   if (verification.mismatches.length) {
     const listed = verification.mismatches.map(line => `  - ${line}`).join('\n');
     const deleteCount = verification.deletes_total
