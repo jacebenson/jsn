@@ -355,7 +355,7 @@ export function buildScopeXml(project) {
  * `packageFields: false` is the shape a Metadata Snapshot payload has: the
  * record without `sys_update_name`, which the installer computes itself. The
  * scope stays in, because the installer adds it on some tables only: on
- * dev516729 a sys_alias shipped without one got the app's, and a flow's inputs,
+ * a dev instance a sys_alias shipped without one got the app's, and a flow's inputs,
  * steps and stages landed with a blank scope. A table with no such column
  * ignores the element.
  *
