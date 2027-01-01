@@ -68,11 +68,13 @@ function comparedFields(fields) {
  * @param {Set<string>|null} present — columns the table returned, or null to
  *   compare every field (the sys_app read mirrors the deploy's readback)
  */
-function rowDifferences(fields, row, present) {
+function rowDifferences(fields, row, present, table = '', schema = null) {
   const differences = [];
+  const columns = schema?.tables?.[table];
   for (const field of comparedFields(fields)) {
     if (present && !present.has(field.name)) continue;
-    const difference = fieldDifference(field, row[field.name]);
+    const type = columns && Object.hasOwn(columns, field.name) ? columns[field.name]?.type : '';
+    const difference = fieldDifference(type ? { ...field, type } : field, row[field.name]);
     if (difference) differences.push({ field: field.name, ...difference });
   }
   return differences;
@@ -164,6 +166,7 @@ async function checkPlanFields({ sdk, project, schema }) {
     return {
       problems,
       newTables,
+      dictionary: outcome.schema ?? dictionary,
       report: {
         checked: true,
         source: schema ? 'file' : 'instance',
@@ -175,7 +178,7 @@ async function checkPlanFields({ sdk, project, schema }) {
     };
   } catch (error) {
     const reason = oneLine(error?.message) || String(error);
-    return { problems: [`record fields could not be checked: ${reason}`], newTables: new Set(), report: { checked: false, error: reason } };
+    return { problems: [`record fields could not be checked: ${reason}`], newTables: new Set(), dictionary: null, report: { checked: false, error: reason } };
   }
 }
 
@@ -214,6 +217,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
   // checks it too. A plan that says "ready" followed by a deploy that says
   // "not a column" is a lie about what would happen. Both reads are read-only.
   const fieldCheck = await checkPlanFields({ sdk, project, schema });
+  const dictionary = fieldCheck.dictionary ?? null;
   problems.push(...fieldCheck.problems);
 
   if (appRead.error) {
@@ -232,7 +236,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     problems.push(`sys_app: scope ${app.scope} on the instance belongs to app ${owner}, not the package's ${appSysId}. `
       + 'The installer refuses a scope that already exists, so this deploy would fail.');
   } else {
-    const differences = rowDifferences(scopeFields, appRows[0], null);
+    const differences = rowDifferences(scopeFields, appRows[0], null, 'sys_app', dictionary);
     if (differences.length) {
       appRecord = 'change';
       changes.push({ table: 'sys_app', sys_id: appSysId, file: 'app.js', fields: differences });
@@ -296,7 +300,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
         : `${record.table}/${record.sys_id} belongs to scope ${storedScope} on the instance; `
           + `installing this package would move it into ${app.scope}.`);
     }
-    const differences = rowDifferences(fields, row, read.present);
+    const differences = rowDifferences(fields, row, read.present, record.table, dictionary);
     if (differences.length) changes.push({ table: record.table, sys_id: record.sys_id, file: record.file, fields: differences });
     else unchanged += 1;
   }

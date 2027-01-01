@@ -288,6 +288,23 @@ function unknownField(record, label, name, table, columns) {
     + (nearest ? ` (did you mean "${nearest}"?)` : '');
 }
 
+function mergedProjectSchema(records, schema) {
+  const instanceTables = isPlainObject(schema?.tables) ? schema.tables : {};
+  const { tables, packageTables } = mergePackageTables(instanceTables, packageTablesFor(records));
+  const hierarchy = isPlainObject(schema?.hierarchy) ? schema.hierarchy : {};
+  const base = isPlainObject(schema) ? schema : { version: SCHEMA_VERSION, source: SCHEMA_SOURCE };
+  return { schema: { ...base, tables, hierarchy }, packageTables };
+}
+
+/**
+ * The schema a deploy uses for field checks and readback: the instance/cache
+ * dictionary with the tables and columns the package itself creates merged in.
+ * The instance stays authoritative where it knows a column.
+ */
+export function mergePackageSchema(project, schema) {
+  return mergedProjectSchema(projectRecords(project), schema).schema;
+}
+
 /**
  * Check every record's fields (and code field names) against the dictionary.
  *
@@ -314,7 +331,7 @@ function unknownField(record, label, name, table, columns) {
  * @param {object} schema — from loadSchemaFile() or readInstanceSchema()
  * @param {{rejected?: Array<{sys_id: string, file: string, reason: string}>}} [options]
  * @returns {{errors: string[], unverified: number, tables: number, checked: number,
- *   unchecked: Array<{table: string, file: string}>, package_tables: number}}
+ *   unchecked: Array<{table: string, file: string}>, package_tables: number, schema: object}}
  */
 export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {}) {
   const errors = [];
@@ -324,9 +341,9 @@ export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {
   // an element that is not a column, so the deploy looked successful and the
   // value was silently dropped.
   const records = projectRecords(project);
-  const instanceTables = isPlainObject(schema?.tables) ? schema.tables : {};
-  const { tables, packageTables } = mergePackageTables(instanceTables, packageTablesFor(records));
-  const hierarchy = isPlainObject(schema?.hierarchy) ? schema.hierarchy : {};
+  const { schema: effective, packageTables } = mergedProjectSchema(records, schema);
+  const tables = effective.tables;
+  const hierarchy = effective.hierarchy;
   const packaged = new Map(records.map(record => [record.sys_id, record]).filter(([id]) => id));
   const rejectedById = new Map();
   for (const entry of rejected) {
@@ -416,6 +433,7 @@ export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {
   }
   return {
     errors, unverified, tables: usedTables.size, checked, unchecked: uncheckedRecords, package_tables: packageTables,
+    schema: effective,
   };
 }
 
