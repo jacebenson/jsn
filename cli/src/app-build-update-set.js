@@ -43,6 +43,7 @@ import { inspectUpdateSetXML } from './update-set-xml.js';
 import { AppError } from './errors.js';
 import { childPlacement, projectInstallRecords, projectRecords } from './app-install-unit.js';
 import { cleanupAnchorTerms } from './app-cleanup.js';
+import { referencedName } from './app-named-reference.js';
 
 // Element order is part of the output format: a document serializes the same
 // way every time, and a parsed-then-reserialized document is byte-identical.
@@ -171,6 +172,12 @@ export function listWrapper(record, viewNames = null) {
     + `view="${escapeXmlAttribute(wrapperView)}"`;
 }
 
+/** One field element; a reference the platform resolves by name also carries that name. */
+export function fieldElement(table, name, value) {
+  const target = referencedName(table, name, value);
+  return `<${name}${target ? ` name="${escapeXmlAttribute(target)}"` : ''}>${escapeXmlText(value)}</${name}>`;
+}
+
 /**
  * The record element and its fields. Nested children are additional record
  * elements in the same document (issue #764): the payload is the install unit,
@@ -195,7 +202,7 @@ function recordPayloadElements(record) {
   ];
   for (const [name, value] of Object.entries(record.fields)) {
     if (name === 'sys_id') continue; // emitted once, from the record identity
-    parts.push(`<${name}>${escapeXmlText(value)}</${name}>`);
+    parts.push(fieldElement(table, name, value));
   }
   // A commit drops a list that does not say which domain it is in.
   if (table === 'sys_ui_list' && !record.fields.sys_domain) parts.push('<sys_domain>global</sys_domain>');
@@ -253,7 +260,8 @@ function contentTerms(record) {
   return [
     record.table,
     record.sys_id,
-    Object.entries(record.fields ?? {}).map(([name, value]) => [name, String(value)]),
+    // A reference written by name is a different payload from the same text written as a value.
+    Object.entries(record.fields ?? {}).map(([name, value]) => [name, String(value), ...(referencedName(record.table, name, value) ? ['name'] : [])]),
     Object.entries(record.code ?? {}).map(([name, entry]) => [name, entry.text]),
     // A child is content too: grouping changes the payload, so a project that
     // only edits a child must not reuse the set id of the previous build

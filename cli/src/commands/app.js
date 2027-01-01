@@ -542,7 +542,8 @@ export function appCmd(wrap) {
             + 'built XML is promoted with "jsn updatesets import", "preview" and "commit"; "jsn app deploy"\n'
             + 'installs only the package backend and refuses this project.\n'
             + 'Script columns are lifted into code/; sys_update_name and sys_scope are rebuilt by the build,\n'
-            + 'so they are not carried over. A column built with no max_length gets the length the SDK\n'
+            + 'so they are not carried over. A platform parent table, role or view the build names (super_class\n'
+            + '"task") is kept as that name, which each instance resolves. A column built with no max_length gets the length the SDK\n'
             + 'uses for its type (40 for most, 32 for a reference); left empty, preview refuses every\n'
             + 'column the instance already has ("Invalid new length (-1)").\n'
             + 'The build\'s sys_app row becomes records/sys_app/, so the update set carries the app\'s version\n'
@@ -1485,8 +1486,9 @@ export function appCmd(wrap) {
           const activation = report.activation ?? { status: 'none', attempted: false, total: 0, published: 0, stayed_draft: 0, failed: 0, outcomes: [] };
           // Every record can verify while individual fields could not be read back,
           // so "exactly what was uploaded" is only honest when nothing was skipped.
+          // A mismatch never gets this far: it fails the deploy.
           const verdict = report.records.verified !== report.records.total
-            ? 'Readback did not match what was uploaded.'
+            ? 'Not every record could be verified; the fields above could not be compared.'
             : unverified.length
               ? 'Readback matched every field the instance exposes; the fields above could not be compared.'
               : 'The instance holds exactly what was uploaded.';
