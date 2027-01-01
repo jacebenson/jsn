@@ -742,6 +742,8 @@ export function appCmd(wrap) {
               + model.unreadable.slice(0, 3).map(entry => `${entry.table} ${entry.sys_id}`).join(', ')] : []),
             ...(model.layoutSkipped?.length ? [`  layout rows not read (${model.layoutSkipped.length}) — pulled with --partial: `
               + model.layoutSkipped.slice(0, 3).map(entry => `${entry.table} for ${entry.parentTable}`).join(', ')] : []),
+            ...model.layoutEmpty.map(entry => `  no ${entry.table} rows came back for ${entry.parents} ${entry.parentTable} record(s): `
+              + 'they have none, or this account cannot read them'),
             ...(model.businessTables.length
               ? [`  not part of a project (the application's own data tables): ${model.businessTables.join(', ')}`]
               : []),
@@ -794,6 +796,7 @@ export function appCmd(wrap) {
               business_data_tables: model.businessTables,
               deleted: model.metadata.deleted,
               unreadable: model.unreadable,
+              empty_children: model.layoutEmpty,
               not_representable: model.notRepresentable,
             },
             hidden_fields: model.hiddenFields,

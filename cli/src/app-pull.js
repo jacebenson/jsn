@@ -772,6 +772,10 @@ const LAYOUT_CHILD_TABLES = Object.freeze([
   { parentTable: 'sys_hub_sub_flow_instance', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id' },
   { parentTable: 'sys_hub_flow_logic', childTable: 'sys_variable_value', fk: 'document_key', orderBy: 'order' },
   { parentTable: 'sys_hub_flow_logic', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id' },
+  // An ATF step keeps its inputs, script included, the same two ways.
+  { parentTable: 'sys_atf_step', childTable: 'sys_variable_value', fk: 'document_key', orderBy: 'order', expectChildren: true },
+  { parentTable: 'sys_atf_step', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id' },
+  { parentTable: 'sys_ui_related_list', childTable: 'sys_ui_related_list_entry', fk: 'list_id', orderBy: 'position' },
 ]);
 
 const LAYOUT_PAGE_SIZE = 1000;
@@ -786,6 +790,7 @@ const DICTIONARY_CHILD_TABLES = new Set([
 async function readLayoutChildRecords(sdk, records, { allowPartial = false, defaults = null } = {}) {
   const extra = [];
   const skipped = [];
+  const empty = [];
   const seen = new Set(records.map(r => `${r.table}:${r.sys_id}`));
   // A layout read that fails is not "the form has no elements": the parents are
   // written either way, so swallowing the error ships a project that claims a
@@ -850,7 +855,12 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false, defa
             }
             fields[key] = s;
           }
-          extra.push({ sys_id: sysId, table: spec.childTable, fields, code: {}, name: '' });
+          const code = {};
+          if (spec.parentTable === 'sys_atf_step' && isStepScript(spec.childTable, 'value', fields.variable)) {
+            code.value = fields.value ?? '';
+            delete fields.value;
+          }
+          extra.push({ sys_id: sysId, table: spec.childTable, fields, code, name: '' });
         }
         if (rows.length < LAYOUT_PAGE_SIZE) break;
         if (page === LAYOUT_MAX_PAGES - 1) {
@@ -865,9 +875,11 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false, defa
       if (!failed && read === 0 && spec.requireChildren) {
         refuse(spec, `0 rows came back for ${chunk.length} ${spec.parentTable} parent(s), so the layout is unreadable rather than empty`);
       }
+      // A step can have no input, so this is said and not refused.
+      if (!failed && read === 0 && spec.expectChildren) empty.push({ table: spec.childTable, parentTable: spec.parentTable, parents: chunk.length });
     }
   }
-  return { extra, skipped };
+  return { extra, skipped, empty };
 }
 
   if (unreadable.length && !allowPartial) {
@@ -1078,6 +1090,7 @@ async function annotateFlowReferenceComments(sdk, records) {
     records,
     unreadable,
     layoutSkipped: layout.skipped,
+    layoutEmpty: layout.empty,
     businessData,
     businessTables: [...owned.data].sort(),
     hiddenFields: Object.fromEntries([...hiddenFields].map(([table, fields]) => [table, [...fields].sort()])),

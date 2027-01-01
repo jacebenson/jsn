@@ -684,6 +684,35 @@ test('jsn app build accepts the record files the help and app init show, and the
   assert.deepEqual(files(), first);
   inFields('function mine() {}');
   await assert.rejects(pull(), { code: 'local_edits' });
+
+  // A pulled ATF step keeps its inputs and its server script, and a related list its entries, which the build ships
+  // again. A related list whose entries were all taken off is a normal row, and is pulled as one.
+  const [TEST, STEP, INPUT, MAPPING, LIST, EMPTY_LIST, ENTRY] = ['5', '6', '7', '8', '9', 'a', 'b'].map(digit => digit.repeat(32));
+  const TEST_SCRIPT = '(function (outputs, steps) {\n  outputs.ok = true;\n})(outputs, steps);\n';
+  Object.assign(rows, {
+    sys_metadata: [['sys_atf_test', TEST], ['sys_atf_step', STEP], ['sys_ui_related_list', LIST], ['sys_ui_related_list', EMPTY_LIST]]
+      .map(([table, sysId]) => ({ sys_id: sysId, sys_scope: APP_SYS_ID, sys_class_name: table, sys_update_name: `${table}_${sysId}` })),
+    sys_ui_related_list: [LIST, EMPTY_LIST].map(sysId => ({ sys_id: sysId, name: 'x_1234_my_app_loan', view: 'Default view' })),
+    sys_ui_related_list_entry: [{ sys_id: ENTRY, list_id: LIST, related_list: 'x_1234_my_app_payment.loan', position: '0' }],
+    sys_atf_test: [{ sys_id: TEST, name: 'Loan is approved' }],
+    sys_atf_step: [{ sys_id: STEP, test: TEST, order: '1' }],
+    sys_variable_value: [
+      { sys_id: INPUT, document: 'sys_atf_step', document_key: STEP, variable: '989d9e235324220002c6435723dc3484', value: TEST_SCRIPT, order: '1' },
+    ],
+    sys_element_mapping: [{ sys_id: MAPPING, table: 'var__m_atf_input_variable', id: STEP, field: 'record', value: `{{step['${TEST}'].record_id}}` }],
+  });
+  const pullTests = dir => appSubcommand('pull [application]').run({ application: 'x_1234_my_app', dir: path.join(project, dir) }, { sdk, requireInstance() {} });
+  assert.deepEqual((await pullTests('tests')).data.excluded.empty_children, []);
+  assert.equal(readAppProject(path.join(project, 'tests')).records.find(record => record.sys_id === INPUT).code.value.text, TEST_SCRIPT);
+  const again = await appSubcommand('build').run({ dir: path.join(project, 'tests'), out: path.join(project, 'tests.xml') });
+  const shipped = readEnvelope(fs.readFileSync(again.data.out, 'utf8')).members.map(member => member.fields.payload).join('');
+  assert.ok(shipped.includes(`<value>${escapeXmlText(TEST_SCRIPT)}</value>`), 'the step ships its script');
+  assert.ok(shipped.includes(`<sys_id>${MAPPING}</sys_id>`), 'the step ships its mapped input');
+  assert.ok(shipped.includes(`<sys_id>${EMPTY_LIST}</sys_id>`), 'the empty related list is there');
+  assert.ok(shipped.includes(`<sys_id>${ENTRY}</sys_id>`) && shipped.includes('<related_list>x_1234_my_app_payment.loan</related_list>'), 'the related list ships its entry');
+  // Inputs this account cannot read come back as none at all, so the pull says it found none.
+  rows.sys_variable_value = [];
+  assert.match((await pullTests('unread')).summary, /no sys_variable_value rows came back for 1 sys_atf_step record\(s\)/);
 });
 
 test('an unknown backend is refused explicitly, never silently downgraded to update-set', (t) => {
