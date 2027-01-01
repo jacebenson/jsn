@@ -701,6 +701,27 @@ test('flows update accepts what flows export prints, writes nothing when it is u
   const uncompiled = await publish(flow.id);
   assert.match(uncompiled.text, /Flow snapshot failed for \w+: Unsupported flowLogic type: ELSE\. Nothing new was published; an earlier published version, if there is one, is unchanged\./);
   assert.deepEqual([uncompiled.code !== 0, uncompiled.writes, state.versions.length], [true, ['snapshot'], versions]);
+  // The version published before still runs, so status stays ok and warns that the saved flow is not what runs.
+  const status = async (...flags) => { const result = await run('status', subflow.id, ...flags); return result.stdout + result.stderr; };
+  const live = JSON.parse(await status('--json'));
+  assert.deepEqual([live.data.ok, live.data.checks[0]], [true, { name: 'Published', ok: true, detail: `snapshot ${subflow.snapshot.sys_id}` }]);
+  assert.ok(!(await status('--styled')).includes('flows publish'));
+  subflow.status = 'draft';
+  const draft = JSON.parse(await status('--json'));
+  const detail = `snapshot ${subflow.snapshot.sys_id} is the published version, but the saved flow is a draft -- any later changes are not live until it is published`;
+  assert.deepEqual([draft.data.ok, draft.data.checks[0]], [true, { name: 'Published', ok: true, warning: true, detail }]);
+  const shown = await status('--styled');
+  assert.ok(shown.includes(`⚠️ Find owner (subflow)\n  ⚠️ Published: ${detail}\n`) && shown.includes(`jsn flows publish ${subflow.id}`), shown);
+  assert.deepEqual(flowWrites(requests), []);
+  const record = `sys_user:${'e'.repeat(32)}`;
+  const why = await run('why', subflow.id, '--record', record, '--json');
+  assert.equal(why.code, 0, why.stdout + why.stderr);
+  const whyData = JSON.parse(why.stdout).data;
+  assert.deepEqual([whyData.verdict, whyData.reasons[0], whyData.state.checks[0].warning], ['undetermined', `Published: ${detail}; the trigger and condition checked here are the draft's`, true]);
+  const whyShown = await run('why', subflow.id, '--record', record, '--styled');
+  assert.equal(whyShown.code, 0, whyShown.stdout + whyShown.stderr);
+  assert.ok(whyShown.stdout.includes(`    ⚠️ Published: ${detail}\n`), whyShown.stdout);
+  assert.deepEqual(flowWrites(requests), []);
   flow.flowLogicInstances.pop();
   const corrected = await publish(flow.id);
   assert.deepEqual([corrected.code, corrected.writes], [0, ['snapshot', 'create_version']], corrected.text);

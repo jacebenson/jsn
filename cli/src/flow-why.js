@@ -97,6 +97,8 @@ export async function flowWhy(sdk, { flowIdentifier, recordTable, recordIdentifi
   const reasons = [];
   const blockingChecks = status.checks.filter(check => !check.skipped && check.ok === false);
   for (const check of blockingChecks) reasons.push(`${check.name}: ${check.detail}`);
+  // The trigger read is the saved flow's row, not the snapshot's copy, so the verdict can differ from what runs.
+  for (const check of status.checks.filter(check => check.warning)) reasons.push(`${check.name}: ${check.detail}; the trigger and condition checked here are the draft's`);
   const nonRecordTrigger = Boolean(trigger) && triggeredOperations.operations.length === 0;
   if (nonRecordTrigger) reasons.push(`trigger: ${triggeredOperations.reason}`);
   if (coverage.covered === false) reasons.push(`table coverage: ${coverage.reason}`);
@@ -163,7 +165,7 @@ export async function flowWhy(sdk, { flowIdentifier, recordTable, recordIdentifi
 }
 
 function mark(check) {
-  return check.skipped ? '➖' : check.ok ? '✅' : '❌';
+  return check.skipped ? '➖' : check.warning ? '⚠️' : check.ok ? '✅' : '❌';
 }
 
 function conditionLine(condition) {
