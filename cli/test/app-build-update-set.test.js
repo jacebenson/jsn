@@ -1954,6 +1954,9 @@ const APP_ROW = {
   fields: {
     name: 'Demo App', scope: 'x_1_demo', version: '1.1.0', active: 'true', js_level: 'es_latest',
     source: 'x_1_demo', runtime_access_tracking: 'permissive', package_json: 'x_1_demo/demo/1.1.0/package.json',
+    short_description: 'Demo & <loan> "app"', user_role: SYS_ID_A,
+    enforce_license: 'enforce', license_category: 'customer', license_model: 'subscription',
+    scoped_administration: 'true',
   },
 };
 
@@ -1994,6 +1997,18 @@ test('jsn app build ships the sys_app record whole in a set or a package, names 
   const other = readAppProject(root);
   other.records.push({ ...other.records.find(record => record.table === 'sys_app'), sys_id: SYS_ID_A, file: 'records/sys_app/other.json' });
   assert.throws(() => buildAppPackage(other, { now: NOW }), /records\/sys_app\/other\.json: a package carries one app row/);
+
+  // The package refuses an app row that disagrees with app.js, including whitespace the reader ignores,
+  // or that claims another application's scope, before it builds or uploads anything.
+  const mismatch = readAppProject(root);
+  mismatch.records.find(record => record.table === 'sys_app').fields.version = '1.1.0 ';
+  assert.throws(() => buildAppPackage(mismatch, { now: NOW }), /fields\.version .* differs from app\.version/);
+  await assert.rejects(deployAppPackage({ sdk: {}, project: mismatch }), error => (
+    error.code === 'invalid_project' && error.errors.some(line => /fields\.version .* differs from app\.version/.test(line))
+  ));
+  const foreign = readAppProject(root);
+  foreign.records.find(record => record.table === 'sys_app').fields.sys_scope = SYS_ID_B;
+  assert.throws(() => buildAppPackage(foreign, { now: NOW }), /fields\.sys_scope .* is not this app's sys_id/);
 
   // The same commit empties the package of any record that names none, and puts a new one in Global
   // (dev516729), so every other record of a scoped app names it. A Global project's records are left alone.

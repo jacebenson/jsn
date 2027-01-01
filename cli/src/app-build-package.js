@@ -187,6 +187,27 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
       + 'a scoped package must name the application sys_id its records scope to');
   }
 
+  // The carried app row becomes the scope document, so its identity and version must agree
+  // with app.js before anything is built, including whitespace the reader trims away.
+  const appRow = appRowOf(project);
+  if (appRow) {
+    for (const key of ['name', 'scope', 'version']) {
+      const expected = String(app[key] ?? '');
+      const actual = String(appRow.fields?.[key] ?? '');
+      if (actual !== expected) {
+        errors.push(`${appRow.file}: fields.${key} "${actual}" differs from app.${key} "${expected}" in app.js; `
+          + 'a package ships the app row as its scope document, so set both to the same value');
+      }
+    }
+    const rowScope = appRow.fields && Object.prototype.hasOwnProperty.call(appRow.fields, 'sys_scope')
+      ? String(appRow.fields.sys_scope).trim() : '';
+    const appSysId = packageAppSysId(app);
+    if (rowScope && rowScope !== appSysId) {
+      errors.push(`${appRow.file}: fields.sys_scope "${rowScope}" is not this app's sys_id "${appSysId}" in app.js; `
+        + 'a package carries only its own application row');
+    }
+  }
+
   // The writer emits these from the record identity and the application, so a
   // user-supplied copy would be appended after the generated one and appear
   // twice in the payload; a readback then compares one returned value against
