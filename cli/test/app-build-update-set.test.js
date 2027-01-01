@@ -272,9 +272,10 @@ test('the payload describes the record, its fields, and its script as escaped te
     assert.ok(contains.includes('<role name="NULL">NULL</role>'));
     assert.ok(contains.includes('<contains name="A &amp; B &quot;quote&quot; &lt;tag>">A &amp; B "quote" &lt;tag&gt;</contains>'));
   }
-  // A package ships the table as its own file: inside a snapshot the installer drops a parent given by name.
-  const shipped = buildAppPackage({ app: { ...project.app, version: '1.0.0' }, records: [table('task')], tombstones: [] }, { now: NOW }).entries.filter(entry => entry.name.startsWith('/update/'));
-  assert.deepEqual(shipped.map(entry => entry.name), [`/update/sys_db_object_${SYS_ID_A}.xml`]);
+  const index = { sys_id: SYS_ID_B, table: 'sys_index', fields: { logical_table_name: 'x_1_demo_loan', table: 'x_1_demo_loan', col_name_string: 'due,state', index_col_name: 'due,state' } };
+  // A package ships the table and its index as their own files: inside a snapshot the installer drops a parent given by name.
+  const shipped = buildAppPackage({ app: { ...project.app, version: '1.0.0' }, records: [table('task'), index], tombstones: [] }, { now: NOW }).entries.filter(entry => entry.name.startsWith('/update/'));
+  assert.deepEqual(shipped.map(entry => entry.name), [`/update/sys_db_object_${SYS_ID_A}.xml`, `/update/sys_index_${SYS_ID_B}.xml`]);
   const tableFile = shipped[0].bytes.toString('utf8');
   assert.ok(tableFile.includes(`<sys_id>${SYS_ID_A}</sys_id>`) && tableFile.includes('<super_class name="task">'), tableFile);
   // The instance answers with its own sys_id for that parent, so the readback compares the name.
@@ -304,6 +305,18 @@ test('the payload describes the record, its fields, and its script as escaped te
     ...input, resume: SYS_ID_B, sdk: { ...input.sdk, baseURL: '', request: async () => ({ result: { status: '2', status_label: 'Successful', percent_complete: 100 } }) },
   }));
   assert.deepEqual([resumedDeploy.records.verified, resumedDeploy.unverified_fields], [0, unread.skipped]);
+  // The instance fills in an index's column ids from its column names, and shows the names to no one.
+  const readIndex = (named, rows = 1) => verifyInstall({
+    project: { app: project.app, records: [index], tombstones: [] },
+    sdk: { list: async name => (name === 'sys_app' ? [] : [{ sys_id: SYS_ID_B, sys_scope: APP_SYS_ID, logical_table_name: 'x_1_demo_loan', table: SYS_ID_A, 'table.name': named, index_col_name: SYS_ID_A }].slice(0, rows)) },
+  });
+  const landed = await readIndex('x_1_demo_loan');
+  assert.deepEqual([landed.verified, landed.skipped], [1, [`sys_index/${SYS_ID_B} col_name_string: not a column on this table`]]);
+  assert.match((await readIndex('x_1_other')).mismatches.at(-1), /table/);
+  // An index the table has already leaves no record, which is still a failed readback, with what to look for.
+  const absent = await readIndex('x_1_demo_loan', 0);
+  assert.deepEqual([absent.verified, absent.mismatches.length], [0, 2]);
+  assert.match(absent.mismatches.at(-1), /returned 0\. The platform writes no record for an index x_1_demo_loan already has on due,state/);
   // jsn 6.0.0 wrote this record without the name, so its set must not be taken for this one.
   assert.notEqual(contentFingerprint([table('task')]), '5073d120919a3b30');
 
@@ -1627,11 +1640,30 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       ],
     });
 
+    // The SDK declares an index only here, beside the columns; document_id is the parent table's, so it has no column row.
+    // The platform makes the indexes on buyer and code itself, and never writes a record sent for them. It makes a plain one on seller.
+    const dictionary = path.join(project.sdk, 'dist', 'app', 'dictionary');
+    fs.mkdirSync(dictionary);
+    fs.writeFileSync(path.join(dictionary, 'x_test_app_order.xml'), '<?xml version="1.0"?><database><element name="x_test_app_order" type="collection" extends="task">'
+      + '<element name="sku" type="string"/><element name="buyer" type="reference"/><element name="seller" type="reference"/><element name="code" type="string" unique="true"/>'
+      + '<index name="buyer" unique="false"><element name="buyer"/></index><index name="code" unique="true"><element name="code"/></index>'
+      + '<index name="seller" unique="true"><element name="seller"/></index><index name="sku_doc" unique="true"><element name="sku"/><element name="document_id"/></index>'
+      + '<index name="sku_only" unique="false"><element name="sku"/></index></element></database>');
+
     const converted = runApp(project, ['convert', project.sdk, '--out', project.out]);
     assert.equal(converted.status, 0, converted.stderr);
+    assert.deepEqual(JSON.parse(converted.stdout).data.skipped.map(({ name, reason }) => [name, reason]),
+      ['buyer', 'code'].map(column => [`x_test_app_order.${column}`, 'an index the platform makes itself']));
     const artifact = path.join(path.dirname(project.out), 'app.xml');
     const built = runApp(project, ['build', '--dir', project.out, '--out', artifact]);
     assert.equal(built.status, 0, built.stderr);
+    const indexes = readAppProject(project.out).records.filter(record => record.table === 'sys_index');
+    const index = (columns, unique) => ({
+      col_name_string: columns, index_col_name: columns, logical_table_name: 'x_test_app_order', table: 'x_test_app_order', unique_index: unique,
+    });
+    assert.deepEqual(indexes.map(record => record.fields), [index('seller', 'true'), index('sku,document_id', 'true'), index('sku', 'false')]);
+    assert.deepEqual(fs.readdirSync(path.join(project.out, 'records', 'sys_index')).map(name => path.parse(name).name),
+      ['x_test_app_order.seller', 'x_test_app_order.sku-document_id', 'x_test_app_order.sku']);
     const parents = [...fs.readFileSync(artifact, 'utf8').matchAll(/&lt;super_class.*?\/super_class&gt;/g)].map(match => match[0]);
     assert.deepEqual(parents.sort(), [
       '&lt;super_class name="task"&gt;task&lt;/super_class&gt;',
@@ -1687,6 +1719,7 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
     assert.doesNotMatch(buildRecordXml(withStandaloneSnapshot, appIdentity), new RegExp(STANDALONE_CHOICE));
     applyEnvelope(envelope, state);
     assert.deepEqual([...state.keys()].sort(), [
+      ...indexes.map(record => `sys_index/${record.sys_id}`),
       `sys_choice/${CHOICE}`,
       `sys_choice/${FLOW_CHOICE}`,
       `sys_db_object/${id('89').slice(32)}`,
@@ -1711,6 +1744,32 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       `sys_variable_value/${id('0')}`,
     ].sort());
   }
+});
+
+test('convert refuses malformed or duplicate declared indexes before writing a project', (t) => {
+  const built = writeSdkBuild(t, {});
+  const dictionary = path.join(built.sdk, 'dist', 'app', 'dictionary');
+  fs.mkdirSync(dictionary);
+  const write = (body) => fs.writeFileSync(path.join(dictionary, 'x_test_app_order.xml'),
+    '<?xml version="1.0"?><database><element name="x_test_app_order" type="collection">'
+    + '<element name="sku" type="string"/><element name="code" type="string" unique="true"/>'
+    + `${body}</element></database>`);
+  const rejects = (body, pattern) => {
+    write(body);
+    assert.throws(() => planFluentConversion({ dir: built.sdk }), pattern, body);
+  };
+  // The platform fails the whole install when index_col_name is empty, so convert must not invent one.
+  rejects('<index name="empty_index" unique="false"></index>', /index "empty_index"[^\n]*no columns/);
+  // A unique flag convert does not understand must never silently become a plain index.
+  rejects('<index name="odd_unique" unique="TRUE"><element name="sku"/></index>',
+    /index "odd_unique" on x_test_app_order has an unsupported unique value "TRUE"/);
+  rejects('<index name="bad_column" unique="false"><element name="sku,name"/></index>',
+    /index "bad_column" on x_test_app_order has an invalid column name "sku,name"/);
+  rejects('<index name="same_twice" unique="false"><element name="sku"/><element name="sku"/></index>',
+    /index "same_twice" on x_test_app_order lists column "sku" twice/);
+  rejects('<index name="first" unique="false"><element name="sku"/></index>'
+    + '<index name="second" unique="true"><element name="sku"/></index>',
+  /two index declarations for x_test_app_order on \(sku\):[^\n]*sys_index has no name/);
 });
 
 test('a cleanup anchored to a top-level record runs before its nested child inserts', (t) => {

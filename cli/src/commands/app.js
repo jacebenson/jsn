@@ -548,6 +548,8 @@ export function appCmd(wrap) {
             + 'The build\'s sys_app row becomes records/sys_app/, so the update set carries the app\'s version\n'
             + '(from package.json) with the rest of its row: a commit writes the whole row. A row with no\n'
             + 'version is left out, because it would blank the installed app\'s version.\n'
+            + 'A database index, which the build declares only in dist/app/dictionary, becomes a record in\n'
+            + 'records/sys_index/, unique or not as declared; the platform makes the index when it lands.\n'
             + 'A record the build deletes (action="DELETE") becomes a tombstone,\n'
             + 'records/<table>/<sys_id>.deleted.json, which the build ships as a DELETE. A delete_multiple\n'
             + 'instruction (clear a record\'s child rows before writing them again) becomes a scoped cleanup,\n'

@@ -421,7 +421,10 @@ export function recordVerificationFields(record, app) {
   ];
   for (const [name, value] of Object.entries(record.fields ?? {})) {
     if (name === 'sys_id' || RESERVED_RECORD_FIELDS.includes(name)) continue; // emitted once, from the identity
-    fields.push({ name, value: String(value), ...(referencedName(record.table, name, value) && { readAs: `${name}.name` }) });
+    // The platform rewrites an index's column list to its own dictionary sys_ids
+    // from col_name_string, which no role can read: a deploy lists that one as unverified.
+    if (record.table === 'sys_index' && name === 'index_col_name') fields.push({ name, value: String(value), verify: false });
+    else fields.push({ name, value: String(value), ...(referencedName(record.table, name, value) && { readAs: `${name}.name` }) });
   }
   // The installer drops a list that does not say which domain it is in.
   if (record.table === 'sys_ui_list' && !record.fields?.sys_domain) fields.push({ name: 'sys_domain', value: 'global' });

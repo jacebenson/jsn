@@ -24,6 +24,10 @@
 // One value is filled in: a column the build leaves without a max_length gets
 // the SDK's length for its type (see SDK_DEFAULT_MAX_LENGTH).
 //
+// One kind of record is written that the build has no row for: a database index.
+// The SDK declares it only in dist/app/dictionary, whose files no update set or
+// jsn package carries, so each becomes the sys_index record that makes it.
+//
 // The build's sys_app row is kept as a record, exactly as built (its own
 // sys_scope and sys_update_name included). It is how the app's version reaches
 // the target, and a committed sys_app update replaces the whole row, so a row
@@ -37,6 +41,7 @@ import { AppError, errUsage } from './errors.js';
 import { SCRIPT_ELEMENTS } from './app-pull.js';
 import { cleanupKey, cleanupScopeProblem, parseCleanupQuery } from './app-cleanup.js';
 import { carriedReferenceName } from './app-named-reference.js';
+import { derivedSysId } from './app-build-update-set.js';
 
 export const CONFIG_FILE = 'now.config.json';
 export const BUILD_DIR = path.join('dist', 'app');
@@ -315,6 +320,13 @@ export function parseRecordXML(xml, file = '') {
   const stack = [];
   let inRecordUpdate = false;
   let depth = 0;
+  // A dictionary file is no record: <database> holds the table's element, which
+  // holds its columns and its indexes.
+  const indexes = [];
+  let table = '';
+  let index = null;
+  // The platform indexes a reference column itself, and a unique column uniquely.
+  let made = new Set();
 
   const isRecordElement = tag => Boolean(tag.attributes && Object.hasOwn(tag.attributes, 'action'));
 
@@ -335,6 +347,17 @@ export function parseRecordXML(xml, file = '') {
     depth += 1;
     if (!inRecordUpdate) {
       if (tag.name === 'record_update') inRecordUpdate = true;
+      else if (tag.name === 'index') {
+        indexes.push(index = {
+          table, name: tag.attributes.name ?? '', unique: tag.attributes.unique === 'true',
+          uniqueRaw: tag.attributes.unique, columns: [], made,
+        });
+      } else if (tag.name === 'element' && index) index.columns.push(tag.attributes.name);
+      else if (tag.name === 'element' && tag.attributes.type === 'collection') { table = tag.attributes.name; made = new Set(); }
+      else if (tag.name === 'element') {
+        if (tag.attributes.type === 'reference') made.add(`${tag.attributes.name} false`);
+        if (tag.attributes.unique === 'true') made.add(`${tag.attributes.name} true`);
+      }
       return;
     }
     if (tag.name === 'record_update') return;
@@ -392,6 +415,7 @@ export function parseRecordXML(xml, file = '') {
       return;
     }
     depth -= 1;
+    if (!inRecordUpdate && tag.name === 'index') index = null;
     if (!stack.length && tag.name === 'record_update') inRecordUpdate = false;
   });
 
@@ -402,7 +426,86 @@ export function parseRecordXML(xml, file = '') {
   });
 
   parser.write(normalizeBareAttributes(xml)).close();
-  return { records, nested: [...nested].sort() };
+  validateIndexes(indexes, file);
+  return { records, nested: [...nested].sort(), indexes };
+}
+
+const INDEX_TABLE = /^[a-z][a-z0-9_]*$/;
+const INDEX_COLUMN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Refuse an index declaration that cannot become a usable sys_index record.
+ *
+ * An empty column list would ship an empty index_col_name, which the platform
+ * fails the whole install on; an unknown unique value would silently turn a
+ * unique key into a plain one; commas and duplicate columns cannot name one
+ * ordered column list.
+ */
+function validateIndexes(indexes, file) {
+  const where = file || 'the build output';
+  for (const { table, name, uniqueRaw, columns } of indexes) {
+    const label = `index "${name || '(unnamed)'}"${table ? ` on ${table}` : ''}`;
+    if (!table || !INDEX_TABLE.test(table)) {
+      throw new AppError('invalid_build_xml',
+        `${where}: ${label} has no valid table name ("${table}"). Nothing was written.`,
+        'Re-run "now-sdk build" so the dictionary declares the table before its indexes.');
+    }
+    if (uniqueRaw !== undefined && uniqueRaw !== 'true' && uniqueRaw !== 'false') {
+      throw new AppError('invalid_build_xml',
+        `${where}: ${label} has an unsupported unique value "${uniqueRaw}" (expected "true" or "false"). Nothing was written.`,
+        'Re-run "now-sdk build" so the index declaration carries a boolean unique flag.');
+    }
+    if (!columns.length) {
+      throw new AppError('invalid_build_xml',
+        `${where}: ${label} declares no columns, so the platform would fail the whole install. Nothing was written.`,
+        'Give the index at least one column in the SDK table definition, then rebuild.');
+    }
+    const seen = new Set();
+    for (const column of columns) {
+      if (typeof column !== 'string' || !INDEX_COLUMN.test(column)) {
+        throw new AppError('invalid_build_xml',
+          `${where}: ${label} has an invalid column name "${column ?? ''}". Nothing was written.`,
+          'Use a single ServiceNow column name (letters, digits and "_") for each index element, then rebuild.');
+      }
+      if (seen.has(column)) {
+        throw new AppError('invalid_build_xml',
+          `${where}: ${label} lists column "${column}" twice. Nothing was written.`,
+          'List each index column once, in the order the index should use, then rebuild.');
+      }
+      seen.add(column);
+    }
+  }
+}
+
+/**
+ * The sys_index records that make the indexes the build's dictionary files declare.
+ *
+ * `index_col_name` holds sys_dictionary ids on an instance. The build has none
+ * for a column a parent table owns, and the platform fills the field in from
+ * `col_name_string` whatever it holds, but fails the whole install when it is
+ * empty; so it carries the column names. `table` is a name too: a table the
+ * target already has keeps the sys_id it has there.
+ *
+ * `made` marks an index the platform makes with the column. It never writes a
+ * record sent for one, so a deploy would report the record missing.
+ */
+function indexRecords(indexes, { scope }) {
+  return indexes.map(({ table, unique, columns, made }) => {
+    const names = columns.join(',');
+    return {
+      made: made.has(`${names} ${unique}`),
+      table: 'sys_index',
+      sys_id: derivedSysId('jsn-app-index', scope, table, names),
+      values: new Map([
+        ['logical_table_name', table],
+        ['table', table],
+        ['col_name_string', names],
+        ['index_col_name', names],
+        ['unique_index', String(unique)],
+      ]),
+      action: 'INSERT_OR_UPDATE',
+    };
+  });
 }
 
 /** One record's readable name, for the file name the project will use. */
@@ -641,11 +744,30 @@ export function planFluentConversion({ dir, xmlDir, backend = 'update-set', sche
 
   const records = [];
   const nested = [];
+  const indexes = [];
+  const declaredIndexes = new Map();
   for (const file of files) {
-    const parsed = parseRecordXML(fs.readFileSync(file, 'utf8'), path.relative(root, file));
+    const relative = path.relative(root, file);
+    const parsed = parseRecordXML(fs.readFileSync(file, 'utf8'), relative);
     records.push(...parsed.records.map(record => ({ ...record, file })));
-    for (const element of parsed.nested) nested.push({ file: path.relative(root, file), element });
+    for (const element of parsed.nested) nested.push({ file: relative, element });
+    for (const index of parsed.indexes) {
+      const columns = index.columns.join(',');
+      const key = `${index.table}\u0000${columns}`;
+      if (declaredIndexes.has(key)) {
+        const first = declaredIndexes.get(key);
+        throw new AppError('duplicate_record',
+          `${relative}: two index declarations for ${index.table} on (${columns}): `
+          + `"${first.name || '(unnamed)'}" in ${first.file} and "${index.name || '(unnamed)'}" in ${relative}. `
+          + 'sys_index has no name column, so both would be one record. Nothing was written.',
+          'Remove the duplicate index declaration from the SDK table definition, then rebuild.');
+      }
+      declaredIndexes.set(key, { file: relative, name: index.name });
+      indexes.push(index);
+    }
   }
+  const { true: made = [], false: declared = [] } = Object.groupBy(indexRecords(indexes, config), record => record.made);
+  records.push(...declared);
   if (nested.length) {
     const listed = nested.slice(0, 5)
       .map(entry => `  - ${entry.file}: <${entry.element}> holds elements, not a value`)
@@ -663,7 +785,9 @@ export function planFluentConversion({ dir, xmlDir, backend = 'update-set', sche
     records: model.records,
     tombstones: model.tombstones,
     cleanups: model.cleanups,
-    skipped: model.skipped,
+    skipped: [...model.skipped, ...made.map(({ table, sys_id, values }) => ({
+      table, sys_id, name: `${values.get('logical_table_name')}.${values.get('col_name_string')}`, reason: 'an index the platform makes itself',
+    }))],
     dropped_non_columns: model.dropped_non_columns,
     buildRoot,
     backend,
