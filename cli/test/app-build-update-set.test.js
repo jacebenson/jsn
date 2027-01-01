@@ -1057,7 +1057,7 @@ test('jsn app build is registered local-only, and a deploy uploads only a scope 
   const project = buildFixtureProject(t);
   const schema = { tables: Object.fromEntries(project.records.map(record => [record.table,
     Object.fromEntries([...Object.keys(record.fields), ...Object.keys(record.code ?? {})].map(column => [column, { type: 'string' }]))])) };
-  const deploy = async (companyKeys, prefix = 'x_111_') => {
+  const deploy = async ({ companyKeys, rows, prefix = 'x_111_' } = {}) => {
     const requests = [];
     const sdk = {
       baseURL: 'https://test.service-now.com',
@@ -1065,6 +1065,7 @@ test('jsn app build is registered local-only, and a deploy uploads only a scope 
       list: async (table) => {
         if (table !== 'sys_properties') return [];
         if (companyKeys === null) throw new Error('403');
+        if (rows !== undefined) return rows;
         return [{ name: 'sn_appauthor.all_company_keys', value: companyKeys }];
       },
       rawRequest: async (url, { method }) => {
@@ -1076,14 +1077,25 @@ test('jsn app build is registered local-only, and a deploy uploads only a scope 
     const error = await deployAppPackage({ sdk, project, built: { zip: Buffer.from('zip') }, schema }).catch(thrown => thrown);
     return { error: error.message, uploads: requests.slice(1), upload: requests.find(request => request.startsWith('POST')) };
   };
-  for (const companyKeys of ['111,11', '', null]) {
-    const { error, uploads } = await deploy(companyKeys);
-    assert.match(error, /uses vendor prefix "1".*"1" is not among the vendor codes read from sn_appauthor\.all_company_keys/);
-    assert.deepEqual(uploads, [], 'a refused scope never reaches the upload form');
+  // The property is a literal comma-separated list such as "111,ent"; missing,
+  // unreadable and malformed answers authorize nothing.
+  const refused = [
+    ['an unlisted code', { companyKeys: '111,11' }],
+    ['a whitespace-padded token', { companyKeys: '111, 1' }],
+    ['an empty value', { companyKeys: '' }],
+    ['a non-string value', { companyKeys: 1 }],
+    ['a missing property', { rows: [] }],
+    ['an unreadable property', { companyKeys: null }],
+    ['a malformed response envelope', { rows: { result: [{ name: 'sn_appauthor.all_company_keys', value: '1' }] } }],
+  ];
+  for (const [label, input] of refused) {
+    const { error, uploads } = await deploy(input);
+    assert.match(error, /uses vendor prefix "1".*"1" is not among the vendor codes read from sn_appauthor\.all_company_keys/, label);
+    assert.deepEqual(uploads, [], `${label}: a refused scope never reaches the upload form`);
   }
   // The platform registers scopes under its own code only, so a listed scope uploads without asking for that.
-  assert.match((await deploy('111, 1')).upload, /sn_appclient_upload_processor\.do\?(?!.*sysparm_register_scope)/);
-  assert.match((await deploy('1', 'x_1_')).upload, /sn_appclient_upload_processor\.do\?.*sysparm_register_scope=true/);
+  assert.match((await deploy({ companyKeys: '111,1' })).upload, /sn_appclient_upload_processor\.do\?(?!.*sysparm_register_scope)/);
+  assert.match((await deploy({ companyKeys: '1', prefix: 'x_1_' })).upload, /sn_appclient_upload_processor\.do\?.*sysparm_register_scope=true/);
 });
 
 test('the set identity follows the content, so a changed build is a new set', (t) => {

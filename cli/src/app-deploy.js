@@ -1007,10 +1007,18 @@ export async function readVendorPrefix(sdk) {
   }
 }
 
-/** The property that lists every vendor code the instance may author, its own first. */
+/** The property that lists every vendor code the instance may author, comma-separated. */
 export const COMPANY_KEYS_PROPERTY = 'sn_appauthor.all_company_keys';
 
-/** The vendor codes the instance may author besides its own, [] when the property is absent or cannot be read. */
+/** Parse the property's literal comma-separated list; anything else authorizes no code. */
+function parseCompanyKeys(row) {
+  if (!row || typeof row !== 'object' || row.name !== COMPANY_KEYS_PROPERTY) return [];
+  if (typeof row.value !== 'string' || row.value === '') return [];
+  const keys = row.value.split(',');
+  return keys.every(key => key && key === key.trim()) ? keys : [];
+}
+
+/** The vendor codes the instance may author besides its own, [] when the property is absent, malformed or cannot be read. */
 async function readCompanyKeys(sdk) {
   try {
     const rows = await sdk.list('sys_properties', new URLSearchParams({
@@ -1019,8 +1027,7 @@ async function readCompanyKeys(sdk) {
       sysparm_limit: '1',
       sysparm_display_value: 'false',
     }));
-    const row = Array.isArray(rows) ? rows.find(candidate => candidate?.name === COMPANY_KEYS_PROPERTY) : null;
-    return String(row?.value ?? '').split(',').map(key => key.trim().toLowerCase()).filter(Boolean);
+    return Array.isArray(rows) && rows.length === 1 ? parseCompanyKeys(rows[0]) : [];
   } catch {
     return [];
   }
@@ -1036,7 +1043,8 @@ export function foreignScopeRefusal({ app, prefix, companyKeys = [] }) {
   const scope = String(app?.scope ?? '');
   if (!prefix || scope === 'global') return '';
   const own = scopeVendorPrefix(scope);
-  if (!own || own === prefix || companyKeys.includes(own)) return '';
+  const allowed = Array.isArray(companyKeys) ? companyKeys : [];
+  if (!own || own === prefix || allowed.includes(own)) return '';
   return `The application scope "${scope}" uses vendor prefix "${own}", but this instance only accepts `
     + `scoped applications under "x_${prefix}_..." and "${own}" is not among the vendor codes read from ${COMPANY_KEYS_PROPERTY}. A package with a foreign prefix is not a custom `
     + 'application to this instance: the installer answers "Unable to install third party application" '
