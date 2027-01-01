@@ -32,7 +32,7 @@ import { pullApplication } from '../src/app-pull.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { appCmd } from '../src/commands/app.js';
-import { deployAppPackage, fieldDifference, verifyInstall } from '../src/app-deploy.js';
+import { deployAppPackage, fieldDifference, packagedDesignerRecords, verifyInstall } from '../src/app-deploy.js';
 import { planAppPackage, planSummary } from '../src/app-plan.js';
 import { quoteShellArg } from '../src/helpers.js';
 import { createYamlWorkflowMock } from './helpers/yaml-workflow-mock.js';
@@ -272,6 +272,12 @@ test('the payload describes the record, its fields, and its script as escaped te
     assert.ok(contains.includes('<role name="NULL">NULL</role>'));
     assert.ok(contains.includes('<contains name="A &amp; B &quot;quote&quot; &lt;tag>">A &amp; B "quote" &lt;tag&gt;</contains>'));
   }
+  const index = { sys_id: SYS_ID_B, table: 'sys_index', fields: { logical_table_name: 'x_1_demo_loan', table: 'x_1_demo_loan', col_name_string: 'due,state', index_col_name: 'due,state' } };
+  // A package ships the table and its index as their own files: inside a snapshot the installer drops a parent given by name.
+  const shipped = buildAppPackage({ app: { ...project.app, version: '1.0.0' }, records: [table('task'), index], tombstones: [] }, { now: NOW }).entries.filter(entry => entry.name.startsWith('/update/'));
+  assert.deepEqual(shipped.map(entry => entry.name), [`/update/sys_db_object_${SYS_ID_A}.xml`, `/update/sys_index_${SYS_ID_B}.xml`]);
+  const tableFile = shipped[0].bytes.toString('utf8');
+  assert.ok(tableFile.includes(`<sys_id>${SYS_ID_A}</sys_id>`) && tableFile.includes('<super_class name="task">'), tableFile);
   // The instance answers with its own sys_id for that parent, so the readback compares the name.
   const readback = (parent, hidden = [], run = verifyInstall) => {
     const list = async (name, query) => (name === 'sys_app' ? [{ sys_id: APP_SYS_ID, name: 'Demo App', scope: 'x_1_demo', version: '1.0.0', active: 'true', js_level: 'es_latest', licensable: 'true', private: 'false', source: 'x_1_demo', trackable: 'true' }] : [Object.fromEntries(query.get('sysparm_fields').split(',').filter(field => !hidden.includes(field))
@@ -299,6 +305,18 @@ test('the payload describes the record, its fields, and its script as escaped te
     ...input, resume: SYS_ID_B, sdk: { ...input.sdk, baseURL: '', request: async () => ({ result: { status: '2', status_label: 'Successful', percent_complete: 100 } }) },
   }));
   assert.deepEqual([resumedDeploy.records.verified, resumedDeploy.unverified_fields], [0, unread.skipped]);
+  // The instance fills in an index's column ids from its column names, and shows the names to no one.
+  const readIndex = (named, rows = 1) => verifyInstall({
+    project: { app: project.app, records: [index], tombstones: [] },
+    sdk: { list: async name => (name === 'sys_app' ? [] : [{ sys_id: SYS_ID_B, sys_scope: APP_SYS_ID, logical_table_name: 'x_1_demo_loan', table: SYS_ID_A, 'table.name': named, index_col_name: SYS_ID_A }].slice(0, rows)) },
+  });
+  const landed = await readIndex('x_1_demo_loan');
+  assert.deepEqual([landed.verified, landed.skipped], [1, [`sys_index/${SYS_ID_B} col_name_string: not a column on this table`]]);
+  assert.match((await readIndex('x_1_other')).mismatches.at(-1), /table/);
+  // An index the table has already leaves no record, which is still a failed readback, with what to look for.
+  const absent = await readIndex('x_1_demo_loan', 0);
+  assert.deepEqual([absent.verified, absent.mismatches.length], [0, 2]);
+  assert.match(absent.mismatches.at(-1), /returned 0\. The platform writes no record for an index x_1_demo_loan already has on due,state/);
   // jsn 6.0.0 wrote this record without the name, so its set must not be taken for this one.
   assert.notEqual(contentFingerprint([table('task')]), '5073d120919a3b30');
 
@@ -598,7 +616,7 @@ test('field values are escaped and typed values stay literal', (t) => {
     'the payload parser decodes the character reference, not lose it');
 });
 
-test('a project with app.sys_id references that scope and keeps ids deterministic', (t) => {
+test('a project with app.sys_id references that scope, keeps ids deterministic, and publishes its actions in that scope', async (t) => {
   const sysId = 'c'.repeat(32);
   const spec = happyProjectSpec();
   spec.appYaml = spec.appYaml.replace(`"sys_id": "${APP_SYS_ID}"`, `"sys_id": "${sysId}"`);
@@ -614,9 +632,30 @@ test('a project with app.sys_id references that scope and keeps ids deterministi
   assert.notEqual(later.xml, first.xml);
   assert.equal(later.document.set.application, sysId);
   assert.match(first.xml, new RegExp(`<application>${sysId}</application>`));
+
+  // The platform saves a scoped action only for a call that names its app; without the scope it answers as below.
+  const { activatePackagedDesignerRecords } = await import('../src/app-deploy.js');
+  const action = { sys_id: SYS_ID_A, table: 'sys_hub_action_type_definition', fields: { name: 'Settle' } };
+  let snapshot = '';
+  const calls = [];
+  const sdk = {
+    baseURL: 'https://fixture.invalid',
+    fetchResponse: async (url, { method, body }) => {
+      const scope = new URL(url).searchParams.get('sysparm_transaction_scope');
+      calls.push({ method, path: new URL(url).pathname, scope, actions: JSON.parse(body).actions.map(item => item.sys_id) });
+      if (scope === sysId) snapshot = SYS_ID_B;
+      const item = scope === sysId ? { sys_id: SYS_ID_A, status: 'success' }
+        : { sys_id: SYS_ID_A, status: 'error', message: 'Cannot save Action Type with insufficient access level' };
+      return new Response(JSON.stringify({ result: { summary: { total: 1 }, results: [item] } }), { status: snapshot ? 200 : 422 });
+    },
+    list: async () => [{ sys_id: SYS_ID_A, name: 'Settle', state: '', master_snapshot: snapshot }],
+  };
+  const { outcomes } = await activatePackagedDesignerRecords(sdk, { ...project, records: [action] });
+  assert.deepEqual(outcomes.map(({ outcome, reason }) => ({ outcome, reason })), [{ outcome: 'published', reason: '' }]);
+  assert.deepEqual(calls, [{ method: 'POST', path: '/api/now/wfa_fluent/activate_flows', scope: sysId, actions: [SYS_ID_A] }]);
 });
 
-test('timestamps and derived ids are stable and ServiceNow-shaped, and Global is only reachable as an explicit scope (#399)', () => {
+test('timestamps, ids and package file names are stable and ServiceNow-shaped, and Global is only reachable as an explicit scope (#399)', (t) => {
   assert.equal(updateSetTimestamp(new Date('2026-01-02T03:04:05Z')), '2026-01-02 03:04:05');
   assert.match(derivedSysId('a', 'b'), /^[a-f0-9]{32}$/);
   assert.equal(derivedSysId('a', 'b'), derivedSysId('a', 'b'));
@@ -639,6 +678,130 @@ test('timestamps and derived ids are stable and ServiceNow-shaped, and Global is
       return true;
     },
   );
+
+  // The installer loads files by name and creates a table at the table's own dictionary row; a unique column that
+  // loads later gets no unique index. The platform's name for that row sorts after every record id.
+  const TABLE = 'x_1_demo_loan';
+  const row = (digit, element) => ({ sys_id: digit.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, ...element } });
+  const entries = buildAppPackage(readAppProject(writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      'sys_db_object/loan': { sys_id: 'a'.repeat(32), table: 'sys_db_object', fields: { name: TABLE, label: 'Loan' } },
+      'sys_dictionary/table': row('0', { element: '', internal_type: 'collection' }),
+      'sys_dictionary/key': row('f', { element: 'key', internal_type: 'string', unique: 'true' }),
+    },
+  })), { now: NOW }).entries.filter(entry => entry.name.includes('sys_dictionary'));
+  assert.deepEqual(entries.map(entry => entry.name).sort(), [`/update/sys_dictionary_${'f'.repeat(32)}.xml`, `/update/sys_dictionary_${TABLE}_null.xml`]);
+  for (const entry of entries) {
+    assert.ok(entry.bytes.includes(`<sys_update_name>${path.basename(entry.name, '.xml')}</sys_update_name>`), entry.name);
+  }
+});
+
+test('a package installs a table after its unique column and refuses an unsafe or colliding dictionary file name', async (t) => {
+  const TABLE = 'x_1_demo_loan';
+  const records = {
+    'sys_db_object/loan': {
+      sys_id: 'a'.repeat(32), table: 'sys_db_object',
+      fields: { name: TABLE, label: 'Loan', super_class: 'task' },
+    },
+    'sys_dictionary/table': { sys_id: '0'.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, element: '', internal_type: 'collection' } },
+    'sys_dictionary/key': { sys_id: 'f'.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, element: 'key', internal_type: 'string', unique: 'true' } },
+  };
+  const root = writeAppProject(t, { appYaml: versionedAppJs('1.0.0'), records });
+  const out = path.join(root, 'loan.zip');
+  const built = await appSubcommand('build').run({ dir: root, out, backend: 'package' });
+  assert.equal(built.data.backend, 'package');
+  const entries = readZip(fs.readFileSync(out));
+  const dictionary = entries.filter(entry => entry.name.startsWith('/update/sys_dictionary_'));
+  const tablePath = `/update/sys_dictionary_${TABLE}_null.xml`;
+  const columnPath = `/update/sys_dictionary_${'f'.repeat(32)}.xml`;
+  assert.deepEqual(dictionary.map(entry => entry.name).sort(), [columnPath, tablePath]);
+  assert.ok(columnPath < tablePath, 'the unique column loads before the table row that creates the table');
+  const inventory = entries.find(entry => entry.name === '/package_inventory.csv').bytes.toString('utf8');
+  assert.ok(inventory.includes(`update/sys_dictionary_${TABLE}_null.xml;`), inventory);
+  assert.ok(inventory.includes(`update/sys_dictionary_${'f'.repeat(32)}.xml;`), inventory);
+  // The table ships as its own update file, keeping its parent reference and identity direct.
+  const objectPath = `/update/sys_db_object_${'a'.repeat(32)}.xml`;
+  const objectEntry = entries.find(entry => entry.name === objectPath);
+  assert.ok(objectEntry, `missing ${objectPath}`);
+  assert.equal(entries.some(entry => entry.name.startsWith('/update/sys_metadata_link_')), false, 'the table is not wrapped');
+  assert.ok(inventory.includes(`update/sys_db_object_${'a'.repeat(32)}.xml;`), inventory);
+  assert.ok(entries.findIndex(entry => entry.name === objectPath) < entries.findIndex(entry => entry.name === columnPath),
+    'the table record precedes its column records');
+  const objectXml = objectEntry.bytes.toString('utf8');
+  assert.ok(objectXml.includes(`<sys_id>${'a'.repeat(32)}</sys_id>`), objectXml);
+  assert.ok(objectXml.includes(`<sys_scope display_value="x_1_demo">${APP_SYS_ID}</sys_scope>`), objectXml);
+  assert.ok(objectXml.includes(`<sys_update_name>sys_db_object_${'a'.repeat(32)}</sys_update_name>`), objectXml);
+  assert.ok(objectXml.includes('<super_class name="task">task</super_class>'), objectXml);
+  const tableEntry = dictionary.find(entry => entry.name === tablePath);
+  const columnEntry = dictionary.find(entry => entry.name === columnPath);
+  const [tableRow] = recordRows(tableEntry.bytes.toString('utf8'));
+  const [columnRow] = recordRows(columnEntry.bytes.toString('utf8'));
+  assert.deepEqual(
+    [tableRow.sys_id, tableRow.name, tableRow.internal_type, tableRow.sys_update_name],
+    ['0'.repeat(32), [TABLE], ['collection'], [`sys_dictionary_${TABLE}_null`]],
+  );
+  assert.deepEqual(
+    [columnRow.sys_id, columnRow.element, columnRow.unique, columnRow.sys_update_name],
+    ['f'.repeat(32), ['key'], ['true'], [`sys_dictionary_${'f'.repeat(32)}`]],
+  );
+
+  const unsafe = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      ...records,
+      'sys_dictionary/table': {
+        sys_id: '0'.repeat(32), table: 'sys_dictionary',
+        fields: { name: '../escape', element: '', internal_type: 'collection' },
+      },
+    },
+  });
+  const unsafeOut = path.join(unsafe, 'unsafe.zip');
+  await assert.rejects(appSubcommand('build').run({ dir: unsafe, out: unsafeOut, backend: 'package' }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('records/sys_dictionary/table.json')
+      && line.includes('not a valid table name')), JSON.stringify(error.errors));
+    return true;
+  });
+  assert.equal(fs.existsSync(unsafeOut), false, 'the refused build writes no artifact');
+
+  const duplicate = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      ...records,
+      'sys_dictionary/table-again': {
+        sys_id: '1'.repeat(32), table: 'sys_dictionary',
+        fields: { name: TABLE, element: '', internal_type: 'collection' },
+      },
+    },
+  });
+  const duplicateOut = path.join(duplicate, 'duplicate.zip');
+  await assert.rejects(appSubcommand('build').run({ dir: duplicate, out: duplicateOut, backend: 'package' }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('collides')
+      && line.includes(`sys_dictionary_${TABLE}_null`)), JSON.stringify(error.errors));
+    return true;
+  });
+  assert.equal(fs.existsSync(duplicateOut), false, 'the refused build writes no artifact');
+
+  const unsafeTable = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      ...records,
+      'sys_db_object/loan': {
+        sys_id: 'a'.repeat(32), table: 'sys_db_object',
+        fields: { name: '../escape', label: 'Loan', super_class: 'task' },
+      },
+    },
+  });
+  const unsafeTableOut = path.join(unsafeTable, 'unsafe-table.zip');
+  await assert.rejects(appSubcommand('build').run({ dir: unsafeTable, out: unsafeTableOut, backend: 'package' }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('records/sys_db_object/loan.json')
+      && line.includes('not a valid table name')), JSON.stringify(error.errors));
+    return true;
+  });
+  assert.equal(fs.existsSync(unsafeTableOut), false, 'the refused build writes no artifact');
 });
 
 // ── single-file records ──────────────────────────────────────────────────
@@ -1056,6 +1219,115 @@ test('jsn app build accepts the record files the help and app init show, and the
   assert.deepEqual(files(), first);
   inFields('function mine() {}');
   await assert.rejects(pull(), { code: 'local_edits' });
+
+  // In a package, a row every upgrade reapplies travels in a snapshot; a new-install or demo row travels as itself. `unload` loads
+  // before `update` creates the app's own tables and columns, so a new-install row that needs one waits in `update` as a snapshot,
+  // after the package's table and column definitions. Ownership, escaping and archive order are checked on the parsed payloads.
+  const own = 'x_example_clerk';
+  const user = (n, install, table = 'sys_user', fields = {}) => ({
+    sys_id: String(n).repeat(32), table, install, fields: { user_name: `clerk.${n}`, ...fields },
+  });
+  const packageEntries = buildAppPackage(readAppProject(writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      [`sys_db_object/${own}`]: { sys_id: '6'.repeat(32), table: 'sys_db_object', fields: { name: own, label: 'Clerk' } },
+      'sys_dictionary/group-user-name': { sys_id: '8'.repeat(32), table: 'sys_dictionary', fields: { name: 'sys_user_group', element: 'user_name', internal_type: 'string' } },
+      'sys_dictionary/flow-user-name': { sys_id: 'f'.repeat(32), table: 'sys_dictionary', fields: { name: 'sys_hub_flow', element: 'user_name', internal_type: 'string' } },
+      'sys_dictionary/incident-user-name': { sys_id: 'e'.repeat(32), table: 'sys_dictionary', fields: { name: 'incident', element: 'user_name', internal_type: 'string' } },
+      'sys_user/always': user(1, 'always'),
+      'sys_user/new-only': user(2, 'new_only'),
+      'sys_user/demo': user(3, 'demo', 'sys_user', { first_name: 'A & <B>' }),
+      [`${own}/new-only`]: user(4, 'new_only', own, { first_name: 'Cook & <Serve>' }),
+      [`${own}/demo`]: user(5, 'demo', own),
+      'sys_user_group/new-only': user(7, 'new_only', 'sys_user_group'),
+      'sys_hub_flow/new-only': user(9, 'new_only', 'sys_hub_flow', { first_name: 'Flow & <Meta>' }),
+      'incident/new-only': { sys_id: 'a'.repeat(32), table: 'incident', install: 'new_only', fields: { short_description: 'Inc & <New>', user_name: 'clerk.8' } },
+    },
+  })), { now: NOW }).entries.map((entry, index) => ({ entry, index }));
+  const shipped = new Map();
+  for (const { entry, index } of packageEntries) {
+    if (!entry.name.endsWith('.xml') || !entry.bytes.includes('clerk.') && !entry.bytes.includes('A &amp;')) continue;
+    const xml = entry.bytes.toString('utf8');
+    const [outer] = recordRows(xml);
+    const inner = outer.table === 'sys_metadata_link' ? recordRows(outer.payload[0])[0] : outer;
+    const name = inner.user_name?.[0] ?? 'clerk.3';
+    shipped.set(name, { folder: entry.name.split('/')[1], outer, inner, xml, index });
+  }
+  const rowFor = name => {
+    const found = shipped.get(name);
+    assert.ok(found, `missing packaged row ${name}`);
+    return found;
+  };
+  assert.deepEqual([...shipped.keys()].sort(), [
+    'clerk.1', 'clerk.2', 'clerk.3', 'clerk.4', 'clerk.5', 'clerk.7', 'clerk.8', 'clerk.9',
+  ]);
+  const definitionIndex = (table, element) => packageEntries.find(({ entry }) => {
+    if (!entry.name.includes('/update/sys_dictionary_')) return false;
+    const xml = entry.bytes.toString('utf8');
+    return xml.includes(`<name>${table}</name>`) && xml.includes(`<element>${element}</element>`);
+  })?.index;
+  for (const [name, row] of [
+    ['clerk.1', ['update', 'sys_metadata_link', 'update', 'sys_user']],
+    ['clerk.2', ['unload', 'sys_user', undefined, 'sys_user']],
+    ['clerk.3', ['unload.demo', 'sys_user', undefined, 'sys_user']],
+    ['clerk.4', ['update', 'sys_metadata_link', 'unload', own]],
+    ['clerk.5', ['unload.demo', own, undefined, own]],
+    ['clerk.7', ['update', 'sys_metadata_link', 'unload', 'sys_user_group']],
+    ['clerk.8', ['update', 'sys_metadata_link', 'unload', 'incident']],
+    ['clerk.9', ['update', 'sys_metadata_link', 'unload', 'sys_hub_flow']],
+  ]) {
+    const found = rowFor(name);
+    assert.deepEqual([found.folder, found.outer.table, found.outer.directory?.[0], found.inner.table], row, name);
+    assert.deepEqual(found.outer.sys_scope, [APP_SYS_ID], `${name} names this app`);
+    assert.equal(found.inner.sys_scope?.[0], APP_SYS_ID, `${name} payload names this app`);
+    if (found.outer.table === 'sys_metadata_link') {
+      assert.equal(found.inner.sys_update_name, undefined, `${name} snapshot leaves the update name to the installer`);
+      assert.equal(found.outer.sys_update_name?.[0], `sys_metadata_link_${found.outer.sys_id}`);
+    } else {
+      assert.equal(found.inner.sys_update_name?.[0], `${found.inner.table}_${found.inner.sys_id}`);
+    }
+  }
+  assert.deepEqual(rowFor('clerk.3').xml.match(/<first_name>[^<]+/)?.[0], '<first_name>A &amp; &lt;B&gt;');
+  assert.equal(rowFor('clerk.4').outer.payload[0].includes('Cook &amp; &lt;Serve&gt;'), true);
+  assert.equal(rowFor('clerk.9').outer.payload[0].includes('Flow &amp; &lt;Meta&gt;'), true);
+  // The table's column definition is before the row on that table, even when incident sorts before sys_dictionary.
+  assert.ok(definitionIndex('incident', 'user_name') < rowFor('clerk.8').index);
+  assert.ok(definitionIndex('sys_user_group', 'user_name') < rowFor('clerk.7').index);
+  assert.ok(definitionIndex('sys_hub_flow', 'user_name') < rowFor('clerk.9').index);
+  const tableDefinition = packageEntries.find(({ entry }) =>
+    entry.name === `/update/sys_db_object_${'6'.repeat(32)}.xml`);
+  assert.ok(tableDefinition?.entry.bytes.toString('utf8').includes(`<name>${own}</name>`),
+    'the new table ships unwrapped as its own update file');
+  assert.ok(tableDefinition.index < rowFor('clerk.4').index, 'the new table definition precedes its new_only row');
+
+  // Plan and readback skip demo rows without --demo-data and name them instead of calling them missing.
+  const demoProject = readAppProject(writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: { 'sys_user/always': user(1, 'always'), 'sys_user/demo': user(2, 'demo') },
+  }));
+  const planSdk = {
+    async listStrict(table, query) {
+      if (table === 'sys_user' && query.get('sysparm_query') === `sys_id=${'1'.repeat(32)}`) {
+        return [{
+          sys_id: '1'.repeat(32), sys_scope: APP_SYS_ID,
+          sys_update_name: `sys_user_${'1'.repeat(32)}`, user_name: 'clerk.1',
+        }];
+      }
+      return [];
+    },
+  };
+  const planSchema = { tables: { sys_user: { user_name: { type: 'string' } } }, hierarchy: {} };
+  const skippedPlan = async demoData => planAppPackage({ sdk: planSdk, project: demoProject, schema: planSchema, demoData });
+  const withoutDemo = await skippedPlan(false);
+  assert.deepEqual(withoutDemo.adds.filter(row => row.table === 'sys_user'), []);
+  assert.deepEqual(withoutDemo.skipped_records, [`sys_user/${'2'.repeat(32)} (install: demo; --demo-data not requested)`]);
+  assert.match(planSummary(withoutDemo, 'fixture'), /records skipped for demo data \(1\)/);
+  const withDemo = await skippedPlan(true);
+  assert.deepEqual(withDemo.skipped_records, []);
+  assert.deepEqual(withDemo.adds.filter(row => row.table === 'sys_user').map(row => row.sys_id), ['2'.repeat(32)]);
+  const demoFlow = [{ sys_id: '3'.repeat(32), table: 'sys_hub_flow', install: 'demo', fields: { name: 'Demo flow' } }];
+  assert.deepEqual(packagedDesignerRecords({ records: demoFlow }), []);
+  assert.deepEqual(packagedDesignerRecords({ records: demoFlow }, { demoData: true }).map(item => item.sys_id), ['3'.repeat(32)]);
 });
 
 test('an unknown backend is refused explicitly, never silently downgraded to update-set', (t) => {
@@ -1081,7 +1353,7 @@ test('an unknown backend is refused explicitly, never silently downgraded to upd
   }
 });
 
-test('jsn app build is registered local-only and is not a mutation', async () => {
+test('jsn app build is registered local-only, and a deploy uploads only a scope the instance may author', async (t) => {
   const { buildCLI } = await import('../src/cli.js');
   const { collectCapabilities, noInstanceCommands, mutationPaths } = await import('../src/capabilities.js');
   const { isMutationCommand } = await import('../src/mutations.js');
@@ -1099,6 +1371,51 @@ test('jsn app build is registered local-only and is not a mutation', async () =>
   assert.equal(isMutationCommand({ _: ['app', 'remove'], target: 'sys_script_include/x' }), false);
   assert.equal(isMutationCommand({ _: ['app', 'add'], table: 'sys_script_include' }), false);
   assert.equal(isMutationCommand({ _: ['app', 'deploy'] }), true);
+
+  // The instance's own code is 111. x_1_demo installs only where the vendor codes the instance may author name "1".
+  const { deployAppPackage } = await import('../src/app-deploy.js');
+  const project = buildFixtureProject(t);
+  const schema = { tables: Object.fromEntries(project.records.map(record => [record.table,
+    Object.fromEntries([...Object.keys(record.fields), ...Object.keys(record.code ?? {})].map(column => [column, { type: 'string' }]))])) };
+  const deploy = async ({ companyKeys, rows, prefix = 'x_111_' } = {}) => {
+    const requests = [];
+    const sdk = {
+      baseURL: 'https://test.service-now.com',
+      _warmSession: async () => '',
+      list: async (table) => {
+        if (table !== 'sys_properties') return [];
+        if (companyKeys === null) throw new Error('403');
+        if (rows !== undefined) return rows;
+        return [{ name: 'sn_appauthor.all_company_keys', value: companyKeys }];
+      },
+      rawRequest: async (url, { method }) => {
+        requests.push(`${method} ${url}`);
+        if (url.endsWith('/vendorprefix')) return JSON.stringify({ result: prefix });
+        return method === 'GET' ? '<form action="/sys_upload.do"><input name="sysparm_ck" value="token"><input name="attachFile"></form>' : '';
+      },
+    };
+    const error = await deployAppPackage({ sdk, project, built: { zip: Buffer.from('zip') }, schema }).catch(thrown => thrown);
+    return { error: error.message, uploads: requests.slice(1), upload: requests.find(request => request.startsWith('POST')) };
+  };
+  // The property is a literal comma-separated list such as "111,ent"; missing,
+  // unreadable and malformed answers authorize nothing.
+  const refused = [
+    ['an unlisted code', { companyKeys: '111,11' }],
+    ['a whitespace-padded token', { companyKeys: '111, 1' }],
+    ['an empty value', { companyKeys: '' }],
+    ['a non-string value', { companyKeys: 1 }],
+    ['a missing property', { rows: [] }],
+    ['an unreadable property', { companyKeys: null }],
+    ['a malformed response envelope', { rows: { result: [{ name: 'sn_appauthor.all_company_keys', value: '1' }] } }],
+  ];
+  for (const [label, input] of refused) {
+    const { error, uploads } = await deploy(input);
+    assert.match(error, /uses vendor prefix "1".*"1" is not among the vendor codes read from sn_appauthor\.all_company_keys/, label);
+    assert.deepEqual(uploads, [], `${label}: a refused scope never reaches the upload form`);
+  }
+  // The platform registers scopes under its own code only, so a listed scope uploads without asking for that.
+  assert.match((await deploy({ companyKeys: '111,1' })).upload, /sn_appclient_upload_processor\.do\?(?!.*sysparm_register_scope)/);
+  assert.match((await deploy({ companyKeys: '1', prefix: 'x_1_' })).upload, /sn_appclient_upload_processor\.do\?.*sysparm_register_scope=true/);
 });
 
 test('the set identity follows the content, so a changed build is a new set', (t) => {
@@ -1395,9 +1712,31 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       ['sys_ui_policy.script_true', './script_true.js', 'g_form.setDisplay(1);'],
       ['sys_variable_value.value', './value.js', 'stepResult.setOutputMessage(1);'],
     ]);
+
+    // The SDK declares an index only here, beside the columns; document_id is the parent table's, so it has no column row.
+    // The platform makes the indexes on buyer and code itself, and never writes a record sent for them. It makes a plain one on seller.
+    const dictionary = path.join(project.sdk, 'dist', 'app', 'dictionary');
+    fs.mkdirSync(dictionary);
+    fs.writeFileSync(path.join(dictionary, 'x_test_app_order.xml'), '<?xml version="1.0"?><database><element name="x_test_app_order" type="collection" extends="task">'
+      + '<element name="sku" type="string"/><element name="buyer" type="reference"/><element name="seller" type="reference"/><element name="code" type="string" unique="true"/>'
+      + '<index name="buyer" unique="false"><element name="buyer"/></index><index name="code" unique="true"><element name="code"/></index>'
+      + '<index name="seller" unique="true"><element name="seller"/></index><index name="sku_doc" unique="true"><element name="sku"/><element name="document_id"/></index>'
+      + '<index name="sku_only" unique="false"><element name="sku"/></index></element></database>');
+
+    const converted = runApp(project, ['convert', project.sdk, '--out', project.out]);
+    assert.equal(converted.status, 0, converted.stderr);
+    assert.deepEqual(JSON.parse(converted.stdout).data.skipped.map(({ name, reason }) => [name, reason]),
+      ['buyer', 'code'].map(column => [`x_test_app_order.${column}`, 'an index the platform makes itself']));
     const artifact = path.join(path.dirname(project.out), 'app.xml');
     const built = runApp(project, ['build', '--dir', project.out, '--out', artifact]);
     assert.equal(built.status, 0, built.stderr);
+    const indexes = readAppProject(project.out).records.filter(record => record.table === 'sys_index');
+    const index = (columns, unique) => ({
+      col_name_string: columns, index_col_name: columns, logical_table_name: 'x_test_app_order', table: 'x_test_app_order', unique_index: unique,
+    });
+    assert.deepEqual(indexes.map(record => record.fields), [index('seller', 'true'), index('sku,document_id', 'true'), index('sku', 'false')]);
+    assert.deepEqual(fs.readdirSync(path.join(project.out, 'records', 'sys_index')).map(name => path.parse(name).name),
+      ['x_test_app_order.seller', 'x_test_app_order.sku-document_id', 'x_test_app_order.sku']);
     const parents = [...fs.readFileSync(artifact, 'utf8').matchAll(/&lt;super_class.*?\/super_class&gt;/g)].map(match => match[0]);
     assert.deepEqual(parents.sort(), [
       '&lt;super_class name="task"&gt;task&lt;/super_class&gt;',
@@ -1454,6 +1793,7 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
     applyEnvelope(envelope, state);
     assert.equal(state.get(`sys_module/${id('ab').slice(32)}`).fields.content, OFFERS);
     assert.deepEqual([...state.keys()].sort(), [
+      ...indexes.map(record => `sys_index/${record.sys_id}`),
       `sys_choice/${CHOICE}`,
       `sys_choice/${FLOW_CHOICE}`,
       `sys_db_object/${id('89').slice(32)}`,
@@ -1482,6 +1822,32 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       `sys_variable_value/${id('ad').slice(32)}`,
     ].sort());
   }
+});
+
+test('convert refuses malformed or duplicate declared indexes before writing a project', (t) => {
+  const built = writeSdkBuild(t, {});
+  const dictionary = path.join(built.sdk, 'dist', 'app', 'dictionary');
+  fs.mkdirSync(dictionary);
+  const write = (body) => fs.writeFileSync(path.join(dictionary, 'x_test_app_order.xml'),
+    '<?xml version="1.0"?><database><element name="x_test_app_order" type="collection">'
+    + '<element name="sku" type="string"/><element name="code" type="string" unique="true"/>'
+    + `${body}</element></database>`);
+  const rejects = (body, pattern) => {
+    write(body);
+    assert.throws(() => planFluentConversion({ dir: built.sdk }), pattern, body);
+  };
+  // The platform fails the whole install when index_col_name is empty, so convert must not invent one.
+  rejects('<index name="empty_index" unique="false"></index>', /index "empty_index"[^\n]*no columns/);
+  // A unique flag convert does not understand must never silently become a plain index.
+  rejects('<index name="odd_unique" unique="TRUE"><element name="sku"/></index>',
+    /index "odd_unique" on x_test_app_order has an unsupported unique value "TRUE"/);
+  rejects('<index name="bad_column" unique="false"><element name="sku,name"/></index>',
+    /index "bad_column" on x_test_app_order has an invalid column name "sku,name"/);
+  rejects('<index name="same_twice" unique="false"><element name="sku"/><element name="sku"/></index>',
+    /index "same_twice" on x_test_app_order lists column "sku" twice/);
+  rejects('<index name="first" unique="false"><element name="sku"/></index>'
+    + '<index name="second" unique="true"><element name="sku"/></index>',
+  /two index declarations for x_test_app_order on \(sku\):[^\n]*sys_index has no name/);
 });
 
 test('a cleanup anchored to a top-level record runs before its nested child inserts', (t) => {
@@ -1901,7 +2267,7 @@ test('children follow their install unit in the update-set envelope, and childre
 
   // The package artifact, through the real CLI: a wrapped action and an unwrapped flow each carry
   // their grandchildren once, in order, with XML special characters escaped and readable back.
-  const FLOW_ID = '1'.repeat(32), SNAPSHOT_ID = '2'.repeat(32), INSTANCE_ID = '5'.repeat(32);
+  const FLOW_ID = '1'.repeat(32), SNAPSHOT_ID = '2'.repeat(32), INSTANCE_ID = '5'.repeat(32), CHOICE_ID = '6'.repeat(32);
   const fixture = writeAppProject(t, {
     appYaml: versionedAppJs('1.0.0'),
     records: {
@@ -1910,6 +2276,9 @@ test('children follow their install unit in the update-set envelope, and childre
         children: [{
           sys_id: STEP_ID, table: 'sys_hub_step_instance', fields: { action: SYS_ID_A },
           children: [{ sys_id: INPUT_ID, table: 'sys_hub_step_ext_input', fields: { element: 'batch & <id>', model: STEP_ID, label: 'A & B' } }],
+        }, {
+          sys_id: CHOICE_ID, table: 'sys_choice',
+          fields: { name: `var__m_sys_hub_action_input_${SYS_ID_A}`, element: 'mode', value: 'fast' },
         }],
       },
       'sys_hub_flow/flow': {
@@ -1927,7 +2296,7 @@ test('children follow their install unit in the update-set envelope, and childre
   });
   assert.equal(run.status, 0, run.stdout + run.stderr);
   const built = JSON.parse(run.stdout).data;
-  assert.equal(built.records, 6, 'the build counts all nested grandchildren');
+  assert.equal(built.records, 7, 'the build counts all nested grandchildren');
   assert.equal(built.entries, 4, 'inventory, scope, wrapped action and unwrapped flow');
   const entries = readZip(fs.readFileSync(out));
   assert.equal(entries[0].name, '/package_inventory.csv');
@@ -1936,16 +2305,37 @@ test('children follow their install unit in the update-set envelope, and childre
   assert.equal(entries[3].name, `/update/sys_hub_flow_${FLOW_ID}.xml`);
 
   const [wrappedLink] = recordRows(entries[2].bytes.toString('utf8'));
+  assert.equal(wrappedLink.table, 'sys_metadata_link');
+  assert.deepEqual(wrappedLink.sys_scope, [APP_SYS_ID]);
+  assert.deepEqual(wrappedLink.directory, ['update']);
+  assert.deepEqual(wrappedLink.documentkey, [SYS_ID_A]);
+  assert.deepEqual(wrappedLink.tablename, ['sys_hub_action_type_definition']);
+  assert.deepEqual(wrappedLink.sys_name, ['Demo action']);
+  assert.deepEqual(wrappedLink.payload.length, 1);
+  assert.match(entries[2].name, new RegExp(`^/update/sys_metadata_link_${wrappedLink.sys_id}\\.xml$`));
+  assert.deepEqual(wrappedLink.sys_update_name, [`sys_metadata_link_${wrappedLink.sys_id}`]);
+
   const wrappedRows = recordRows(wrappedLink.payload[0]);
-  assert.deepEqual(wrappedRows.map(row => row.table), expected);
-  assert.deepEqual(wrappedRows.map(row => row.sys_id), [SYS_ID_A, STEP_ID, INPUT_ID]);
+  assert.deepEqual(wrappedRows.map(row => row.table), [...expected, 'sys_choice']);
+  assert.deepEqual(wrappedRows.map(row => row.sys_id), [SYS_ID_A, STEP_ID, INPUT_ID, CHOICE_ID]);
   assert.deepEqual(wrappedRows[2].element, ['batch & <id>']);
   assert.deepEqual(wrappedRows[2].label, ['A & B']);
+  assert.deepEqual(wrappedRows.filter(row => row.table !== 'sys_choice').map(row => row.sys_scope), [[APP_SYS_ID], [APP_SYS_ID], [APP_SYS_ID]],
+    'the wrapped record and its nested descendants name this app');
+  assert.equal(wrappedRows[0].sys_update_name, undefined, 'the snapshot payload leaves the update name to the installer');
+  assert.deepEqual([wrappedRows[3].sys_scope, wrappedRows[3].sys_update_name], [undefined, undefined],
+    'a nested choice row remains unowned');
+  const duplicateFields = rows => rows.flatMap(row => Object.entries(row)
+    .filter(([name, values]) => !['sys_id', 'table'].includes(name) && (!Array.isArray(values) || values.length !== 1))
+    .map(([name]) => `${row.table}.${name}`));
+  assert.deepEqual(duplicateFields([wrappedLink, ...wrappedRows]), [], 'no field is emitted twice');
 
   const flowRows = recordRows(entries[3].bytes.toString('utf8'));
   assert.deepEqual(flowRows.map(row => row.table), ['sys_hub_flow', 'sys_hub_flow_snapshot', 'sys_hub_action_instance']);
   assert.deepEqual(flowRows.map(row => row.sys_id), [FLOW_ID, SNAPSHOT_ID, INSTANCE_ID]);
   assert.deepEqual(flowRows[2].label, ['Instance & <1>']);
+  assert.deepEqual(flowRows.map(row => row.sys_scope), [[APP_SYS_ID], [APP_SYS_ID], [APP_SYS_ID]]);
+  assert.deepEqual(duplicateFields(flowRows), [], 'a direct metadata document emits no field twice');
 
   // The build's own check refuses an unknown child pair at any depth, not only in the reader.
   const malformed = {
@@ -1970,6 +2360,24 @@ test('children follow their install unit in the update-set envelope, and childre
       JSON.stringify(error.errors));
     return true;
   });
+
+  // A wrapped row cannot name another scope itself: the package owns it and refuses before writing.
+  const foreignFixture = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      'sys_hub_flow_input/reason': {
+        sys_id: '7'.repeat(32), table: 'sys_hub_flow_input',
+        fields: { name: 'reason', element: 'reason', sys_scope: SYS_ID_B },
+      },
+    },
+  });
+  const refusedOut = path.join(foreignFixture, 'refused.zip');
+  const refused = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', foreignFixture, '--backend', 'package', '--out', refusedOut, '--json'], {
+    encoding: 'utf8', timeout: 30000, env: cliEnv(foreignFixture),
+  });
+  assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+  assert.match(refused.stdout + refused.stderr, /fields\.sys_scope is written by the package backend/);
+  assert.equal(fs.existsSync(refusedOut), false, 'the refused build writes no artifact');
 });
 // ── the app version ships in the app's own record ────────────────────────
 //
@@ -1984,6 +2392,9 @@ const APP_ROW = {
   fields: {
     name: 'Demo App', scope: 'x_1_demo', version: '1.1.0', active: 'true', js_level: 'es_latest',
     source: 'x_1_demo', runtime_access_tracking: 'permissive', package_json: 'x_1_demo/demo/1.1.0/package.json',
+    short_description: 'Demo & <loan> "app"', user_role: SYS_ID_A,
+    enforce_license: 'enforce', license_category: 'customer', license_model: 'subscription',
+    scoped_administration: 'true',
   },
 };
 
@@ -1991,7 +2402,7 @@ function versionedAppJs(version) {
   return DEFAULT_APP_JS.replace(`"sys_id": "${APP_SYS_ID}"`, `"sys_id": "${APP_SYS_ID}",\n    "version": ${JSON.stringify(version)}`);
 }
 
-test('jsn app build ships the sys_app record whole, names the version it carries, and puts every other record in the app', (t) => {
+test('jsn app build ships the sys_app record whole in a set or a package, names the version it carries, and puts every other record in the app', async (t) => {
   const root = writeAppProject(t, happyProjectSpec({ appYaml: versionedAppJs('1.1.0'), records: { 'sys_app/demo-app': APP_ROW } }));
   const out = path.join(root, 'app.xml');
   const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', out, '--styled'], {
@@ -2007,6 +2418,35 @@ test('jsn app build ships the sys_app record whole, names the version it carries
   assert.equal(member.fields.application, APP_SYS_ID);
   assert.deepEqual(payloadFields(member.fields.payload), { sys_id: APP_SYS_ID, ...APP_ROW.fields },
     'every field of the row, so the commit blanks none of them');
+
+  // The package carries the same row, once, as its scope document. Another app's row has no place in it.
+  const packaged = buildAppPackage(readAppProject(root), { now: NOW }).entries.filter(entry => entry.bytes.includes('<sys_app '));
+  assert.deepEqual(packaged.map(entry => path.basename(entry.name)), [`sys_app_${APP_SYS_ID}.xml`]);
+  assert.deepEqual(payloadFields(packaged[0].bytes.toString('utf8')), { sys_id: APP_SYS_ID, vendor_prefix: '1', trackable: 'true', private: 'false', licensable: 'true', ...APP_ROW.fields });
+  // A preview compares that row as the app, never again as a record of its own.
+  const held = { sys_id: APP_SYS_ID, vendor_prefix: '1', trackable: 'true', private: 'false', licensable: 'true', ...APP_ROW.fields, active: 'false' };
+  const project = readAppProject(root);
+  const plan = await planAppPackage({
+    sdk: { listStrict: async table => (table === 'sys_app' ? [held] : []) }, project,
+    schema: { tables: Object.fromEntries(project.records.map(record => [record.table, Object.fromEntries(Object.keys({ ...record.fields, ...record.code }).map(name => [name, { type: 'string' }]))])) },
+  });
+  assert.deepEqual(plan.changes, [{ table: 'sys_app', sys_id: APP_SYS_ID, file: 'records/sys_app/demo-app.json', fields: plan.changes[0].fields }]);
+  assert.deepEqual(plan.adds.map(row => row.table), project.records.filter(record => record.table !== 'sys_app').map(record => record.table));
+  const other = readAppProject(root);
+  other.records.push({ ...other.records.find(record => record.table === 'sys_app'), sys_id: SYS_ID_A, file: 'records/sys_app/other.json' });
+  assert.throws(() => buildAppPackage(other, { now: NOW }), /records\/sys_app\/other\.json: a package carries one app row/);
+
+  // The package refuses an app row that disagrees with app.js, including whitespace the reader ignores,
+  // or that claims another application's scope, before it builds or uploads anything.
+  const mismatch = readAppProject(root);
+  mismatch.records.find(record => record.table === 'sys_app').fields.version = '1.1.0 ';
+  assert.throws(() => buildAppPackage(mismatch, { now: NOW }), /fields\.version .* differs from app\.version/);
+  await assert.rejects(deployAppPackage({ sdk: {}, project: mismatch }), error => (
+    error.code === 'invalid_project' && error.errors.some(line => /fields\.version .* differs from app\.version/.test(line))
+  ));
+  const foreign = readAppProject(root);
+  foreign.records.find(record => record.table === 'sys_app').fields.sys_scope = SYS_ID_B;
+  assert.throws(() => buildAppPackage(foreign, { now: NOW }), /fields\.sys_scope .* is not this app's sys_id/);
 
   // The same commit empties the package of any record that names none, and puts a new one in Global
   // (dev516729), so every other record of a scoped app names it. A Global project's records are left alone.
@@ -2039,6 +2479,19 @@ test('jsn app build ships the sys_app record whole, names the version it carries
   const owners = list => Object.fromEntries(list.map(row => [row.sys_id[0], [row.table, row.sys_package, row.sys_scope]]));
 
   const scoped = rows({ appYaml: versionedAppJs('1.1.0'), records, code: {} }).filter(row => row.table !== 'sys_choice_set');
+  // A package names the scope on every row too, inside a snapshot's payload as well: the installer adds one on some tables only.
+  const { 'sys_app/demo-app': _row, ...withoutAppRow } = records;
+  const { sys_package: _package, ...include } = withoutAppRow['sys_script_include/authored'].fields;
+  const flow = { sys_id: id(9), table: 'sys_hub_flow_input', fields: { name: 'reason', element: 'reason' } };
+  const wrappedProject = readAppProject(writeAppProject(t, { appYaml: versionedAppJs('1.1.0'), code: {}, records: {
+    ...withoutAppRow, 'sys_script_include/authored': { ...withoutAppRow['sys_script_include/authored'], fields: include }, 'sys_hub_flow_input/reason': flow,
+  } }));
+  const documents = buildAppPackage(wrappedProject, { now: NOW }).entries.filter(entry => entry.name.startsWith('/update/') && !entry.name.includes('sys_choice_'))
+    .map(entry => recordRows(entry.bytes.toString('utf8')));
+  const wrapped = documents.flatMap(([row]) => row.table === 'sys_metadata_link' ? recordRows(row.payload[0]) : []);
+  assert.ok(wrapped.some(row => row.table === 'sys_hub_flow_input'));
+  assert.deepEqual([...documents.flat(), ...wrapped].filter(row => row.sys_scope?.[0] !== APP_SYS_ID), []);
+
   assert.deepEqual(owners(scoped), {
     d: ['sys_app', undefined, undefined], // the app's row is the package
     1: ['sys_db_object', [APP_SYS_ID], [APP_SYS_ID]],

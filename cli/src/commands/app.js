@@ -43,12 +43,11 @@ import {
   TABLE_NAME, TOMBSTONE_EXTENSION, formatRecordExamples, recordExamples,
 } from '../app-project.js';
 import { cleanupFile, cleanupKey } from '../app-cleanup.js';
-import { projectRecordCount } from '../app-install-unit.js';
 import {
   checkRecordsAgainstSchema, formatSchemaCheck, loadSchemaFile, newTableErrors, ownRowWarnings, readInstanceSchema, uncheckedRecordsError,
 } from '../app-schema.js';
 import { buildAppUpdateSet, shippedAppVersion } from '../app-build-update-set.js';
-import { buildPackageZip, packagedDeletes, packageFileName } from '../app-build-package.js';
+import { buildPackageZip, packagedDeletes, packagedRecords, packageFileName } from '../app-build-package.js';
 import { deployAppPackage } from '../app-deploy.js';
 import {
   parseUninstallTarget, resolveAppTarget, assertUninstallScope, uninstallApplication,
@@ -157,7 +156,7 @@ export async function confirmDeployInstall(argv, app, project, deps = {}) {
       + '\nA delete removes the row on the instance and cannot be undone by this deploy.'
     : '';
   const question = `Install app "${project.app.name}" ${project.app.version} `
-    + `(scope ${project.app.scope}, ${projectRecordCount(project)} records) on ${app.getEffectiveInstance()}?${deleteText} `
+    + `(scope ${project.app.scope}, ${packagedRecords(project).length} records) on ${app.getEffectiveInstance()}?${deleteText} `
     + 'This writes to the instance.';
   return (await confirm(argv, app, question, { rerun: deployRerun(argv) })) === true;
 }
@@ -549,6 +548,8 @@ export function appCmd(wrap) {
             + 'The build\'s sys_app row becomes records/sys_app/, so the update set carries the app\'s version\n'
             + '(from package.json) with the rest of its row: a commit writes the whole row. A row with no\n'
             + 'version is left out, because it would blank the installed app\'s version.\n'
+            + 'A database index, which the build declares only in dist/app/dictionary, becomes a record in\n'
+            + 'records/sys_index/, unique or not as declared; the platform makes the index when it lands.\n'
             + 'A record the build deletes (action="DELETE") becomes a tombstone,\n'
             + 'records/<table>/<sys_id>.deleted.json, which the build ships as a DELETE. A delete_multiple\n'
             + 'instruction (clear a record\'s child rows before writing them again) becomes a scoped cleanup,\n'
@@ -936,7 +937,7 @@ export function appCmd(wrap) {
               scope: project.app.scope,
               version: project.app.version,
               backend,
-              records: projectRecordCount(project),
+              records: packagedRecords(project).length,
               deletes: built.deletes.length,
               entries: built.entries.length,
               bytes: zip.length,
@@ -954,7 +955,7 @@ export function appCmd(wrap) {
               deploy_hint: deployHint,
             }, {
               summary: `Packaged app "${project.app.name}" ${project.app.version} `
-                + `(${projectRecordCount(project)} records, ${built.deletes.length} deletes, `
+                + `(${packagedRecords(project).length} records, ${built.deletes.length} deletes, `
                 + `${built.entries.length} entries, ${zip.length} bytes)\n`
                 + schemaLine
                 + appVersionLine(appVersion)
@@ -1357,7 +1358,9 @@ export function appCmd(wrap) {
             + 'row and every packaged record back. A field the table does not have rejects the deploy before the\n'
             + 'upload request, so a typo never looks like a successful install. So does a new table with no\n'
             + 'sys_dictionary record of its own (internal_type collection, no element), which the installer\n'
-            + 'would not create. After the install, each sys_db_object row is checked against the table named\n'
+            + 'would not create. Demo rows (install: demo) are installed only with --demo-data; without it\n'
+            + 'the install, resume and --plan name them under skipped_records instead of comparing them.\n'
+            + 'After the install, each sys_db_object row is checked against the table named\n'
             + 'on its installed row, so a partial update that omits name is still checked; a missing or\n'
             + 'unreadable actual table fails the deploy before flows and actions are published, and an\n'
             + 'invalid or foreign-scoped row is reported without probing that table. A readback disagreement is a\n'
@@ -1419,7 +1422,7 @@ export function appCmd(wrap) {
           // no upload, no tracker, no confirmation and no write, so `--yes` is
           // ignored rather than honoured here.
           if (argv.plan === true) {
-            const plan = await planAppPackage({ sdk: app.sdk, project, schema });
+            const plan = await planAppPackage({ sdk: app.sdk, project, schema, demoData: argv['demo-data'] === true });
             // A version that is not higher is a warning, never a plan problem:
             // the install still works, it just is not an upgrade.
             const appVersion = await checkInstalledAppVersion(app.sdk, project, project.app.version);
@@ -1483,6 +1486,7 @@ export function appCmd(wrap) {
 
           const appRecordCommand = `jsn records get sys_app ${quoteShellArg(report.sys_id)}`;
           const unverified = Array.isArray(report.unverified_fields) ? report.unverified_fields : [];
+          const skippedRecords = Array.isArray(report.skipped_records) ? report.skipped_records : [];
           const activation = report.activation ?? { status: 'none', attempted: false, total: 0, published: 0, stayed_draft: 0, failed: 0, outcomes: [] };
           // Every record can verify while individual fields could not be read back,
           // so "exactly what was uploaded" is only honest when nothing was skipped.
@@ -1491,7 +1495,9 @@ export function appCmd(wrap) {
             ? 'Not every record could be verified; the fields above could not be compared.'
             : unverified.length
               ? 'Readback matched every field the instance exposes; the fields above could not be compared.'
-              : 'The instance holds exactly what was uploaded.';
+              : skippedRecords.length
+                ? 'The instance holds every record installed; demo records were skipped because --demo-data was not passed.'
+                : 'The instance holds exactly what was uploaded.';
           const warnings = [...(Array.isArray(report.warnings) ? report.warnings : []), ...versionWarnings(appVersion)];
           app.ok({
             ...report,
@@ -1514,6 +1520,10 @@ export function appCmd(wrap) {
               + (unverified.length
                 ? `  fields the instance does not expose (${unverified.length}):\n`
                   + unverified.map(line => `    ${line}`).join('\n') + '\n'
+                : '')
+              + (skippedRecords.length
+                ? `  records skipped for demo data (${skippedRecords.length}):\n`
+                  + skippedRecords.map(line => `    ${line}`).join('\n') + '\n'
                 : '')
               + warnings.map(warning => `  warning: ${warning}\n`).join('')
               + verdict + '\n'

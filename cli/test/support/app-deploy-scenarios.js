@@ -13,6 +13,7 @@ const OWN_SYS_ID = 'e'.repeat(32);
 const SECOND_SYS_ID = '9'.repeat(32);
 const FLOW_ID = 'f'.repeat(32);
 const TRACKER_ID = 'c'.repeat(32);
+const DEMO_SYS_ID = '7'.repeat(32);
 const BASE_URL = 'https://fixture.invalid';
 
 async function loadWrappedDeploy(t) {
@@ -52,8 +53,9 @@ function projectRow(row, url) {
 
 function createFetchFixture(t) {
   const state = {
-    tableMode: 'ok', installed: false, published: false, calls: [],
-    dbRows: [], dictRows: [],
+    tableMode: 'ok', installed: false, published: false, activationLeavesDraft: false, calls: [],
+    dbRows: [], dictRows: [], vendorPrefix: '', companyKeys: '', companyKeysMode: 'ok',
+    loadDemo: false,
   };
   const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {
     status, headers: { 'Content-Type': 'application/json', ...headers },
@@ -79,6 +81,8 @@ function createFetchFixture(t) {
       return body('<form action="/sys_upload.do"><input name="sysparm_ck" value="fixture-csrf"><input name="attachFile"></form>');
     }
     if (url.pathname === '/sn_appclient_upload_processor.do' && method === 'POST') {
+      const form = await request.clone().formData();
+      state.loadDemo = String(form.get('load_demo')) === 'true';
       state.installed = true;
       return json({ executionTracker: TRACKER_ID });
     }
@@ -86,11 +90,23 @@ function createFetchFixture(t) {
       return json({ result: { status: '2', status_label: 'Successful', percent_complete: 100, status_message: 'Application installed successfully' } });
     }
     if (url.pathname === '/api/now/appcreator/app/vendorprefix') {
-      return json('');
+      return json({ result: state.vendorPrefix });
     }
     if (url.pathname === '/api/now/wfa_fluent/activate_flows' && method === 'POST') {
-      state.published = true;
-      return json({ result: { summary: {}, results: [{ sys_id: FLOW_ID, status: 'published' }] } });
+      const scope = url.searchParams.get('sysparm_transaction_scope');
+      // The platform saves a scoped action only for a call that names the app that owns it.
+      if (scope !== APP_SYS_ID) {
+        state.published = false;
+        return json({ result: {
+          summary: { total: 1, succeeded: 0, failed: 1 },
+          results: [{ sys_id: FLOW_ID, status: 'error', message: 'Cannot save Action Type with insufficient access level' }],
+        } }, 422);
+      }
+      state.published = !state.activationLeavesDraft;
+      return json({ result: {
+        summary: { total: 1, succeeded: 1, failed: 0 },
+        results: [{ sys_id: FLOW_ID, status: 'success' }],
+      } });
     }
     if (!url.pathname.startsWith('/api/now/table/')) return json({ error: { message: `Unexpected fixture route ${url.pathname}` } }, 404);
     const table = url.pathname.split('/').filter(Boolean)[3];
@@ -107,7 +123,18 @@ function createFetchFixture(t) {
       }
       return json({ result: [] });
     }
-    if (table === 'sys_user') return json({ result: [] });
+    if (table === 'sys_user') {
+      const demoRow = {
+        sys_id: DEMO_SYS_ID, sys_scope: APP_SYS_ID, sys_update_name: `sys_user_${DEMO_SYS_ID}`,
+        user_name: 'demo.clerk',
+      };
+      const rows = state.installed && state.loadDemo && query === `sys_id=${DEMO_SYS_ID}` ? [demoRow] : [];
+      return json({ result: rows.map(row => projectRow(row, url)) });
+    }
+    if (table === 'sys_properties') {
+      if (state.companyKeysMode === 'malformed') return json({ result: { name: 'sn_appauthor.all_company_keys', value: '1' } });
+      return json({ result: [{ name: 'sn_appauthor.all_company_keys', value: state.companyKeys }] });
+    }
     if (table === 'sys_store_app' || table === 'sys_scope') return json({ result: [] });
     if (table === 'sys_app') return json({ result: state.installed ? [projectRow(appRow, url)] : [] });
     if (table === 'sys_db_object') {
@@ -133,7 +160,7 @@ function createFetchFixture(t) {
   return state;
 }
 
-function projectFor(t, { fields = { name: TABLE, label: 'Loan' }, ownRow = true, duplicate = false } = {}) {
+function projectFor(t, { fields = { name: TABLE, label: 'Loan' }, ownRow = true, duplicate = false, demo = false } = {}) {
   const records = {
     'sys_db_object/loan': { sys_id: SYS_ID_A, table: 'sys_db_object', fields },
     'sys_dictionary/column': { sys_id: SYS_ID_B, table: 'sys_dictionary', fields: { name: TABLE, element: 'u_notes' } },
@@ -145,6 +172,9 @@ function projectFor(t, { fields = { name: TABLE, label: 'Loan' }, ownRow = true,
   if (duplicate) {
     records['sys_db_object/loan-two'] = { sys_id: SECOND_SYS_ID, table: 'sys_db_object', fields: { ...fields } };
   }
+  if (demo) {
+    records['sys_user/demo'] = { sys_id: DEMO_SYS_ID, table: 'sys_user', install: 'demo', fields: { user_name: 'demo.clerk' } };
+  }
   return writeAppProject(t, {
     appYaml: `export default ${JSON.stringify({ version: 1, backend: 'package', app: {
       name: 'Demo App', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.0.0',
@@ -154,6 +184,7 @@ function projectFor(t, { fields = { name: TABLE, label: 'Loan' }, ownRow = true,
       sys_db_object: { name: { type: 'string' }, label: { type: 'string' }, active: { type: 'string' } },
       sys_dictionary: { name: { type: 'string' }, element: { type: 'string' }, internal_type: { type: 'string' } },
       sys_hub_flow: { name: { type: 'string' } },
+      ...(demo ? { sys_user: { user_name: { type: 'string' } } } : {}),
     } }) },
   });
 }
@@ -166,10 +197,16 @@ async function deployWithFixture(t, deploy, fixture, spec = {}) {
   fixture.tableMode = spec.tableMode ?? 'ok';
   fixture.installed = spec.installed === true;
   fixture.published = false;
+  fixture.activationLeavesDraft = spec.activationLeavesDraft === true;
   fixture.calls.length = 0;
+  fixture.vendorPrefix = spec.vendorPrefix ?? '';
+  fixture.companyKeys = spec.companyKeys ?? '';
+  fixture.companyKeysMode = spec.companyKeysMode ?? 'ok';
+  fixture.loadDemo = false;
   const dbRow = {
     sys_id: SYS_ID_A, name: installedName, label: fields.label ?? 'Loan', active: fields.active ?? 'true',
-    sys_scope: spec.dbScope ?? APP_SYS_ID, sys_update_name: `sys_db_object_${SYS_ID_A}`,
+    ...(spec.omitScope ? {} : { sys_scope: spec.dbScope ?? APP_SYS_ID }),
+    sys_update_name: `sys_db_object_${SYS_ID_A}`,
   };
   fixture.dbRows = spec.dbRows ?? [dbRow];
   if (project.duplicate) {
@@ -205,6 +242,7 @@ async function deployWithFixture(t, deploy, fixture, spec = {}) {
     await deploy({
       _: ['app', 'deploy'], _positionals: ['app', 'deploy'], app, dir: root,
       yes: true, json: true, format: 'json', schema: path.join(root, 'schema.json'),
+      ...(spec.demoData ? { 'demo-data': true } : {}),
       ...(spec.resume ? { resume: spec.resume } : {}),
     });
   } finally {
@@ -256,6 +294,8 @@ export async function scenarioPackagedTableVerification(t) {
     assert.equal(outcome.exitCode, 0, outcome.stdout + outcome.stderr);
     assert.equal(outcome.envelope.ok, true);
     assert.equal(outcome.envelope.data.activation.status, 'complete');
+    assert.equal(fixture.calls[activated].url.searchParams.get('sysparm_transaction_scope'), APP_SYS_ID,
+      'publication names the installed app as its transaction scope');
     assert.equal(probes.length, 2, 'one pre-upload probe and one post-install probe');
     assert.equal(probes[0].url.searchParams.get('sysparm_limit'), '1');
     assert.equal(probes[1].url.searchParams.get('sysparm_limit'), '1');
@@ -394,6 +434,19 @@ export async function scenarioPackagedTableVerification(t) {
     assert.equal(activateIndex(fixture.calls), -1);
   });
 
+  await check('sys_db_object row without readable sys_scope is not verified or probed', async () => {
+    const outcome = await deployWithFixture(t, deploy, fixture, {
+      project: {}, omitScope: true, tableMode: 'ok',
+    });
+    const probes = tableCalls(fixture.calls);
+    assert.equal(outcome.exitCode, 1, outcome.stdout + outcome.stderr);
+    assert.equal(outcome.envelope.ok, false);
+    assert.equal(outcome.envelope.code, 'api_error');
+    assert.match(outcome.envelope.error, /cannot verify table ownership: the instance did not return sys_scope/);
+    assert.equal(probes.length, 0, 'an unowned scope is not probed');
+    assert.equal(activateIndex(fixture.calls), -1);
+  });
+
   await check('duplicate sys_db_object rows probe one table once', async () => {
     const outcome = await deployWithFixture(t, deploy, fixture, {
       project: { duplicate: true }, tableMode: 'ok',
@@ -420,6 +473,49 @@ export async function scenarioPackagedTableVerification(t) {
     assert.equal(activateIndex(fixture.calls), -1);
   });
 
+  await check('demo records are skipped honestly without --demo-data', async () => {
+    const outcome = await deployWithFixture(t, deploy, fixture, { project: { demo: true } });
+    assert.equal(outcome.exitCode, 0, outcome.stdout + outcome.stderr);
+    assert.equal(outcome.envelope.ok, true);
+    assert.equal(outcome.envelope.data.demo_data, false);
+    assert.equal(fixture.loadDemo, false, 'the upload sends load_demo=false by default');
+    assert.deepEqual(outcome.envelope.data.skipped_records, [
+      `sys_user/${DEMO_SYS_ID} (install: demo; --demo-data not requested)`,
+    ]);
+    assert.equal(outcome.envelope.data.records.verified, 4);
+    assert.equal(outcome.envelope.data.records.total, 4);
+    assert.equal(tableCalls(fixture.calls).length, 1);
+    assert.deepEqual(fixture.calls.filter(call => call.path === '/api/now/table/sys_user'), [],
+      'a skipped demo row is not read back');
+  });
+
+  await check('--demo-data installs and verifies demo records', async () => {
+    const outcome = await deployWithFixture(t, deploy, fixture, { project: { demo: true }, demoData: true });
+    assert.equal(outcome.exitCode, 0, outcome.stdout + outcome.stderr);
+    assert.equal(outcome.envelope.ok, true);
+    assert.equal(outcome.envelope.data.demo_data, true);
+    assert.equal(fixture.loadDemo, true, 'the upload sends load_demo=true when requested');
+    assert.deepEqual(outcome.envelope.data.skipped_records, []);
+    assert.equal(outcome.envelope.data.records.verified, 5);
+    assert.equal(outcome.envelope.data.records.total, 5);
+    assert.equal(fixture.calls.filter(call => call.path === '/api/now/table/sys_user').length, 1);
+  });
+
+  await check('a publisher success whose row stays draft is reported as failed, not success', async () => {
+    const outcome = await deployWithFixture(t, deploy, fixture, {
+      project: {}, activationLeavesDraft: true,
+    });
+    assert.equal(outcome.exitCode, 1, outcome.stdout + outcome.stderr);
+    assert.equal(outcome.envelope.ok, true);
+    assert.equal(outcome.envelope.data.activation.status, 'failed');
+    assert.equal(outcome.envelope.data.activation.published, 0);
+    assert.equal(outcome.envelope.data.activation.stayed_draft, 1);
+    assert.deepEqual(outcome.envelope.data.activation.outcomes.map(({ outcome: verdict, reason }) => ({ verdict, reason })),
+      [{ verdict: 'stayed_draft', reason: 'sys_hub_flow still has no published snapshot (draft)' }]);
+    const activateCall = fixture.calls.find(call => call.path === '/api/now/wfa_fluent/activate_flows');
+    assert.equal(activateCall?.url.searchParams.get('sysparm_transaction_scope'), APP_SYS_ID);
+  });
+
   await check('--resume verifies the installed table name before publication', async () => {
     const outcome = await deployWithFixture(t, deploy, fixture, {
       project: { fields: { label: 'Loan', active: 'true' } }, tableMode: 'missing',
@@ -433,6 +529,44 @@ export async function scenarioPackagedTableVerification(t) {
     assert.equal(probes.length, 1);
     assert.equal(uploadIndex(fixture.calls), -1);
     assert.equal(activateIndex(fixture.calls), -1);
+  });
+
+  await check('a listed vendor code deploys without asking to register its scope', async () => {
+    const outcome = await deployWithFixture(t, deploy, fixture, {
+      vendorPrefix: 'x_111_', companyKeys: '111,1',
+    });
+    assert.equal(outcome.exitCode, 0, outcome.stdout + outcome.stderr);
+    assert.equal(outcome.envelope.ok, true);
+    const upload = fixture.calls.find(call => call.method === 'POST' && call.path === '/sn_appclient_upload_processor.do');
+    assert.ok(upload, 'the accepted scope reaches the install upload');
+    assert.equal(upload.url.searchParams.get('sysparm_register_scope'), null);
+  });
+
+  await check('an unlisted vendor code is refused with zero writes', async () => {
+    const outcome = await deployWithFixture(t, deploy, fixture, {
+      vendorPrefix: 'x_111_', companyKeys: '111,11',
+    });
+    assert.equal(outcome.exitCode, 2, outcome.stdout + outcome.stderr);
+    assert.equal(outcome.envelope.ok, false);
+    assert.equal(outcome.envelope.code, 'usage_error');
+    assert.match(outcome.envelope.error, /uses vendor prefix "1".*"1" is not among the vendor codes read from sn_appauthor\.all_company_keys/);
+    assert.equal(uploadIndex(fixture.calls), -1);
+    assert.equal(activateIndex(fixture.calls), -1);
+    // The login handshake is auth bootstrap, not a product write.
+    assert.deepEqual(fixture.calls.filter(call => call.method !== 'GET' && call.path !== '/angular.do'), [], 'no write request is made');
+  });
+
+  await check('a malformed vendor-code property response is refused with zero writes', async () => {
+    const outcome = await deployWithFixture(t, deploy, fixture, {
+      vendorPrefix: 'x_111_', companyKeysMode: 'malformed',
+    });
+    assert.equal(outcome.exitCode, 2, outcome.stdout + outcome.stderr);
+    assert.equal(outcome.envelope.ok, false);
+    assert.equal(outcome.envelope.code, 'usage_error');
+    assert.match(outcome.envelope.error, /"1" is not among the vendor codes read from sn_appauthor\.all_company_keys/);
+    assert.equal(uploadIndex(fixture.calls), -1);
+    assert.equal(activateIndex(fixture.calls), -1);
+    assert.deepEqual(fixture.calls.filter(call => call.method !== 'GET' && call.path !== '/angular.do'), [], 'no write request is made');
   });
 
   assert.deepEqual(failures, []);

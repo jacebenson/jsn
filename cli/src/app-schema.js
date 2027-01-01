@@ -42,7 +42,7 @@ import fs from 'node:fs';
 import { AppError, CodeAPI, CodeNetwork, errNetwork, errUsage } from './errors.js';
 import { quoteShellArg } from './helpers.js';
 import { projectRecords } from './app-install-unit.js';
-import { PROJECT_ERROR_CODE } from './app-project.js';
+import { PROJECT_ERROR_CODE, TABLE_NAME } from './app-project.js';
 import { referencedName } from './app-named-reference.js';
 import { loadHierarchy } from './table-behavior.js';
 import { absent } from './discovery-core.js';
@@ -486,7 +486,8 @@ export function packageTablesFor(records) {
 export function tablesWithoutOwnRow(project) {
   const records = projectRecords(project);
   const named = (table, test) => records.filter(record => record.table === table && test(record.fields ?? {}))
-    .map(record => ({ file: record.file, table: String(record.fields?.name ?? '').trim() })).filter(entry => entry.table);
+    .map(record => ({ file: record.file, table: String(record.fields?.name ?? '').trim() }))
+    .filter(entry => TABLE_NAME.test(entry.table));
   const own = new Set(named('sys_dictionary', fields => !String(fields.element ?? '').trim() && fields.internal_type === 'collection').map(entry => entry.table));
   return named('sys_db_object', () => true).filter(entry => !own.has(entry.table));
 }

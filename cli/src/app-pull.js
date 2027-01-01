@@ -631,6 +631,8 @@ export function recordSlug(record) {
   // A dictionary row is identified by its table (name) and column (element);
   // documentation rows add the language they describe.
   if (fields.element) parts.push(fields.element);
+  // An index has no name of its own: its table and its columns tell it apart.
+  if (record.table === 'sys_index' && fields.col_name_string) parts.push(fields.logical_table_name, fields.col_name_string);
   if (fields.language) parts.push(fields.language);
   const cleaned = parts.join('.')
     .normalize('NFKC')
