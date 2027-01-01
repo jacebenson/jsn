@@ -43,7 +43,7 @@ async function readScopeRows(sdk, table, scope) {
 
 /**
  * Where a project sets the version it ships: app.js always, and the app's own
- * records/sys_app record when the project carries one (the update-set backend).
+ * records/sys_app record when the project carries one.
  */
 export function versionSources(project) {
   const row = (project.records ?? []).find(record => record.table === 'sys_app' && record.sys_id === project.app.sys_id);

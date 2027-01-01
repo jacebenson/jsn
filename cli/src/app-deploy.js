@@ -38,7 +38,7 @@
 
 import { AppError, CodeAPI, CodeUsage } from './errors.js';
 import {
-  buildPackageZip, packageAppSysId, packagedDeletes, recordVerificationFields, scopeVerificationFields,
+  buildPackageZip, packageAppSysId, packagedDeletes, packagedRecords, recordVerificationFields, scopeVerificationFields,
 } from './app-build-package.js';
 import { errInvalidProject, TABLE_NAME } from './app-project.js';
 import { projectRecords } from './app-install-unit.js';
@@ -604,7 +604,7 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
   const skipped = [];
   const matchedByKey = [];
   const checkedTables = new Map();
-  for (const record of projectRecords(project)) {
+  for (const record of packagedRecords(project)) {
     const fields = recordVerificationFields(record, app);
     const columns = schema?.tables?.[record.table];
     const fieldNames = fields.map(readbackColumn);
@@ -687,7 +687,7 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
   return {
     app_verified: appVerified,
     verified,
-    total: projectRecords(project).length,
+    total: packagedRecords(project).length,
     deletes_verified: deleteChecks.verified,
     deletes_total: deleteChecks.total,
     deletes_already_absent: deleteChecks.already_absent,

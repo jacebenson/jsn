@@ -1954,6 +1954,9 @@ const APP_ROW = {
   fields: {
     name: 'Demo App', scope: 'x_1_demo', version: '1.1.0', active: 'true', js_level: 'es_latest',
     source: 'x_1_demo', runtime_access_tracking: 'permissive', package_json: 'x_1_demo/demo/1.1.0/package.json',
+    short_description: 'Demo & <loan> "app"', user_role: SYS_ID_A,
+    enforce_license: 'enforce', license_category: 'customer', license_model: 'subscription',
+    scoped_administration: 'true',
   },
 };
 
@@ -1961,7 +1964,7 @@ function versionedAppJs(version) {
   return DEFAULT_APP_JS.replace(`"sys_id": "${APP_SYS_ID}"`, `"sys_id": "${APP_SYS_ID}",\n    "version": ${JSON.stringify(version)}`);
 }
 
-test('jsn app build ships the sys_app record whole, names the version it carries, and puts every other record in the app', (t) => {
+test('jsn app build ships the sys_app record whole in a set or a package, names the version it carries, and puts every other record in the app', async (t) => {
   const root = writeAppProject(t, happyProjectSpec({ appYaml: versionedAppJs('1.1.0'), records: { 'sys_app/demo-app': APP_ROW } }));
   const out = path.join(root, 'app.xml');
   const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', out, '--styled'], {
@@ -1977,6 +1980,35 @@ test('jsn app build ships the sys_app record whole, names the version it carries
   assert.equal(member.fields.application, APP_SYS_ID);
   assert.deepEqual(payloadFields(member.fields.payload), { sys_id: APP_SYS_ID, ...APP_ROW.fields },
     'every field of the row, so the commit blanks none of them');
+
+  // The package carries the same row, once, as its scope document. Another app's row has no place in it.
+  const packaged = buildAppPackage(readAppProject(root), { now: NOW }).entries.filter(entry => entry.bytes.includes('<sys_app '));
+  assert.deepEqual(packaged.map(entry => path.basename(entry.name)), [`sys_app_${APP_SYS_ID}.xml`]);
+  assert.deepEqual(payloadFields(packaged[0].bytes.toString('utf8')), { sys_id: APP_SYS_ID, vendor_prefix: '1', trackable: 'true', private: 'false', licensable: 'true', ...APP_ROW.fields });
+  // A preview compares that row as the app, never again as a record of its own.
+  const held = { sys_id: APP_SYS_ID, vendor_prefix: '1', trackable: 'true', private: 'false', licensable: 'true', ...APP_ROW.fields, active: 'false' };
+  const project = readAppProject(root);
+  const plan = await planAppPackage({
+    sdk: { listStrict: async table => (table === 'sys_app' ? [held] : []) }, project,
+    schema: { tables: Object.fromEntries(project.records.map(record => [record.table, Object.fromEntries(Object.keys({ ...record.fields, ...record.code }).map(name => [name, { type: 'string' }]))])) },
+  });
+  assert.deepEqual(plan.changes, [{ table: 'sys_app', sys_id: APP_SYS_ID, file: 'records/sys_app/demo-app.json', fields: plan.changes[0].fields }]);
+  assert.deepEqual(plan.adds.map(row => row.table), project.records.filter(record => record.table !== 'sys_app').map(record => record.table));
+  const other = readAppProject(root);
+  other.records.push({ ...other.records.find(record => record.table === 'sys_app'), sys_id: SYS_ID_A, file: 'records/sys_app/other.json' });
+  assert.throws(() => buildAppPackage(other, { now: NOW }), /records\/sys_app\/other\.json: a package carries one app row/);
+
+  // The package refuses an app row that disagrees with app.js, including whitespace the reader ignores,
+  // or that claims another application's scope, before it builds or uploads anything.
+  const mismatch = readAppProject(root);
+  mismatch.records.find(record => record.table === 'sys_app').fields.version = '1.1.0 ';
+  assert.throws(() => buildAppPackage(mismatch, { now: NOW }), /fields\.version .* differs from app\.version/);
+  await assert.rejects(deployAppPackage({ sdk: {}, project: mismatch }), error => (
+    error.code === 'invalid_project' && error.errors.some(line => /fields\.version .* differs from app\.version/.test(line))
+  ));
+  const foreign = readAppProject(root);
+  foreign.records.find(record => record.table === 'sys_app').fields.sys_scope = SYS_ID_B;
+  assert.throws(() => buildAppPackage(foreign, { now: NOW }), /fields\.sys_scope .* is not this app's sys_id/);
 
   // The same commit empties the package of any record that names none, and puts a new one in Global
   // (dev516729), so every other record of a scoped app names it. A Global project's records are left alone.

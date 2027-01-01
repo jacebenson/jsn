@@ -43,12 +43,11 @@ import {
   TABLE_NAME, TOMBSTONE_EXTENSION, formatRecordExamples, recordExamples,
 } from '../app-project.js';
 import { cleanupFile, cleanupKey } from '../app-cleanup.js';
-import { projectRecordCount } from '../app-install-unit.js';
 import {
   checkRecordsAgainstSchema, formatSchemaCheck, loadSchemaFile, newTableErrors, ownRowWarnings, readInstanceSchema, uncheckedRecordsError,
 } from '../app-schema.js';
 import { buildAppUpdateSet, shippedAppVersion } from '../app-build-update-set.js';
-import { buildPackageZip, packagedDeletes, packageFileName } from '../app-build-package.js';
+import { buildPackageZip, packagedDeletes, packagedRecords, packageFileName } from '../app-build-package.js';
 import { deployAppPackage } from '../app-deploy.js';
 import {
   parseUninstallTarget, resolveAppTarget, assertUninstallScope, uninstallApplication,
@@ -157,7 +156,7 @@ export async function confirmDeployInstall(argv, app, project, deps = {}) {
       + '\nA delete removes the row on the instance and cannot be undone by this deploy.'
     : '';
   const question = `Install app "${project.app.name}" ${project.app.version} `
-    + `(scope ${project.app.scope}, ${projectRecordCount(project)} records) on ${app.getEffectiveInstance()}?${deleteText} `
+    + `(scope ${project.app.scope}, ${packagedRecords(project).length} records) on ${app.getEffectiveInstance()}?${deleteText} `
     + 'This writes to the instance.';
   return (await confirm(argv, app, question, { rerun: deployRerun(argv) })) === true;
 }
@@ -936,7 +935,7 @@ export function appCmd(wrap) {
               scope: project.app.scope,
               version: project.app.version,
               backend,
-              records: projectRecordCount(project),
+              records: packagedRecords(project).length,
               deletes: built.deletes.length,
               entries: built.entries.length,
               bytes: zip.length,
@@ -954,7 +953,7 @@ export function appCmd(wrap) {
               deploy_hint: deployHint,
             }, {
               summary: `Packaged app "${project.app.name}" ${project.app.version} `
-                + `(${projectRecordCount(project)} records, ${built.deletes.length} deletes, `
+                + `(${packagedRecords(project).length} records, ${built.deletes.length} deletes, `
                 + `${built.entries.length} entries, ${zip.length} bytes)\n`
                 + schemaLine
                 + appVersionLine(appVersion)
