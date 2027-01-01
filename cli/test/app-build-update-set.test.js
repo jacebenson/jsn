@@ -1351,6 +1351,139 @@ test('jsn app build accepts the record files the help and app init show, and the
   assert.deepEqual(packagedDesignerRecords({ records: demoFlow }, { demoData: true }).map(item => item.sys_id), ['3'.repeat(32)]);
 });
 
+test('app pull keeps ATF step inputs and related list entries with their owners, and reports unreadable children', async (t) => {
+  const [TEST, STEP, OTHER_STEP, INPUT, PLAIN_INPUT, OTHER_INPUT, WRONG_INPUT, MAPPING, OTHER_MAPPING, WRONG_MAPPING,
+    LIST, EMPTY_LIST, OTHER_LIST, ENTRY, OTHER_ENTRY] = ['5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f', '0', '1', '2', '3']
+    .map(digit => digit.repeat(32));
+  const SCRIPT_VARIABLE = '989d9e235324220002c6435723dc3484';
+  const STEP_SCRIPT = 'stepResult.setOutputMessage(1);\r\n// A & <B> ]]>\r\n';
+  const rows = {
+    sys_app: [{ sys_id: APP_SYS_ID, name: 'Loans', scope: 'x_1234_my_app', version: '1.0.0' }],
+    sys_metadata: [
+      ['sys_atf_test', TEST], ['sys_atf_step', STEP], ['sys_ui_related_list', LIST], ['sys_ui_related_list', EMPTY_LIST],
+    ].map(([table, sysId]) => ({ sys_id: sysId, sys_scope: APP_SYS_ID, sys_class_name: table, sys_update_name: `${table}_${sysId}` })),
+    sys_atf_test: [{ sys_id: TEST, name: 'Loan is approved' }],
+    sys_atf_step: [{ sys_id: STEP, test: TEST, order: '1' }],
+    sys_ui_related_list: [LIST, EMPTY_LIST].map(sysId => ({ sys_id: sysId, name: 'x_1234_my_app_loan', view: 'Default view' })),
+    sys_variable_value: [
+      { sys_id: INPUT, document: 'sys_atf_step', document_key: STEP, variable: SCRIPT_VARIABLE, value: STEP_SCRIPT, order: '1' },
+      { sys_id: PLAIN_INPUT, document: 'sys_atf_step', document_key: STEP, variable: '11111111111111111111111111111111', value: 'plain step output', order: '2' },
+      { sys_id: OTHER_INPUT, document: 'sys_atf_step', document_key: OTHER_STEP, variable: SCRIPT_VARIABLE, value: 'other step', order: '3' },
+      { sys_id: WRONG_INPUT, document: 'sys_hub_action_instance', document_key: STEP, variable: SCRIPT_VARIABLE, value: 'wrong owner', order: '4' },
+    ],
+    sys_element_mapping: [
+      { sys_id: MAPPING, table: 'var__m_atf_input_variable', id: STEP, field: 'record', value: `{{step['${TEST}'].record_id}}` },
+      { sys_id: OTHER_MAPPING, table: 'var__m_atf_input_variable', id: OTHER_STEP, field: 'record', value: 'other' },
+      { sys_id: WRONG_MAPPING, table: 'var__m_sys_hub_action_input', id: STEP, field: 'record', value: 'wrong owner' },
+    ],
+    sys_ui_related_list_entry: [
+      { sys_id: ENTRY, list_id: LIST, related_list: 'x_1234_my_app_payment.loan', position: '0' },
+      { sys_id: OTHER_ENTRY, list_id: OTHER_LIST, related_list: 'x_1234_my_app_payment.loan', position: '0' },
+    ],
+  };
+  const matches = query => row => query.split('^').filter(term => !term.startsWith('ORDERBY')).every((term) => {
+    const [, field, operator, wanted] = term.match(/^(\w+?)(=|ISNOTEMPTY|IN)(.*)$/);
+    if (operator === 'ISNOTEMPTY') return Boolean(row[field]);
+    return operator === 'IN' ? wanted.split(',').includes(row[field]) : row[field] === wanted;
+  });
+  const requests = [];
+  const sdk = {
+    aggregateCount: async (table, query) => (rows[table] ?? []).filter(matches(query)).length,
+    listStrict: async (table, params) => {
+      requests.push({ table, query: params.get('sysparm_query') });
+      return (rows[table] ?? []).filter(matches(params.get('sysparm_query')));
+    },
+  };
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-pull-atf-'));
+  t.after(() => fs.rmSync(project, { recursive: true, force: true }));
+  const pull = async (dir, extraArgs = {}, activeSdk = sdk) => appSubcommand('pull [application]').run(
+    { application: 'x_1234_my_app', dir: path.join(project, dir), ...extraArgs },
+    { sdk: activeSdk, requireInstance() {} },
+  );
+  const files = (dir) => Object.fromEntries(fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+    .map(entry => path.join(entry.parentPath, entry.name)).map(file => [path.relative(dir, file), fs.readFileSync(file, 'utf8')]));
+
+  const pulled = await pull('pulled');
+  assert.deepEqual(pulled.data.excluded.empty_children, []);
+  const childQueries = requests.filter(request => ['sys_variable_value', 'sys_element_mapping', 'sys_ui_related_list_entry'].includes(request.table));
+  assert.ok(childQueries.some(request => request.table === 'sys_variable_value'
+    && request.query.includes('document=sys_atf_step') && request.query.includes(`document_keyIN${STEP}`)), JSON.stringify(childQueries));
+  assert.ok(childQueries.some(request => request.table === 'sys_element_mapping'
+    && request.query.includes('table=var__m_atf_input_variable') && request.query.includes(`idIN${STEP}`)), JSON.stringify(childQueries));
+  assert.ok(childQueries.some(request => request.table === 'sys_ui_related_list_entry'
+    && request.query.includes('list_idIN') && request.query.includes(LIST)), JSON.stringify(childQueries));
+
+  const before = readAppProject(path.join(project, 'pulled'));
+  const topIds = before.records.map(record => record.sys_id);
+  for (const id of [INPUT, PLAIN_INPUT, MAPPING, ENTRY]) assert.equal(topIds.includes(id), false, `${id} is grouped, not a top-level record`);
+  const step = before.records.find(record => record.sys_id === STEP);
+  assert.deepEqual(step.children.map(child => [child.table, child.sys_id]).sort(), [
+    ['sys_element_mapping', MAPPING],
+    ['sys_variable_value', INPUT],
+    ['sys_variable_value', PLAIN_INPUT],
+  ].sort());
+  const scriptInput = step.children.find(child => child.sys_id === INPUT);
+  assert.equal(scriptInput.fields.document_key, STEP);
+  assert.equal(scriptInput.fields.value, STEP_SCRIPT);
+  assert.deepEqual(Object.keys(scriptInput.code), []);
+  assert.equal(step.children.find(child => child.sys_id === PLAIN_INPUT).fields.value, 'plain step output');
+  const mapping = step.children.find(child => child.sys_id === MAPPING);
+  assert.deepEqual([mapping.fields.id, mapping.fields.field], [STEP, 'record']);
+  const list = before.records.find(record => record.sys_id === LIST);
+  assert.deepEqual(list.children.map(child => [child.table, child.sys_id, child.fields.list_id]), [['sys_ui_related_list_entry', ENTRY, LIST]]);
+  assert.deepEqual(before.records.find(record => record.sys_id === EMPTY_LIST).children, []);
+  const allIds = [];
+  const visit = record => { allIds.push(record.sys_id); for (const child of record.children ?? []) visit(child); };
+  before.records.forEach(visit);
+  for (const id of [OTHER_STEP, OTHER_INPUT, WRONG_INPUT, OTHER_MAPPING, WRONG_MAPPING, OTHER_LIST, OTHER_ENTRY]) {
+    assert.equal(allIds.includes(id), false, `${id} belongs to another owner and is not pulled`);
+  }
+
+  const firstFiles = files(path.join(project, 'pulled'));
+  await pull('pulled');
+  assert.deepEqual(files(path.join(project, 'pulled')), firstFiles, 'the second pull keeps the grouped files byte-identical');
+
+  const built = await appSubcommand('build').run({ dir: path.join(project, 'pulled'), out: path.join(project, 'pulled.xml') });
+  assert.equal(built.data.updates, 4, 'only the four parent records are update members');
+  const members = readEnvelope(fs.readFileSync(built.data.out, 'utf8')).members;
+  for (const id of [INPUT, PLAIN_INPUT, MAPPING, ENTRY]) {
+    assert.equal(members.some(member => member.fields.name.includes(id)), false, `${id} ships inside its parent, not as a member`);
+  }
+  const stepPayload = members.find(member => member.fields.name === `sys_atf_step_${STEP}`).fields.payload;
+  assert.equal((stepPayload.match(/<sys_variable_value /g) ?? []).length, 2, 'the step carries both inputs once');
+  assert.ok(stepPayload.includes(`<sys_id>${INPUT}</sys_id>`));
+  assert.ok(stepPayload.includes(`<value>${escapeXmlText(STEP_SCRIPT)}</value>`), 'the script input keeps its bytes');
+  assert.ok(stepPayload.includes(`<sys_id>${MAPPING}</sys_id>`));
+  assert.ok(stepPayload.includes('<field>record</field>'));
+  const listPayload = members.find(member => member.fields.name === `sys_ui_related_list_${LIST}`).fields.payload;
+  assert.ok(listPayload.includes(`<sys_ui_related_list_entry action="INSERT_OR_UPDATE"`));
+  assert.ok(listPayload.includes(`<sys_id>${ENTRY}</sys_id>`));
+  assert.ok(listPayload.includes('<related_list>x_1234_my_app_payment.loan</related_list>'));
+  assert.equal((listPayload.match(/<sys_ui_related_list_entry /g) ?? []).length, 1, 'the list carries its entry once');
+
+  const failingSdk = {
+    ...sdk,
+    listStrict: async (table, params) => {
+      if (table === 'sys_element_mapping') throw new Error('403 Forbidden');
+      return sdk.listStrict(table, params);
+    },
+  };
+  const failedDir = path.join(project, 'failed');
+  await assert.rejects(pull('failed', {}, failingSdk), (error) => {
+    assert.equal(error.code, 'layout_read_failed');
+    assert.match(error.message, /sys_element_mapping rows belonging to sys_atf_step could not be read: 403 Forbidden/);
+    return true;
+  });
+  assert.equal(fs.existsSync(failedDir), false, 'a refused pull writes no project');
+  const partial = await pull('partial', { partial: true }, failingSdk);
+  assert.match(partial.summary, /layout rows not read \(1\) — pulled with --partial: sys_element_mapping for sys_atf_step/);
+
+  rows.sys_variable_value = [];
+  const unread = await pull('unread');
+  assert.match(unread.summary, /no sys_variable_value rows came back for 1 sys_atf_step record\(s\)/);
+  assert.deepEqual(unread.data.excluded.empty_children, [{ table: 'sys_variable_value', parentTable: 'sys_atf_step', parents: 1 }]);
+});
+
 test('a single-file .js record name never collides with another record folder', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-slug-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

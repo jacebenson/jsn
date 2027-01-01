@@ -408,6 +408,18 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
       reason: 'Flow Designer logic block data-pill mappings travel nested inside their parent flow update document.',
     }),
   }),
+  sys_atf_step: Object.freeze({
+    sys_variable_value: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ document_key: 'sys_id' }),
+      reason: 'ATF step input values (including scripts) do not extend sys_metadata and travel nested inside their step update document.',
+    }),
+    sys_element_mapping: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ id: 'sys_id' }),
+      reason: 'ATF step input mappings do not extend sys_metadata and travel nested inside their step update document.',
+    }),
+  }),
   sys_properties_category: Object.freeze({
     sys_properties_category_m2m: Object.freeze({
       placement: 'standalone',
@@ -480,6 +492,13 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
       placement: 'nested',
       inherit: Object.freeze({ sys_ui_form: 'sys_id' }),
       reason: 'Form section links do not extend sys_metadata and travel nested inside their sys_ui_form update document.',
+    }),
+  }),
+  sys_ui_related_list: Object.freeze({
+    sys_ui_related_list_entry: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ list_id: 'sys_id' }),
+      reason: 'Related list entries do not extend sys_metadata and travel nested inside their sys_ui_related_list update document.',
     }),
   }),
 });
