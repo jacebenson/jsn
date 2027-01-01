@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { flowStatus } from '../src/flow-publish.js';
 import { testFlow } from '../src/flow-test.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
@@ -160,26 +161,29 @@ test('flows test dispatches the flow definition with the raw saved sys_scope, an
       sys_flow_record_trigger: [],
     });
     const unset = 'version unset -- built on an older engine, which does not stop its published version running';
+    Object.assign(savedFlow, { active: 'true', master_snapshot: CONTEXT, version: '' });
+    const { data: status } = JSON.parse((await run(['flows', 'status', FLOW])).stdout);
+    assert.deepEqual([status.ok, status.flow.table, status.checks[1]], [true, 'incident', { name: 'Engine version', ok: true, detail: unset }]);
+    const values = new URLSearchParams(requests.find(request => request.path.endsWith('/sys_variable_value')).query);
+    assert.equal(values.get('sysparm_query'), `document=sys_hub_trigger_instance^document_key=${OTHER_CONTEXT}`);
+    const why = JSON.parse((await run(['flows', 'why', FLOW, '--record', `incident:${RECORD}`])).stdout).data;
+    assert.deepEqual([why.verdict, why.trigger.table, why.trigger.condition], ['eligible_now', 'incident', 'active=true']);
+
+    const denied = async () => { throw new Error('sys_variable_value denied'); };
+    const check = (flow, trigger_type = 'sla_task') => flowStatus({
+      list: async table => table === 'sys_hub_trigger_instance' ? [{ sys_id: OTHER_CONTEXT, trigger_type }] : [], listStrict: denied,
+    }, FLOW, { flow: { name: 'Older flow', type: 'flow', active: 'true', ...flow } });
     for (const [master_snapshot, version, ok, detail] of [
       [CONTEXT, '', true, unset],
       [CONTEXT, '2', true, 'version 2'],
       [CONTEXT, '1', false, 'version 1 -- publish will fail misleadingly; expected 2'],
       ['', '', false, 'version unset -- publish will fail misleadingly; expected 2'],
     ]) {
-      Object.assign(savedFlow, { active: 'true', master_snapshot, version });
-      const { data } = JSON.parse((await run(['flows', 'status', FLOW])).stdout);
-      assert.deepEqual([data.ok, data.flow.table, data.checks.find(check => check.name === 'Engine version')], [ok, 'incident', { name: 'Engine version', ok, detail }]);
+      const { ok: passed, checks } = await check({ master_snapshot, version });
+      assert.deepEqual([passed, checks[1]], [ok, { name: 'Engine version', ok, detail }]);
     }
-    const values = new URLSearchParams(requests.find(request => request.path.endsWith('/sys_variable_value')).query);
-    assert.equal(values.get('sysparm_query'), `document=sys_hub_trigger_instance^document_key=${OTHER_CONTEXT}`);
-    Object.assign(savedFlow, { master_snapshot: CONTEXT, version: '' });
-    const why = JSON.parse((await run(['flows', 'why', FLOW, '--record', `incident:${RECORD}`])).stdout).data;
-    assert.deepEqual([why.verdict, why.trigger.table, why.trigger.condition], ['eligible_now', 'incident', 'active=true']);
-    // Values that cannot be read are an error, not a trigger with no table.
-    delete tables.sys_variable_value;
-    const unread = await run(['flows', 'status', FLOW]);
-    assert.notEqual(unread.code, 0);
-    assert.doesNotMatch(unread.stdout + unread.stderr, /has no table set/);
+    // Values that cannot be read are an error for a record trigger, not a trigger with no table.
+    await assert.rejects(check({ master_snapshot: CONTEXT, version: '' }, 'record_create'), /sys_variable_value denied/);
   } finally { await close(); }
 });
 

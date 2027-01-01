@@ -403,7 +403,7 @@ export async function readFlowTrigger(sdk, flowSysID) {
         for (const input of inputs) {
           if (input && input.name) values[input.name] = input.value == null ? '' : String(input.value);
         }
-      } else if (tbl === 'sys_hub_trigger_instance') {
+      } else if (tbl === 'sys_hub_trigger_instance' && type.startsWith('record_')) {
         // The older engine keeps each input as a variable value instead.
         const stored = await sdk.listStrict('sys_variable_value', qs({
           sysparm_query: `document=${tbl}^document_key=${str(row, 'sys_id')}`,
