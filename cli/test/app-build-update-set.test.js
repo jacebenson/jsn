@@ -1871,7 +1871,7 @@ test('children follow their install unit in the update-set envelope, and childre
 
   // The package artifact, through the real CLI: a wrapped action and an unwrapped flow each carry
   // their grandchildren once, in order, with XML special characters escaped and readable back.
-  const FLOW_ID = '1'.repeat(32), SNAPSHOT_ID = '2'.repeat(32), INSTANCE_ID = '5'.repeat(32);
+  const FLOW_ID = '1'.repeat(32), SNAPSHOT_ID = '2'.repeat(32), INSTANCE_ID = '5'.repeat(32), CHOICE_ID = '6'.repeat(32);
   const fixture = writeAppProject(t, {
     appYaml: versionedAppJs('1.0.0'),
     records: {
@@ -1880,6 +1880,9 @@ test('children follow their install unit in the update-set envelope, and childre
         children: [{
           sys_id: STEP_ID, table: 'sys_hub_step_instance', fields: { action: SYS_ID_A },
           children: [{ sys_id: INPUT_ID, table: 'sys_hub_step_ext_input', fields: { element: 'batch & <id>', model: STEP_ID, label: 'A & B' } }],
+        }, {
+          sys_id: CHOICE_ID, table: 'sys_choice',
+          fields: { name: `var__m_sys_hub_action_input_${SYS_ID_A}`, element: 'mode', value: 'fast' },
         }],
       },
       'sys_hub_flow/flow': {
@@ -1897,7 +1900,7 @@ test('children follow their install unit in the update-set envelope, and childre
   });
   assert.equal(run.status, 0, run.stdout + run.stderr);
   const built = JSON.parse(run.stdout).data;
-  assert.equal(built.records, 6, 'the build counts all nested grandchildren');
+  assert.equal(built.records, 7, 'the build counts all nested grandchildren');
   assert.equal(built.entries, 4, 'inventory, scope, wrapped action and unwrapped flow');
   const entries = readZip(fs.readFileSync(out));
   assert.equal(entries[0].name, '/package_inventory.csv');
@@ -1906,16 +1909,37 @@ test('children follow their install unit in the update-set envelope, and childre
   assert.equal(entries[3].name, `/update/sys_hub_flow_${FLOW_ID}.xml`);
 
   const [wrappedLink] = recordRows(entries[2].bytes.toString('utf8'));
+  assert.equal(wrappedLink.table, 'sys_metadata_link');
+  assert.deepEqual(wrappedLink.sys_scope, [APP_SYS_ID]);
+  assert.deepEqual(wrappedLink.directory, ['update']);
+  assert.deepEqual(wrappedLink.documentkey, [SYS_ID_A]);
+  assert.deepEqual(wrappedLink.tablename, ['sys_hub_action_type_definition']);
+  assert.deepEqual(wrappedLink.sys_name, ['Demo action']);
+  assert.deepEqual(wrappedLink.payload.length, 1);
+  assert.match(entries[2].name, new RegExp(`^/update/sys_metadata_link_${wrappedLink.sys_id}\\.xml$`));
+  assert.deepEqual(wrappedLink.sys_update_name, [`sys_metadata_link_${wrappedLink.sys_id}`]);
+
   const wrappedRows = recordRows(wrappedLink.payload[0]);
-  assert.deepEqual(wrappedRows.map(row => row.table), expected);
-  assert.deepEqual(wrappedRows.map(row => row.sys_id), [SYS_ID_A, STEP_ID, INPUT_ID]);
+  assert.deepEqual(wrappedRows.map(row => row.table), [...expected, 'sys_choice']);
+  assert.deepEqual(wrappedRows.map(row => row.sys_id), [SYS_ID_A, STEP_ID, INPUT_ID, CHOICE_ID]);
   assert.deepEqual(wrappedRows[2].element, ['batch & <id>']);
   assert.deepEqual(wrappedRows[2].label, ['A & B']);
+  assert.deepEqual(wrappedRows.filter(row => row.table !== 'sys_choice').map(row => row.sys_scope), [[APP_SYS_ID], [APP_SYS_ID], [APP_SYS_ID]],
+    'the wrapped record and its nested descendants name this app');
+  assert.equal(wrappedRows[0].sys_update_name, undefined, 'the snapshot payload leaves the update name to the installer');
+  assert.deepEqual([wrappedRows[3].sys_scope, wrappedRows[3].sys_update_name], [undefined, undefined],
+    'a nested choice row remains unowned');
+  const duplicateFields = rows => rows.flatMap(row => Object.entries(row)
+    .filter(([name, values]) => !['sys_id', 'table'].includes(name) && (!Array.isArray(values) || values.length !== 1))
+    .map(([name]) => `${row.table}.${name}`));
+  assert.deepEqual(duplicateFields([wrappedLink, ...wrappedRows]), [], 'no field is emitted twice');
 
   const flowRows = recordRows(entries[3].bytes.toString('utf8'));
   assert.deepEqual(flowRows.map(row => row.table), ['sys_hub_flow', 'sys_hub_flow_snapshot', 'sys_hub_action_instance']);
   assert.deepEqual(flowRows.map(row => row.sys_id), [FLOW_ID, SNAPSHOT_ID, INSTANCE_ID]);
   assert.deepEqual(flowRows[2].label, ['Instance & <1>']);
+  assert.deepEqual(flowRows.map(row => row.sys_scope), [[APP_SYS_ID], [APP_SYS_ID], [APP_SYS_ID]]);
+  assert.deepEqual(duplicateFields(flowRows), [], 'a direct metadata document emits no field twice');
 
   // The build's own check refuses an unknown child pair at any depth, not only in the reader.
   const malformed = {
@@ -1940,6 +1964,24 @@ test('children follow their install unit in the update-set envelope, and childre
       JSON.stringify(error.errors));
     return true;
   });
+
+  // A wrapped row cannot name another scope itself: the package owns it and refuses before writing.
+  const foreignFixture = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      'sys_hub_flow_input/reason': {
+        sys_id: '7'.repeat(32), table: 'sys_hub_flow_input',
+        fields: { name: 'reason', element: 'reason', sys_scope: SYS_ID_B },
+      },
+    },
+  });
+  const refusedOut = path.join(foreignFixture, 'refused.zip');
+  const refused = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', foreignFixture, '--backend', 'package', '--out', refusedOut, '--json'], {
+    encoding: 'utf8', timeout: 30000, env: cliEnv(foreignFixture),
+  });
+  assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+  assert.match(refused.stdout + refused.stderr, /fields\.sys_scope is written by the package backend/);
+  assert.equal(fs.existsSync(refusedOut), false, 'the refused build writes no artifact');
 });
 // ── the app version ships in the app's own record ────────────────────────
 //
@@ -2045,10 +2087,10 @@ test('jsn app build ships the sys_app record whole in a set or a package, names 
   const { 'sys_app/demo-app': _row, ...withoutAppRow } = records;
   const { sys_package: _package, ...include } = withoutAppRow['sys_script_include/authored'].fields;
   const flow = { sys_id: id(9), table: 'sys_hub_flow_input', fields: { name: 'reason', element: 'reason' } };
-  const project = readAppProject(writeAppProject(t, { appYaml: versionedAppJs('1.1.0'), code: {}, records: {
+  const wrappedProject = readAppProject(writeAppProject(t, { appYaml: versionedAppJs('1.1.0'), code: {}, records: {
     ...withoutAppRow, 'sys_script_include/authored': { ...withoutAppRow['sys_script_include/authored'], fields: include }, 'sys_hub_flow_input/reason': flow,
   } }));
-  const documents = buildAppPackage(project, { now: NOW }).entries.filter(entry => entry.name.startsWith('/update/') && !entry.name.includes('sys_choice_'))
+  const documents = buildAppPackage(wrappedProject, { now: NOW }).entries.filter(entry => entry.name.startsWith('/update/') && !entry.name.includes('sys_choice_'))
     .map(entry => recordRows(entry.bytes.toString('utf8')));
   const wrapped = documents.flatMap(([row]) => row.table === 'sys_metadata_link' ? recordRows(row.payload[0]) : []);
   assert.ok(wrapped.some(row => row.table === 'sys_hub_flow_input'));
