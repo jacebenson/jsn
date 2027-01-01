@@ -49,7 +49,7 @@ import { referencedName } from './app-named-reference.js';
 import {
   METADATA, WRAPPED, buildMetadataLinkXml, decisionFor, defaultWrappedWarning, metadataLinkXmlPath,
 } from './app-metadata-link.js';
-import { errInvalidProject, installDirectory } from './app-project.js';
+import { errInvalidProject, installDirectory, TABLE_NAME } from './app-project.js';
 import { childPlacement, nestedChoiceLists, projectInstallRecords, projectRecords } from './app-install-unit.js';
 import { writeZip } from './zip-writer.js';
 
@@ -94,10 +94,15 @@ export function scopeXmlPath(app) {
  * the row's name must sort after every record id.
  */
 function packageUpdateName(record) {
-  const { name, element } = record.fields ?? {};
-  return record.table === 'sys_dictionary' && name && !element
-    ? `sys_dictionary_${name}_null`
+  return isTableDictionaryRow(record)
+    ? `sys_dictionary_${record.fields.name}_null`
     : `${record.table}_${record.sys_id}`;
+}
+
+/** True for the table-level sys_dictionary row whose file name comes from its table name. */
+function isTableDictionaryRow(record) {
+  const { name, element } = record.fields ?? {};
+  return record.table === 'sys_dictionary' && Boolean(name) && !element;
 }
 
 /** `update/<table>_<sys_id>.xml` — the inventory's path, no leading slash. */
@@ -254,6 +259,26 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
     if (record.table === 'sys_app') {
       errors.push(`${record.file}: a package carries one app row, and this one is not the app in app.js `
         + `(sys_id "${sysId}"). Remove the record`);
+    }
+  }
+
+  // The table's own dictionary row is named after the table in the archive.
+  // Keep that name a valid table name (never a path) and refuse two rows for one table.
+  const dictionaryTables = new Map();
+  for (const record of packagedRecords(project)) {
+    if (!isTableDictionaryRow(record)) continue;
+    const at = record.child ? `${record.file} (child ${record.table}/${record.sys_id})` : record.file;
+    const name = record.fields?.name;
+    if (typeof name !== 'string' || !TABLE_NAME.test(name)) {
+      errors.push(`${at}: fields.name ${JSON.stringify(name)} is not a valid table name for the table's own `
+        + 'sys_dictionary row (use lowercase letters, digits and "_", starting with a letter)');
+      continue;
+    }
+    if (dictionaryTables.has(name)) {
+      errors.push(`${at}: fields.name "${name}" collides with ${dictionaryTables.get(name)}; `
+        + `both are the table's own sys_dictionary row and would share the package update name sys_dictionary_${name}_null`);
+    } else {
+      dictionaryTables.set(name, at);
     }
   }
 

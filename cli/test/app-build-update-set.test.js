@@ -679,6 +679,78 @@ test('timestamps, ids and package file names are stable and ServiceNow-shaped, a
   }
 });
 
+test('a package installs a table after its unique column and refuses an unsafe or colliding dictionary file name', async (t) => {
+  const TABLE = 'x_1_demo_loan';
+  const records = {
+    'sys_db_object/loan': { sys_id: 'a'.repeat(32), table: 'sys_db_object', fields: { name: TABLE, label: 'Loan' } },
+    'sys_dictionary/table': { sys_id: '0'.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, element: '', internal_type: 'collection' } },
+    'sys_dictionary/key': { sys_id: 'f'.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, element: 'key', internal_type: 'string', unique: 'true' } },
+  };
+  const root = writeAppProject(t, { appYaml: versionedAppJs('1.0.0'), records });
+  const out = path.join(root, 'loan.zip');
+  const built = await appSubcommand('build').run({ dir: root, out, backend: 'package' });
+  assert.equal(built.data.backend, 'package');
+  const entries = readZip(fs.readFileSync(out));
+  const dictionary = entries.filter(entry => entry.name.startsWith('/update/sys_dictionary_'));
+  const tablePath = `/update/sys_dictionary_${TABLE}_null.xml`;
+  const columnPath = `/update/sys_dictionary_${'f'.repeat(32)}.xml`;
+  assert.deepEqual(dictionary.map(entry => entry.name).sort(), [columnPath, tablePath]);
+  assert.ok(columnPath < tablePath, 'the unique column loads before the table row that creates the table');
+  const inventory = entries.find(entry => entry.name === '/package_inventory.csv').bytes.toString('utf8');
+  assert.ok(inventory.includes(`update/sys_dictionary_${TABLE}_null.xml;`), inventory);
+  assert.ok(inventory.includes(`update/sys_dictionary_${'f'.repeat(32)}.xml;`), inventory);
+  const tableEntry = dictionary.find(entry => entry.name === tablePath);
+  const columnEntry = dictionary.find(entry => entry.name === columnPath);
+  const [tableRow] = recordRows(tableEntry.bytes.toString('utf8'));
+  const [columnRow] = recordRows(columnEntry.bytes.toString('utf8'));
+  assert.deepEqual(
+    [tableRow.sys_id, tableRow.name, tableRow.internal_type, tableRow.sys_update_name],
+    ['0'.repeat(32), [TABLE], ['collection'], [`sys_dictionary_${TABLE}_null`]],
+  );
+  assert.deepEqual(
+    [columnRow.sys_id, columnRow.element, columnRow.unique, columnRow.sys_update_name],
+    ['f'.repeat(32), ['key'], ['true'], [`sys_dictionary_${'f'.repeat(32)}`]],
+  );
+
+  const unsafe = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      ...records,
+      'sys_dictionary/table': {
+        sys_id: '0'.repeat(32), table: 'sys_dictionary',
+        fields: { name: '../escape', element: '', internal_type: 'collection' },
+      },
+    },
+  });
+  const unsafeOut = path.join(unsafe, 'unsafe.zip');
+  await assert.rejects(appSubcommand('build').run({ dir: unsafe, out: unsafeOut, backend: 'package' }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('records/sys_dictionary/table.json')
+      && line.includes('not a valid table name')), JSON.stringify(error.errors));
+    return true;
+  });
+  assert.equal(fs.existsSync(unsafeOut), false, 'the refused build writes no artifact');
+
+  const duplicate = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      ...records,
+      'sys_dictionary/table-again': {
+        sys_id: '1'.repeat(32), table: 'sys_dictionary',
+        fields: { name: TABLE, element: '', internal_type: 'collection' },
+      },
+    },
+  });
+  const duplicateOut = path.join(duplicate, 'duplicate.zip');
+  await assert.rejects(appSubcommand('build').run({ dir: duplicate, out: duplicateOut, backend: 'package' }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('collides')
+      && line.includes(`sys_dictionary_${TABLE}_null`)), JSON.stringify(error.errors));
+    return true;
+  });
+  assert.equal(fs.existsSync(duplicateOut), false, 'the refused build writes no artifact');
+});
+
 // ── single-file records ──────────────────────────────────────────────────
 
 test('a single-file record builds the same envelope as the equivalent .json record', (t) => {
