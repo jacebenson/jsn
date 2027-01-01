@@ -457,6 +457,44 @@ export async function readFieldTypes(sdk, tables) {
   return types;
 }
 
+const PARENT_NAMES = Array.from({ length: 10 }, (_, level) => `${'super_class.'.repeat(level)}name`);
+
+/**
+ * `<table>.<column>` for every column an install fills in when a record leaves it
+ * out: one with a default, its own or a parent table's. A blank there is a value.
+ * A true/false column is never blank, so it is not one of them.
+ */
+export async function readFilledColumns(sdk, tables) {
+  const names = [...tables].filter(Boolean).sort();
+  const chains = new Map(names.map(name => [name, [name]]));
+  const read = async (table, query, fields, limit) => sdk.listStrict(table, new URLSearchParams({
+    sysparm_query: query, sysparm_fields: fields, sysparm_display_value: 'false', sysparm_limit: String(limit),
+  }));
+  for (let index = 0; index < names.length; index += 50) {
+    for (const row of await read('sys_db_object', `nameIN${names.slice(index, index + 50).join(',')}`, PARENT_NAMES.join(','), 50)) {
+      if (chains.has(text(row.name))) chains.set(text(row.name), PARENT_NAMES.map(field => text(row[field])).filter(Boolean));
+    }
+  }
+  const owners = [...new Set([...chains.values()].flat())].sort();
+  const columns = new Map(owners.map(owner => [owner, []]));
+  const overrideColumns = new Map(owners.map(owner => [owner, []]));
+  for (let index = 0; index < owners.length; index += 20) {
+    const chunk = owners.slice(index, index + 20);
+    for (const row of await read('sys_dictionary', `nameIN${chunk.join(',')}^elementISNOTEMPTY^default_valueISNOTEMPTY`, 'name,element,internal_type,default_value', 10000)) {
+      if (text(row.default_value) && text(row.internal_type) !== 'boolean') columns.get(text(row.name))?.push(text(row.element));
+    }
+    // A dictionary override on this table or an ancestor also gives a blank an
+    // install would fill in; it is not a sys_dictionary default row.
+    for (const row of await read('sys_dictionary_override', `nameIN${chunk.join(',')}^elementISNOTEMPTY^default_value_override=true^default_valueISNOTEMPTY`, 'name,element,default_value', 10000)) {
+      if (text(row.element) && text(row.default_value)) overrideColumns.get(text(row.name))?.push(text(row.element));
+    }
+  }
+  return new Set([...chains].flatMap(([table, chain]) => chain.flatMap(owner => [
+    ...columns.get(owner),
+    ...overrideColumns.get(owner),
+  ].map(element => `${table}.${element}`))));
+}
+
 /**
  * One record's readable values.
  *
@@ -560,7 +598,8 @@ export function splitRecordFields(table, values, types) {
     if (defaults && defaults.get(key) === value) continue;
     const type = types.get(key);
     const lift = type ? CODE_TYPES.includes(type) : isScriptColumn(table, element);
-    if (lift) {
+    // A blank script gets no file, so one that stands against a default stays a field.
+    if (lift && !(value === '' && types.filled?.has(key))) {
       // An empty script is a value, not an absence: the column exists on the
       // instance and holds nothing, so the record keeps it and the writers emit
       // an explicit empty element. Dropping it would make a script the pull
@@ -568,7 +607,8 @@ export function splitRecordFields(table, values, types) {
       code[element] = value;
       continue;
     }
-    if (value === '') continue;
+    // Blank where the column has a default is a value: left out, an install fills the default in.
+    if (value === '' && !types?.filled?.has(key)) continue;
     fields[element] = value;
   }
   return { fields, code };
@@ -642,7 +682,9 @@ export async function pullApplication(sdk, identifier, { allowPartial = false, a
   const includePackage = app.scope === 'global' && app.sys_id !== 'global';
   const metadata = await readMetadataRecords(sdk, app.sys_id, { includePackage });
   const owned = await readOwnedTables(sdk, app.sys_id);
-  const types = await readFieldTypes(sdk, new Set(metadata.records.map(record => record.table)));
+  const tables = new Set(metadata.records.map(record => record.table));
+  const types = await readFieldTypes(sdk, tables);
+  types.filled = await readFilledColumns(sdk, tables);
 
   const records = [];
   const unreadable = [];
@@ -792,6 +834,9 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false, defa
   const skipped = [];
   const empty = [];
   const seen = new Set(records.map(r => `${r.table}:${r.sys_id}`));
+  const present = new Set(records.map(r => r.table));
+  const childTables = LAYOUT_CHILD_TABLES.filter(spec => present.has(spec.parentTable) && present.add(spec.childTable)).map(spec => spec.childTable);
+  const filled = await readFilledColumns(sdk, new Set(childTables));
   // A layout read that fails is not "the form has no elements": the parents are
   // written either way, so swallowing the error ships a project that claims a
   // complete layout it does not have. Refuse the pull instead, unless the caller
@@ -839,7 +884,7 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false, defa
           for (const [key, val] of Object.entries(row)) {
             if (isStrippedField(key)) continue;
             const s = text(cellValue(val));
-            if (s === '') continue;
+            if (s === '' && !filled.has(`${spec.childTable}.${key}`)) continue;
             if (defaults) {
               const def = defaults.get(`${spec.childTable}.${key}`)
                 ?? (DICTIONARY_CHILD_TABLES.has(spec.childTable) ? defaults.get(`sys_dictionary.${key}`) : undefined);
@@ -1210,6 +1255,7 @@ function autoGroupRecords(ordered, claimedByDisk, customGrouping = null) {
     }
   }
 
+  const flowVariableOwner = name => /^var__m_sys_hub_(?:flow|action)_(?:input|output|variable)_([0-9a-f]{32})$/.exec(name ?? '')?.[1];
   const attach = (parentNode, childRecord) => {
     const childId = recordIdentity(childRecord);
     if (!parentNode || claimedByDisk.has(childId) || grouped.has(childId)) return;
@@ -1220,15 +1266,14 @@ function autoGroupRecords(ordered, claimedByDisk, customGrouping = null) {
   for (const record of ordered) {
     if (record.table === 'sys_dictionary_override' && record.fields.name && record.fields.element) {
       attach(dictsByTableAndElement.get(`${record.fields.name}:${record.fields.element}`), record);
+    } else if ((record.table === 'sys_documentation' || record.table === 'sys_choice') && flowVariableOwner(record.fields.name)) {
+      const ownerId = flowVariableOwner(record.fields.name);
+      attach(byTableAndId.get(`sys_hub_flow:${ownerId}`)
+        ?? byTableAndId.get(`sys_hub_flow_snapshot:${ownerId}`)
+        ?? byTableAndId.get(`sys_hub_action_type_definition:${ownerId}`)
+        ?? byTableAndId.get(`sys_hub_action_type_snapshot:${ownerId}`), record);
     } else if (record.table === 'sys_documentation' && record.fields.name) {
-      const flowDocMatch = record.fields.name.match(/^var__m_sys_hub_(?:flow|action)_(?:input|output|variable)_([0-9a-f]{32})$/);
-      if (flowDocMatch) {
-        const ownerId = flowDocMatch[1];
-        attach(byTableAndId.get(`sys_hub_flow:${ownerId}`)
-          ?? byTableAndId.get(`sys_hub_flow_snapshot:${ownerId}`)
-          ?? byTableAndId.get(`sys_hub_action_type_definition:${ownerId}`)
-          ?? byTableAndId.get(`sys_hub_action_type_snapshot:${ownerId}`), record);
-      } else if (record.fields.element) {
+      if (record.fields.element) {
         attach(dictsByTableAndElement.get(`${record.fields.name}:${record.fields.element}`)
           ?? tablesByName.get(record.fields.name), record);
       } else {
