@@ -26,7 +26,7 @@
 
 import { appRowOf, validatePackageTarget, packageAppSysId, packagedDeletes, packagedRecords, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
-import { checkRecordsAgainstSchema, readInstanceSchema } from './app-schema.js';
+import { checkRecordsAgainstSchema, newTableErrors, readInstanceSchema } from './app-schema.js';
 import { fieldDifference, rawText, readInstalledRowStrict } from './app-deploy.js';
 import { projectRecords } from './app-install-unit.js';
 
@@ -149,6 +149,8 @@ async function checkPlanFields({ sdk, project, schema }) {
     const dictionary = schema ?? await readInstanceSchema(sdk, [...new Set(projectRecords(project).map(record => record.table))].sort());
     const outcome = checkRecordsAgainstSchema(project, dictionary);
     const problems = [...outcome.errors];
+    // A failed table read is a problem of its own: it says nothing about the fields just checked.
+    try { problems.push(...await newTableErrors(sdk, project)); } catch (error) { problems.push(oneLine(error?.message) || String(error)); }
     for (const entry of outcome.unchecked) {
       problems.push(`${entry.file}: no columns were read for table "${entry.table}", so this record was not checked`);
     }
