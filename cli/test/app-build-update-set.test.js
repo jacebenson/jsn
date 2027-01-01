@@ -452,9 +452,9 @@ function appSubcommand(name) {
   definition.builder(options);
   return {
     help,
-    async run(argv) {
+    async run(argv, app = {}) {
       let result;
-      await definition.handler(argv, { ok: (data, extra = {}) => { result = { data, ...extra }; } });
+      await definition.handler(argv, { ...app, ok: (data, extra = {}) => { result = { data, ...extra }; } });
       return result;
     },
   };
@@ -639,6 +639,51 @@ test('jsn app build accepts the record files the help and app init show, and the
   assert.equal(fields.active, 'true');
   assert.equal(fields.access, 'package_private');
   assert.equal(fields.script, body);
+
+  // A pull writes a script in a column of any name as a file. A module's own default
+  // export stays in it, an empty script gets no file, and a second pull changes nothing.
+  const [MODULE, POLICY, ACTION, ITEM] = ['1', '2', '3', '4'].map(digit => digit.repeat(32));
+  const [RATE, ON_CONDITION, ENTITLED] = ['const rate = 2;\nexport default rate;\n', 'function onCondition() {}', 'function entitled() {}'];
+  const rows = {
+    sys_app: [{ sys_id: APP_SYS_ID, name: 'Loans', scope: 'x_1234_my_app', version: '1.0.0' }],
+    sys_metadata: [['sys_module', MODULE], ['sys_ui_policy', POLICY], ['sys_ui_policy_action', ACTION], ['sc_cat_item_producer', ITEM]]
+      .map(([table, sysId]) => ({ sys_id: sysId, sys_scope: APP_SYS_ID, sys_class_name: table, sys_update_name: `${table}_${sysId}` })),
+    sys_module: [{ sys_id: MODULE, path: 'src/rate.js', content: RATE }],
+    sys_ui_policy: [{ sys_id: POLICY, short_description: 'Hide', script_true: ON_CONDITION, script_false: '' }],
+    sys_ui_policy_action: [{ sys_id: ACTION, ui_policy: POLICY, field: 'state' }],
+    sc_cat_item_producer: [{ sys_id: ITEM, name: 'Loan', entitlement_script: ENTITLED }],
+    sys_dictionary: [['sys_module', 'content', 'script'], ['sys_ui_policy', 'script_true', 'script_plain'], ['sys_ui_policy', 'script_false', 'script_plain']]
+      .map(([name, element, type]) => ({ name, element, internal_type: type })),
+  };
+  const matches = query => row => query.split('^').filter(term => !term.startsWith('ORDERBY')).every((term) => {
+    const [, field, operator, wanted] = term.match(/^(\w+?)(=|IN)(.*)$/);
+    return operator === 'IN' ? wanted.split(',').includes(row[field]) : row[field] === wanted;
+  });
+  const sdk = {
+    aggregateCount: async (table, query) => (rows[table] ?? []).filter(matches(query)).length,
+    listStrict: async (table, params) => (rows[table] ?? []).filter(matches(params.get('sysparm_query'))),
+  };
+  const pulled = path.join(project, 'pulled');
+  const pull = () => appSubcommand('pull [application]').run({ application: 'x_1234_my_app', dir: pulled }, { sdk, requireInstance() {} });
+  const files = () => Object.fromEntries(fs.readdirSync(pulled, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+    .map(entry => path.join(entry.parentPath, entry.name)).map(file => [path.relative(pulled, file), fs.readFileSync(file, 'utf8')]));
+  await pull();
+  const first = files();
+  assert.deepEqual(readAppProject(pulled).records.flatMap(({ table, code }) => Object.entries(code).map(([field, script]) => [`${table}.${field}`, script.text])).sort(), [
+    ['sc_cat_item_producer.entitlement_script', ENTITLED],
+    ['sys_module.content', RATE],
+    ['sys_ui_policy.script_true', ON_CONDITION],
+  ]);
+  await pull();
+  assert.deepEqual(files(), first);
+  // jsn 6.0.0 kept this script in the record's fields: the same value in another place is no local edit, and a changed one is.
+  const old = Object.keys(first).find(file => file.startsWith(path.join('records', 'sc_cat_item_producer')));
+  const inFields = script => fs.writeFileSync(path.join(pulled, old), `export default ${JSON.stringify({ sys_id: ITEM, table: 'sc_cat_item_producer', fields: { name: 'Loan', entitlement_script: script } })};\n`);
+  inFields(ENTITLED);
+  await pull();
+  assert.deepEqual(files(), first);
+  inFields('function mine() {}');
+  await assert.rejects(pull(), { code: 'local_edits' });
 });
 
 test('an unknown backend is refused explicitly, never silently downgraded to update-set', (t) => {

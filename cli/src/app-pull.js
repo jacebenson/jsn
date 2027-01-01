@@ -65,7 +65,7 @@ import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { AppError, errAPI, errUsage } from './errors.js';
 import { APP_PROJECT_VERSION, GZIP_JSON_FIELDS, isCleanupFile, isTombstoneFile, parseAppJs, readAppProject, tombstoneKey } from './app-project.js';
-import { extractRecordSource, topLevelDeclarations } from './app-record-js.js';
+import { extractRecordSource, recordSymbolName, topLevelDeclarations } from './app-record-js.js';
 import { childInheritedFields, childPlacement } from './app-install-unit.js';
 import { appJsText } from './app-init.js';
 import { assertSafeExactMatch } from './helpers.js';
@@ -559,9 +559,7 @@ export function splitRecordFields(table, values, types) {
     const key = `${table}.${element}`;
     if (defaults && defaults.get(key) === value) continue;
     const type = types.get(key);
-    const lift = type
-      ? CODE_TYPES.includes(type) || isStepScript(table, element, values.variable)
-      : isScriptColumn(table, element, values.variable);
+    const lift = type ? CODE_TYPES.includes(type) : isScriptColumn(table, element);
     if (lift) {
       // An empty script is a value, not an absence: the column exists on the
       // instance and holds nothing, so the record keeps it and the writers emit
@@ -1965,11 +1963,12 @@ export function planProjectFiles(model, {
             ...claimedCode(claim),
             ...(children.length ? { children } : {}),
           };
-          files.set(
-            `records/${record.table}/${slug}.js`,
-            singleFileRecordText({ body: assets[0].text }, document, claim),
-          );
-          continue;
+          // A module with a default export of its own can't sit above the record's.
+          const text = singleFileRecordText({ body: assets[0].text }, document, claim);
+          if (extractRecordSource(text).body === assets[0].text) {
+            files.set(`records/${record.table}/${slug}.js`, text);
+            continue;
+          }
         }
       }
 
@@ -2017,6 +2016,8 @@ export function planProjectFiles(model, {
       // A code path the project already names is layout too: keeping it is what
       // makes a grouped parent's file byte-identical after a pull.
       const authored = authoredCode[element];
+      // The first pull writes no file for an empty script; neither does the next.
+      if (!authored && record.code[element] === '') continue;
       const location = authored ?? allocateCodePath(record, slug, element, files, authoredPaths);
       files.set(location, record.code[element]);
       code[element] = location;
@@ -2104,8 +2105,6 @@ function tombstoneStem(tombstone) {
   return name.endsWith('.json') ? name.slice(0, -'.json'.length) : name;
 }
 
-const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
-
 /**
  * The code field a `.js` record's body is attributed to, from its metadata.
  *
@@ -2117,13 +2116,13 @@ const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
  * @returns {{field: string, name: string}|null}
  */
 function bodyClaim(document) {
-  if (typeof document?.script === 'string' && IDENTIFIER.test(document.script)) {
-    return { field: 'script', name: document.script };
-  }
+  const script = recordSymbolName(document?.script);
+  if (script) return { field: 'script', name: script };
   const code = document?.code;
   if (!code || typeof code !== 'object' || Array.isArray(code)) return null;
   for (const [field, value] of Object.entries(code)) {
-    if (typeof value === 'string' && IDENTIFIER.test(value)) return { field, name: value };
+    const name = recordSymbolName(value);
+    if (name) return { field, name };
   }
   return null;
 }
@@ -2637,7 +2636,7 @@ function assertPlanReadsBack(plan) {
  * What a project says about the instance, independent of how it says it.
  *
  * File names, folders, whether a grouped parent carries its children, and
- * whether a script sits inside its record file or in `code/` are all layout. A
+ * whether a script sits in `fields`, inside its record file or in `code/` are all layout. A
  * project written before the `.js` default holds the same records in another
  * shape, which is why comparing bytes alone calls every one of its files a
  * local edit.
@@ -2647,10 +2646,9 @@ function digestOfProject(project) {
   const visit = (record) => {
     entries.push({
       identity: `${record.table}/${record.sys_id}`,
-      fields: sortedObject(record.fields ?? {}),
-      code: sortedObject(Object.fromEntries(
+      fields: sortedObject({ ...record.fields, ...Object.fromEntries(
         Object.entries(record.code ?? {}).map(([field, value]) => [field, value?.text ?? '']),
-      )),
+      ) }),
     });
     // A record is the same record whether it sits in its own file or inside a
     // parent's `children`: where it is written is layout, being written is not.
