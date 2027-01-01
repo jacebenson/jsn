@@ -22,13 +22,16 @@ JSN follows an **outcome-based testing** strategy inspired by Matt Pocock and La
    - **PR CI (fast)**: Lean outcome/contract suite + lint.
    - **Live / Acceptance (on `main`)**: Real end-to-end checks against a live ServiceNow instance.
 
-## Target Budget
+## Outcome policy
 
-**Ceiling: at most 1,000 registered offline tests.** The current suite is 93
-files / 1,000 registered tests. `npm test` prints
-`Offline registered tests: N / 1000` from the actual Node test-runner summary
-and fails above the ceiling or if the summary cannot be read; CI also checks
-the saved summary with `node .github/scripts/check-test-budget.mjs <summary.json> 1000`.
+`npm test` requires a valid, complete final Node test-runner summary with a
+positive registered count, nonnegative integer outcome counts that add up to
+that total, and zero failures or cancellations. It preserves the runner's
+nonzero exit status. CI independently validates the saved summary with
+`node .github/scripts/check-test-budget.mjs <summary.json>`.
+
+Count and duration are informational; neither has a numeric gate. Keep coverage
+focused on observable outcomes and costly failures.
 
 - **New tests are not automatic.** Prefer extending an existing offline mocked
   workflow scenario (`test/yaml-workflow-mocks.test.js`) or an existing
@@ -36,7 +39,7 @@ the saved summary with `node .github/scripts/check-test-budget.mjs <summary.json
   failure not already covered — destructive/zero-write safeguards,
   auth/redaction, malformed/inaccessible provider behavior, or cross-platform
   paths/line endings. Do not replace deleted tests with equivalent bulk
-  parameterized assertions just to approach the ceiling.
+  parameterized assertions just to increase the count.
 - Aim for **5–10 high-signal outcome tests per command family** rather than 30–75 internal unit tests.
 - **Speed & non-repetition rules:**
   - **Cap real-binary spawns (1–2 per feature):** Use at most 1–2 `bin/jsn.js` subprocess spawns to prove CLI wiring/exit codes; run multi-case matrices and rejection tables in-process (against `buildCLI()` or the command module), never in a sequential `spawnSync` loop.

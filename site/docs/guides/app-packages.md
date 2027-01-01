@@ -99,6 +99,7 @@ Records may also include a one-level `children` array (`[{ sys_id, table, fields
 A cleanup is an update-set feature. The package backend refuses a project that carries one rather than shipping an install that keeps a child the source removed; build with `--backend update-set` to ship it.
 
 - Do not set `sys_scope` or `sys_update_name` manually — the builder generates both.
+- A column a new record leaves out takes its default from the instance's dictionary. Write `""` to keep a column blank that has a default. A record that already exists keeps its value, except as described for tables and labels below.
 
 ### Built package archive (`.zip`)
 
