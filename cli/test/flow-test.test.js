@@ -40,6 +40,8 @@ async function readBody(req) {
 async function fixture({
   definitionScope = SCOPE,
   savedFlow = {},
+  tables = {},
+  tableErrors = {},
   contextRecord = { sys_id: CONTEXT, state: 'Complete', error_message: '', run_time: '1535', outputs: '{}' },
 } = {}) {
   const requests = [];
@@ -50,8 +52,15 @@ async function fixture({
     try { body = rawBody ? JSON.parse(rawBody) : null; } catch { body = rawBody; }
     requests.push({ method: req.method, path: url.pathname, query: url.search, body });
     res.setHeader('Content-Type', 'application/json');
+    const tableName = url.pathname.split('/').pop();
+    if (tableErrors[tableName]) {
+      const failure = tableErrors[tableName];
+      res.statusCode = failure.status;
+      return res.end(JSON.stringify({ error: { message: failure.message } }));
+    }
     const payload = (() => {
       if (url.pathname === '/angular.do') return { result: {} };
+      if (url.pathname === `/api/now/table/sys_hub_flow/${FLOW}`) return { result: { sys_id: FLOW, name: 'Scoped fixture flow', type: 'flow', ...savedFlow } };
       if (url.pathname === '/api/now/table/sys_hub_flow') {
         const fields = (url.searchParams.get('sysparm_fields') || '').split(',').filter(Boolean);
         const row = { sys_id: FLOW, name: 'Scoped fixture flow', type: 'flow', ...savedFlow };
@@ -63,6 +72,8 @@ async function fixture({
         if (fields.includes('scope')) row.scope = savedFlow.scope ?? '';
         return { result: [row] };
       }
+      const rows = tables[tableName];
+      if (rows) return { result: rows };
       if (url.pathname === '/api/now/table/incident') return { result: [{ sys_id: RECORD }] };
       if (url.pathname === `/api/now/table/sys_flow_context/${CONTEXT}`) return { result: contextRecord };
       if (url.pathname === '/api/now/table/sys_flow_context') return { result: [{ ...contextRecord, flow: FLOW, sys_created_on: '2026-12-01 00:00:00' }] };
@@ -111,7 +122,10 @@ async function fixture({
 const posts = requests => requests.filter(request => request.method === 'POST' && request.path !== '/angular.do');
 
 test('flows test dispatches the flow definition with the raw saved sys_scope, and every command gives the run time in seconds too', async () => {
-  const { requests, run, close } = await fixture();
+  const savedFlow = {};
+  const tables = {};
+  const tableErrors = {};
+  const { requests, run, close } = await fixture({ savedFlow, tables, tableErrors });
   try {
     const result = await run(['flows', 'test', FLOW, '--record', RECORD, '--force']);
     assert.equal(result.code, 0, result.stdout + result.stderr);
@@ -145,6 +159,54 @@ test('flows test dispatches the flow definition with the raw saved sys_scope, an
     assert.equal(dispatch[0].body.runOnThread, true);
     assert.equal(dispatch[0].body.tracingEnabled, false);
     assert.ok(!JSON.stringify(dispatch[0].body).includes('x_fixture_app'), 'the display label must not be dispatched as the scope');
+
+    // A flow built on the older engine has no version, and its trigger's table and condition are variable values. Published, it still runs.
+    Object.assign(tables, {
+      sys_hub_trigger_instance_v2: [],
+      sys_hub_trigger_instance: [{ sys_id: OTHER_CONTEXT, trigger_type: 'record_create' }],
+      sys_variable_value: [{ 'variable.element': 'table', value: 'incident' }, { 'variable.element': 'condition', value: 'active=true' }],
+      sys_flow_record_trigger: [],
+    });
+    const unset = 'version unset -- built on an older engine, which does not stop its published version running';
+    const writesBeforeStatus = posts(requests).length;
+    const readsBeforeStatus = requests.length;
+    Object.assign(savedFlow, { active: 'true', master_snapshot: CONTEXT, version: '' });
+    const olderStatus = await run(['flows', 'status', FLOW]);
+    assert.equal(olderStatus.code, 0, olderStatus.stdout + olderStatus.stderr);
+    const { data: status } = JSON.parse(olderStatus.stdout);
+    assert.deepEqual([status.ok, status.flow.table, status.checks[1]], [true, 'incident', { name: 'Engine version', ok: true, detail: unset }]);
+    const values = new URLSearchParams(requests.find(request => request.path.endsWith('/sys_variable_value')).query);
+    assert.equal(values.get('sysparm_query'), `document=sys_hub_trigger_instance^document_key=${OTHER_CONTEXT}`);
+    assert.deepEqual([values.get('sysparm_fields'), values.get('sysparm_display_value'), values.get('sysparm_limit')], ['variable.element,value', 'false', '100']);
+    const whyResponse = await run(['flows', 'why', FLOW, '--record', `incident:${RECORD}`]);
+    assert.equal(whyResponse.code, 0, whyResponse.stdout + whyResponse.stderr);
+    const why = JSON.parse(whyResponse.stdout).data;
+    assert.deepEqual([why.verdict, why.trigger.table, why.trigger.condition], ['eligible_now', 'incident', 'active=true']);
+
+    const engineOf = value => value.checks.find(check => check.name === 'Engine version');
+    const publishedOf = value => value.checks.find(check => check.name === 'Published');
+    // A modern flow with no snapshot is still unpublished, and a blank version without a snapshot is not an older-engine pass.
+    Object.assign(savedFlow, { master_snapshot: '', version: '2' });
+    const uncompiled = JSON.parse((await run(['flows', 'status', FLOW])).stdout).data;
+    assert.deepEqual([uncompiled.ok, publishedOf(uncompiled).ok, engineOf(uncompiled)], [false, false, { name: 'Engine version', ok: true, detail: 'version 2' }]);
+    Object.assign(savedFlow, { master_snapshot: '', version: '' });
+    const neverPublished = JSON.parse((await run(['flows', 'status', FLOW])).stdout).data;
+    assert.deepEqual([neverPublished.ok, publishedOf(neverPublished).ok, engineOf(neverPublished)], [false, false, { name: 'Engine version', ok: false, detail: 'version unset -- publish will fail misleadingly; expected 2' }]);
+    Object.assign(savedFlow, { master_snapshot: CONTEXT, version: '1' });
+    const versionOne = JSON.parse((await run(['flows', 'status', FLOW])).stdout).data;
+    assert.deepEqual([versionOne.ok, engineOf(versionOne)], [false, { name: 'Engine version', ok: false, detail: 'version 1 -- publish will fail misleadingly; expected 2' }]);
+
+    // Values that cannot be read are an error for a record trigger, not a trigger with no table.
+    Object.assign(savedFlow, { master_snapshot: CONTEXT, version: '' });
+    tableErrors.sys_variable_value = { status: 403, message: 'sys_variable_value denied' };
+    const denied = await run(['flows', 'status', FLOW]);
+    assert.notEqual(denied.code, 0);
+    assert.match(denied.stdout + denied.stderr, /sys_variable_value denied/);
+    assert.ok(!(denied.stdout + denied.stderr).includes('has no table set'));
+    delete tableErrors.sys_variable_value;
+
+    assert.equal(posts(requests).length, writesBeforeStatus, 'flows status and why are read-only');
+    assert.ok(requests.slice(readsBeforeStatus).every(request => request.method === 'GET' || request.path === '/angular.do'));
   } finally { await close(); }
 });
 
