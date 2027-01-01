@@ -26,7 +26,8 @@ import {
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
 import { buildRecordXml } from '../src/app-build-package.js';
-import { verifyInstall } from '../src/app-deploy.js';
+import { deployAppPackage, verifyInstall } from '../src/app-deploy.js';
+import { planAppPackage } from '../src/app-plan.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { planFluentConversion } from '../src/app-convert.js';
@@ -230,17 +231,30 @@ test('the payload describes the record, its fields, and its script as escaped te
       ['<user_role name="itil">itil</user_role>', '<sys_ui_view name="ess">ess</sys_ui_view>']);
   }
   // The instance answers with its own sys_id for that parent, so the readback compares the name.
-  const readback = (parent, hidden = []) => verifyInstall({
-    project: { app: project.app, records: [table('task')], tombstones: [] },
-    sdk: { list: async (name, query) => (name === 'sys_app' ? [] : [Object.fromEntries(query.get('sysparm_fields').split(',').filter(field => !hidden.includes(field))
-      .map(field => [field, { sys_id: SYS_ID_A, sys_scope: APP_SYS_ID, name: 'x_1_demo_loan', super_class: SYS_ID_B, 'super_class.name': parent }[field] ?? '']))]) },
-  });
+  const readback = (parent, hidden = [], run = verifyInstall) => {
+    const list = async (name, query) => (name === 'sys_app' ? [{ sys_id: APP_SYS_ID, name: 'Demo App', scope: 'x_1_demo', version: '1.0.0', active: 'true', js_level: 'es_latest', licensable: 'true', private: 'false', source: 'x_1_demo', trackable: 'true' }] : [Object.fromEntries(query.get('sysparm_fields').split(',').filter(field => !hidden.includes(field))
+      .map(field => [field, { sys_id: SYS_ID_A, sys_scope: APP_SYS_ID, name: 'x_1_demo_loan', super_class: SYS_ID_B, 'super_class.name': parent }[field] ?? '']))]);
+    return run({
+      project: { app: { ...project.app, version: '1.0.0' }, records: [table('task')], tombstones: [] }, sdk: { list, listStrict: list },
+      schema: { tables: { sys_db_object: { name: { type: 'string' }, super_class: { type: 'reference' } } } },
+    });
+  };
   assert.equal((await readback('task')).verified, 1);
   assert.match((await readback('cmdb_ci')).mismatches.at(-1), /super_class/);
   // A parent the instance does not show leaves the table unverified, with the reason.
   const unread = await readback('task', ['super_class.name']);
   assert.equal(unread.verified, 0);
   assert.deepEqual(unread.skipped, [`sys_db_object/${SYS_ID_A} super_class: the instance did not show super_class.name`]);
+  // The preview compares the same name, so a deployed parent is no change.
+  const planned = async (...args) => { const plan = await readback(...args, planAppPackage); return [plan.changes.flatMap(row => row.fields.map(field => field.field)), plan.unverified_fields]; };
+  assert.deepEqual(await planned('task', []), [[], []]);
+  assert.deepEqual(await planned('cmdb_ci', []), [['super_class'], []]);
+  assert.deepEqual(await planned('task', ['super_class.name']), [[], unread.skipped]);
+  // A resumed deploy names what it could not compare too.
+  const resumed = await readback('task', ['super_class.name'], input => deployAppPackage({
+    ...input, resume: SYS_ID_B, sdk: { ...input.sdk, baseURL: '', request: async () => ({ result: { status: '2', status_label: 'Successful', percent_complete: 100 } }) },
+  }));
+  assert.deepEqual([resumed.records.verified, resumed.unverified_fields], [0, unread.skipped]);
   // jsn 6.0.0 wrote this record without the name, so its set must not be taken for this one.
   assert.notEqual(contentFingerprint([table('task')]), '5073d120919a3b30');
 });

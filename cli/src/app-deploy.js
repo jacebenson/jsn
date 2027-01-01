@@ -1026,7 +1026,7 @@ export async function deployAppPackage({
         app_verified: verification.app_verified,
       },
       matched_by_key: verification.matched_by_key,
-      unverified_fields: verification.unverified_fields,
+      unverified_fields: verification.skipped,
       deletes: { verified: 0, total: 0, already_absent: 0, unverified: [] },
       schema: { checked: false, source: 'resumed' },
       warnings: [],

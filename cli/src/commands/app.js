@@ -1471,8 +1471,9 @@ export function appCmd(wrap) {
           const activation = report.activation ?? { status: 'none', attempted: false, total: 0, published: 0, stayed_draft: 0, failed: 0, outcomes: [] };
           // Every record can verify while individual fields could not be read back,
           // so "exactly what was uploaded" is only honest when nothing was skipped.
+          // A mismatch never gets this far: it fails the deploy.
           const verdict = report.records.verified !== report.records.total
-            ? 'Readback did not match what was uploaded.'
+            ? 'Not every record could be verified; the fields above could not be compared.'
             : unverified.length
               ? 'Readback matched every field the instance exposes; the fields above could not be compared.'
               : 'The instance holds exactly what was uploaded.';
