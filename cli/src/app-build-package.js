@@ -36,8 +36,8 @@
 // as a Metadata Snapshot instead: one `sys_metadata_link` document whose payload
 // is the record's own identity and fields (app-metadata-link.js holds the
 // decision and the row's shape). A `new_only` or `demo` row ships bare whatever
-// its table, except a `new_only` row on a table this package creates, which would
-// load before its table exists. Install and upgrade both apply the payload, and
+// its table, except a `new_only` row on a table or column this package creates, which
+// would load before it exists. Install and upgrade both apply the payload, and
 // the readback still reads the record's own table — verification compares the
 // same recordVerificationFields either way, because the wrapped row's content is
 // unchanged.
@@ -678,6 +678,7 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
   }
 
   const ownTables = new Set(ordered.filter(record => record.table === 'sys_db_object').map(record => record.fields?.name));
+  const ownColumns = new Set(projectRecords(project).filter(record => record.table === 'sys_dictionary').map(({ fields }) => `${fields?.name}.${fields?.element}`));
   const recordFiles = [];
   for (const record of ordered) {
     if (record.table === 'sys_choice' && record.fields?.name && record.fields?.element) {
@@ -688,9 +689,11 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
     // A snapshot exists so an upgrade reapplies the row. The installer reapplies
     // `unload` and `unload.demo` itself, and the demo load can skip a snapshot
     // while reporting success, so those rows ship plain, as the Now SDK ships them.
-    // `unload` loads before `update` creates this package's tables, and a row with
-    // no table is dropped unreported, so that row waits in `update` as a snapshot.
-    const beforeItsTable = record.install === 'new_only' && ownTables.has(record.table);
+    // `unload` loads before `update` creates this package's tables and columns, and a
+    // row or value with nowhere to go is dropped unreported, so that row waits in
+    // `update` as a snapshot.
+    const beforeItsTable = record.install === 'new_only'
+      && (ownTables.has(record.table) || Object.keys({ ...record.fields, ...record.code }).some(name => ownColumns.has(`${record.table}.${name}`)));
     if (decision.decision === METADATA || (installDirectory(record.install) !== UPDATE_DIR && !beforeItsTable)) {
       recordFiles.push({ name: recordXmlPath(record), bytes: Buffer.from(buildRecordXml(record, app), 'utf8') });
       continue;

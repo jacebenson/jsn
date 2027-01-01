@@ -642,15 +642,16 @@ test('jsn app build accepts the record files the help and app init show, and the
   assert.equal(fields.script, body);
 
   // In a package, a row every upgrade reapplies travels in a snapshot; a new-install or demo row travels as itself. `unload` loads
-  // before `update` creates the app's own tables, so a new-install row of one of those waits in `update` as a snapshot.
+  // before `update` creates the app's own tables and columns, so a new-install row that needs one waits in `update` as a snapshot.
   const own = 'x_example_clerk';
   const user = (n, install, table = 'sys_user') => ({ sys_id: String(n).repeat(32), table, install, fields: { user_name: `clerk.${n}` } });
-  const users = [user(1, 'always'), user(2, 'new_only'), user(3, 'demo'), user(4, 'new_only', own), user(5, 'demo', own)];
+  const users = [user(1, 'always'), user(2, 'new_only'), user(3, 'demo'), user(4, 'new_only', own), user(5, 'demo', own), user(7, 'new_only', 'sys_user_group')];
   const shippedUsers = buildAppPackage(readAppProject(writeAppProject(t, {
     appYaml: versionedAppJs('1.0.0'),
     records: {
       ...Object.fromEntries(users.map(row => [`${row.table}/${row.install}`, row])),
       [`sys_db_object/${own}`]: { sys_id: '6'.repeat(32), table: 'sys_db_object', fields: { name: own, label: 'Clerk' } },
+      'sys_dictionary/user_name': { sys_id: '8'.repeat(32), table: 'sys_dictionary', fields: { name: 'sys_user_group', element: 'user_name', internal_type: 'string' } },
     },
   })), { now: NOW }).entries.filter(entry => entry.bytes.includes('clerk.'))
     .map(entry => [entry.bytes.toString('utf8').match(/clerk\.\d/)[0], entry.name.split('/')[1], recordRows(entry.bytes.toString('utf8'))[0]])
@@ -658,6 +659,7 @@ test('jsn app build accepts the record files the help and app init show, and the
   assert.deepEqual(shippedUsers.sort(), [
     ['clerk.1', 'update', 'sys_metadata_link', 'update'], ['clerk.2', 'unload', 'sys_user', undefined], ['clerk.3', 'unload.demo', 'sys_user', undefined],
     ['clerk.4', 'update', 'sys_metadata_link', 'unload'], ['clerk.5', 'unload.demo', own, undefined],
+    ['clerk.7', 'update', 'sys_metadata_link', 'unload'],
   ]);
 });
 
