@@ -41,7 +41,7 @@
 import { createHash } from 'node:crypto';
 import { inspectUpdateSetXML } from './update-set-xml.js';
 import { AppError } from './errors.js';
-import { childPlacement, projectInstallRecords } from './app-install-unit.js';
+import { childPlacement, projectInstallRecords, projectRecords } from './app-install-unit.js';
 import { cleanupAnchorTerms } from './app-cleanup.js';
 
 // Element order is part of the output format: a document serializes the same
@@ -115,12 +115,60 @@ export function escapeXmlAttribute(value) {
  * `payload` is escaped once more when it is placed in the envelope: the
  * inspector reads it as text, never as nested envelope elements.
  */
-export function buildRecordPayload(record, cleanups = []) {
+export function buildRecordPayload(record, cleanups = [], viewNames = null) {
   // Instructions first: a record's own payload may nest children of the table
   // the cleanup clears, and the platform applies the document in order.
-  const instructions = cleanups.map(buildCleanupElement).join('');
-  return `<record_update table="${escapeXmlAttribute(record.table)}">`
-    + `${instructions}${recordPayloadElements(record)}</record_update>`;
+  const body = cleanups.map(buildCleanupElement).join('') + recordPayloadElements(record);
+  const list = listWrapper(record, viewNames);
+  if (list) return `<record_update><${list}>${body}</sys_ui_list></record_update>`;
+  return `<record_update table="${escapeXmlAttribute(record.table)}">${body}</record_update>`;
+}
+
+/** Coalesced view names by sys_ui_view sys_id from the project's own records. */
+export function listViewNames(records) {
+  const names = new Map();
+  for (const record of records ?? []) {
+    if (record?.table !== 'sys_ui_view') continue;
+    const id = String(record.sys_id ?? '').trim().toLowerCase();
+    const name = String(record.fields?.name ?? '');
+    if (id && name) names.set(id, name);
+  }
+  return names;
+}
+
+/**
+ * The element the platform wraps a list layout in, or null for any other record.
+ *
+ * A list is loaded by the table named on this element, not by its row: without
+ * it a commit writes the columns, drops the list they belong to and still
+ * reports success. As the SDK's list plugin writes it, `view` carries the
+ * view's coalesced name (its sys_ui_view record name) for a named view and is
+ * blank only for the Default view (or NULL); the inner <view> field still
+ * carries the view sys_id.
+ */
+export function listWrapper(record, viewNames = null) {
+  if (record.table !== 'sys_ui_list') return null;
+  const attribute = name => `${name}="${escapeXmlAttribute(record.fields?.[name] ?? '')}"`;
+  const view = String(record.fields?.view ?? '');
+  let wrapperView = '';
+  if (!['', 'Default view', 'default_view', 'NULL'].includes(view)) {
+    const resolved = viewNames?.get(view.toLowerCase());
+    if (resolved !== undefined) {
+      wrapperView = resolved;
+    } else if (!/^[0-9a-f]{32}$/i.test(view)) {
+      wrapperView = view;
+    } else if (String(record.fields?.view_name ?? '') !== '') {
+      wrapperView = String(record.fields.view_name);
+    } else {
+      throw new AppError('invalid_project',
+        `List layout for table "${record.fields?.name ?? ''}" references sys_ui_view ${view}, `
+        + 'but the project carries no sys_ui_view record for it, so its coalesced view name cannot be written.',
+        'Add the sys_ui_view record with its name to records/sys_ui_view/, or set fields.view to the view name.');
+    }
+  }
+  return `sys_ui_list table="${escapeXmlAttribute(record.fields?.name ?? '')}" ${attribute('parent')} `
+    + `${attribute('relationship')} sys_domain="${escapeXmlAttribute(record.fields?.sys_domain || 'global')}" `
+    + `view="${escapeXmlAttribute(wrapperView)}"`;
 }
 
 /**
@@ -128,10 +176,15 @@ export function buildRecordPayload(record, cleanups = []) {
  * elements in the same document (issue #764): the payload is the install unit,
  * so a nested child must not also become its own update member. Standalone
  * children never reach this function; the builder emits them separately.
+ *
+ * `apply_defaults` asks the platform to give a column the record leaves out its
+ * own default, as the package build and `now-sdk build` do. A payload the
+ * platform captures carries every column and has no need of it; without it a
+ * commit leaves those columns blank and those switches off.
  */
 function recordPayloadElements(record) {
   const table = record.table;
-  const openAttrs = ['action="INSERT_OR_UPDATE"'];
+  const openAttrs = ['action="INSERT_OR_UPDATE"', 'apply_defaults="true"'];
   if (table === 'sys_dictionary' && record.fields?.name) {
     openAttrs.push(`element="${escapeXmlAttribute(record.fields.element ?? '')}"`);
     openAttrs.push(`table="${escapeXmlAttribute(record.fields.name)}"`);
@@ -144,6 +197,8 @@ function recordPayloadElements(record) {
     if (name === 'sys_id') continue; // emitted once, from the record identity
     parts.push(`<${name}>${escapeXmlText(value)}</${name}>`);
   }
+  // A commit drops a list that does not say which domain it is in.
+  if (table === 'sys_ui_list' && !record.fields.sys_domain) parts.push('<sys_domain>global</sys_domain>');
   for (const [name, entry] of Object.entries(record.code ?? {})) {
     parts.push(`<${name}>${escapeXmlText(entry.text)}</${name}>`);
   }
@@ -220,7 +275,12 @@ function contentTerms(record) {
  * Tombstones are part of the fingerprint for the same reason a changed field
  * is: adding a delete to a project otherwise rebuilt the same set id, and the
  * target answered "already loaded" with the pre-delete payload.
+ *
+ * So is the way a record is written: a set built before `apply_defaults` and
+ * the list wrapper is repaired by building the same project again, which the
+ * target must not mistake for the set it holds.
  */
+const PAYLOAD_SHAPE = 'apply_defaults';
 export function contentFingerprint(records, tombstones = [], cleanups = []) {
   const canonical = records.map(contentTerms);
   const deletes = tombstones.map(tombstone => [tombstone.table, tombstone.sys_id, 'DELETE']);
@@ -230,7 +290,7 @@ export function contentFingerprint(records, tombstones = [], cleanups = []) {
     cleanup.table, cleanup.query, cleanup.anchor_table, cleanup.anchor_sys_id, 'delete_multiple',
   ]);
   return createHash('sha256')
-    .update(JSON.stringify([...canonical, ...deletes, ...cleanupTerms]))
+    .update(JSON.stringify([PAYLOAD_SHAPE, ...canonical, ...deletes, ...cleanupTerms]))
     .digest('hex').slice(0, 16);
 }
 
@@ -541,9 +601,10 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
   // records so a nested child insert cannot be deleted by a cleanup in the same
   // payload.
   const { records: orderedRecords, cleanupsByOwner } = orderForCleanups(installRecords, cleanups, project.grouping, tombstones);
+  const viewNames = listViewNames(projectRecords(project));
   const members = [
     ...orderedRecords.map(record => memberOf(record, 'INSERT_OR_UPDATE',
-      buildRecordPayload(record, cleanupsByOwner.get(recordIdentity(record)) ?? []))),
+      buildRecordPayload(record, cleanupsByOwner.get(recordIdentity(record)) ?? [], viewNames))),
     ...choiceSetMembers,
     ...tombstones.map(tombstone => memberOf(tombstone, 'DELETE',
       buildDeletePayload(tombstone, cleanupsByOwner.get(recordIdentity(tombstone)) ?? []))),
