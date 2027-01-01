@@ -184,7 +184,7 @@ export function flowDesignerServer({ fail = () => null, patchEditor = 'self', ex
   };
   for (const subflow of subflows) addFlow({ type: 'subflow', scope: 'global', ...subflow });
 
-  const flowRow = flow => ({ sys_id: flow.id, name: flow.name, type: flow.type, status: flow.status, active: String(flow.active), sys_scope: flow.scope, sys_updated_on: flow.updated, run_as: flow.runAs, master_snapshot: flow.snapshot?.sys_id || '' });
+  const flowRow = flow => ({ sys_id: flow.id, name: flow.name, type: flow.type, status: flow.status, version: '2', active: String(flow.active), sys_scope: flow.scope, sys_updated_on: flow.updated, run_as: flow.runAs, master_snapshot: flow.snapshot?.sys_id || '' });
   const tables = {
     sys_hub_trigger_definition: query => {
       const [, type = 'record_create'] = /\btype=(\w+)/.exec(query.get('sysparm_query')) || [];

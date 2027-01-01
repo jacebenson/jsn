@@ -144,7 +144,7 @@ test('PR CI uses the explicit platform policy while the affected selector stays 
   assert.equal(cliSource.includes('affected-tests'), false, 'PR CI does not invoke affected selection');
   assert.equal(cliSource.includes('Select affected tests'), false);
   assert.match(cliSource, /platform-cli-tests\.mjs/, 'macOS/Windows use the explicit platform test selection');
-  assert.match(cliSource, /check-test-budget\.mjs/, 'Ubuntu keeps the complete-run budget check');
+  assert.match(cliSource, /check-test-budget\.mjs/, 'Ubuntu keeps the complete-run summary check');
 
   const cliCall = ci.jobs.cli;
   assert.equal(cliCall.uses, './.github/workflows/cli.yml');

@@ -65,7 +65,7 @@ import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { AppError, errAPI, errUsage } from './errors.js';
 import { APP_PROJECT_VERSION, GZIP_JSON_FIELDS, isCleanupFile, isTombstoneFile, parseAppJs, readAppProject, tombstoneKey } from './app-project.js';
-import { extractRecordSource, topLevelDeclarations } from './app-record-js.js';
+import { extractRecordSource, recordSymbolName, topLevelDeclarations } from './app-record-js.js';
 import { childInheritedFields, childPlacement } from './app-install-unit.js';
 import { appJsText } from './app-init.js';
 import { assertSafeExactMatch } from './helpers.js';
@@ -119,6 +119,49 @@ export const SCRIPT_ELEMENTS = Object.freeze([
   'script', 'client_script', 'server_script', 'operation_script',
   'run_script', 'processing_script', 'action_script', 'condition_script',
 ]);
+
+// Script columns with a name of their own, by the table that declares them, for
+// a reader with no dictionary to ask (`app convert`).
+const SCRIPT_COLUMNS = Object.freeze({
+  catalog_ui_policy: ['script_false', 'script_true'],
+  item_option_new: ['post_insert_script', 'read_script', 'save_script'],
+  sc_cat_item: ['delivery_plan_script', 'entitlement_script'],
+  sc_cat_item_producer: ['delivery_plan_script', 'entitlement_script', 'post_insert_script', 'save_script'],
+  sc_category: ['entitlement_script'],
+  sp_instance: ['placeholder_dimensions_script'],
+  sp_rectangle_menu_item: ['record_script'],
+  sp_widget: ['link'],
+  sys_alias_templates: ['on_edit_script', 'post_process_script', 'pre_edit_script'],
+  sys_data_source: ['data_loader', 'parallel_loading_script', 'parsing_script'],
+  sys_dictionary: ['calculation'],
+  sys_extension_point: ['example'],
+  sys_module: ['content'],
+  sys_relationship: ['apply_to', 'insert_callback', 'query_from', 'query_with'],
+  sys_transform_entry: ['source_script'],
+  sys_ui_action: ['client_script_v2'],
+  sys_ui_context_menu: ['dynamic_actions_script', 'on_show_script'],
+  sys_ui_list_control: ['columns_condition', 'edit_condition', 'empty_condition', 'filter_condition', 'link_condition', 'new_condition'],
+  sys_ui_policy: ['script_false', 'script_true'],
+  sysevent_email_action: ['advanced_condition'],
+});
+
+// `sys_variable_value.value` is a string to the dictionary whatever it holds; these
+// platform step inputs make it a script: ATF Run Server Side Script, ATF Run UI
+// Test Script, and the Flow Designer Script step.
+const SCRIPT_VARIABLES = Object.freeze([
+  '989d9e235324220002c6435723dc3484', 'e216835dffdf3210f972ffffffffff53', '71aa7f6647032200b4fad7527c9a719b',
+]);
+
+/** True when a column holds a script, judged without its dictionary type. */
+export function isScriptColumn(table, element, variable) {
+  return SCRIPT_ELEMENTS.includes(element)
+    || (Object.hasOwn(SCRIPT_COLUMNS, table) && SCRIPT_COLUMNS[table].includes(element))
+    || isStepScript(table, element, variable);
+}
+
+function isStepScript(table, element, variable) {
+  return table === 'sys_variable_value' && element === 'value' && SCRIPT_VARIABLES.includes(variable);
+}
 
 const APP_FIELDS = 'sys_id,name,scope,version,short_description';
 const META_FIELDS = 'sys_id,sys_class_name,sys_update_name,sys_name';
@@ -414,6 +457,44 @@ export async function readFieldTypes(sdk, tables) {
   return types;
 }
 
+const PARENT_NAMES = Array.from({ length: 10 }, (_, level) => `${'super_class.'.repeat(level)}name`);
+
+/**
+ * `<table>.<column>` for every column an install fills in when a record leaves it
+ * out: one with a default, its own or a parent table's. A blank there is a value.
+ * A true/false column is never blank, so it is not one of them.
+ */
+export async function readFilledColumns(sdk, tables) {
+  const names = [...tables].filter(Boolean).sort();
+  const chains = new Map(names.map(name => [name, [name]]));
+  const read = async (table, query, fields, limit) => sdk.listStrict(table, new URLSearchParams({
+    sysparm_query: query, sysparm_fields: fields, sysparm_display_value: 'false', sysparm_limit: String(limit),
+  }));
+  for (let index = 0; index < names.length; index += 50) {
+    for (const row of await read('sys_db_object', `nameIN${names.slice(index, index + 50).join(',')}`, PARENT_NAMES.join(','), 50)) {
+      if (chains.has(text(row.name))) chains.set(text(row.name), PARENT_NAMES.map(field => text(row[field])).filter(Boolean));
+    }
+  }
+  const owners = [...new Set([...chains.values()].flat())].sort();
+  const columns = new Map(owners.map(owner => [owner, []]));
+  const overrideColumns = new Map(owners.map(owner => [owner, []]));
+  for (let index = 0; index < owners.length; index += 20) {
+    const chunk = owners.slice(index, index + 20);
+    for (const row of await read('sys_dictionary', `nameIN${chunk.join(',')}^elementISNOTEMPTY^default_valueISNOTEMPTY`, 'name,element,internal_type,default_value', 10000)) {
+      if (text(row.default_value) && text(row.internal_type) !== 'boolean') columns.get(text(row.name))?.push(text(row.element));
+    }
+    // A dictionary override on this table or an ancestor also gives a blank an
+    // install would fill in; it is not a sys_dictionary default row.
+    for (const row of await read('sys_dictionary_override', `nameIN${chunk.join(',')}^elementISNOTEMPTY^default_value_override=true^default_valueISNOTEMPTY`, 'name,element,default_value', 10000)) {
+      if (text(row.element) && text(row.default_value)) overrideColumns.get(text(row.name))?.push(text(row.element));
+    }
+  }
+  return new Set([...chains].flatMap(([table, chain]) => chain.flatMap(owner => [
+    ...columns.get(owner),
+    ...overrideColumns.get(owner),
+  ].map(element => `${table}.${element}`))));
+}
+
 /**
  * One record's readable values.
  *
@@ -516,8 +597,11 @@ export function splitRecordFields(table, values, types) {
     const key = `${table}.${element}`;
     if (defaults && defaults.get(key) === value) continue;
     const type = types.get(key);
-    const lift = type ? CODE_TYPES.includes(type) : SCRIPT_ELEMENTS.includes(element);
-    if (lift) {
+    const lift = type
+      ? CODE_TYPES.includes(type) || isStepScript(table, element, values.variable)
+      : isScriptColumn(table, element, values.variable);
+    // A blank script gets no file, so one that stands against a default stays a field.
+    if (lift && !(value === '' && types.filled?.has(key))) {
       // An empty script is a value, not an absence: the column exists on the
       // instance and holds nothing, so the record keeps it and the writers emit
       // an explicit empty element. Dropping it would make a script the pull
@@ -525,7 +609,8 @@ export function splitRecordFields(table, values, types) {
       code[element] = value;
       continue;
     }
-    if (value === '') continue;
+    // Blank where the column has a default is a value: left out, an install fills the default in.
+    if (value === '' && !types?.filled?.has(key)) continue;
     fields[element] = value;
   }
   return { fields, code };
@@ -548,6 +633,8 @@ export function recordSlug(record) {
   // A dictionary row is identified by its table (name) and column (element);
   // documentation rows add the language they describe.
   if (fields.element) parts.push(fields.element);
+  // An index has no name of its own: its table and its columns tell it apart.
+  if (record.table === 'sys_index' && fields.col_name_string) parts.push(fields.logical_table_name, fields.col_name_string);
   if (fields.language) parts.push(fields.language);
   const cleaned = parts.join('.')
     .normalize('NFKC')
@@ -599,7 +686,9 @@ export async function pullApplication(sdk, identifier, { allowPartial = false, a
   const includePackage = app.scope === 'global' && app.sys_id !== 'global';
   const metadata = await readMetadataRecords(sdk, app.sys_id, { includePackage });
   const owned = await readOwnedTables(sdk, app.sys_id);
-  const types = await readFieldTypes(sdk, new Set(metadata.records.map(record => record.table)));
+  const tables = new Set(metadata.records.map(record => record.table));
+  const types = await readFieldTypes(sdk, tables);
+  types.filled = await readFilledColumns(sdk, tables);
 
   const records = [];
   const unreadable = [];
@@ -729,6 +818,14 @@ const LAYOUT_CHILD_TABLES = Object.freeze([
   { parentTable: 'sys_hub_sub_flow_instance', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id' },
   { parentTable: 'sys_hub_flow_logic', childTable: 'sys_variable_value', fk: 'document_key', orderBy: 'order' },
   { parentTable: 'sys_hub_flow_logic', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id' },
+  // An ATF step keeps its inputs, script included, the same two ways. The table
+  // and document type are part of the query: both child tables are shared by
+  // other parents, and a row naming another document is not this step's input.
+  { parentTable: 'sys_atf_step', childTable: 'sys_variable_value', fk: 'document_key', orderBy: 'order',
+    match: { document: 'sys_atf_step' }, expectChildren: true },
+  { parentTable: 'sys_atf_step', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id',
+    match: { table: 'var__m_atf_input_variable' } },
+  { parentTable: 'sys_ui_related_list', childTable: 'sys_ui_related_list_entry', fk: 'list_id', orderBy: 'position' },
 ]);
 
 const LAYOUT_PAGE_SIZE = 1000;
@@ -743,7 +840,11 @@ const DICTIONARY_CHILD_TABLES = new Set([
 async function readLayoutChildRecords(sdk, records, { allowPartial = false, defaults = null } = {}) {
   const extra = [];
   const skipped = [];
+  const empty = [];
   const seen = new Set(records.map(r => `${r.table}:${r.sys_id}`));
+  const present = new Set(records.map(r => r.table));
+  const childTables = LAYOUT_CHILD_TABLES.filter(spec => present.has(spec.parentTable) && present.add(spec.childTable)).map(spec => spec.childTable);
+  const filled = await readFilledColumns(sdk, new Set(childTables));
   // A layout read that fails is not "the form has no elements": the parents are
   // written either way, so swallowing the error ships a project that claims a
   // complete layout it does not have. Refuse the pull instead, unless the caller
@@ -769,8 +870,9 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false, defa
       for (let page = 0; page < LAYOUT_MAX_PAGES; page += 1) {
         let rows;
         try {
+          const matchTerms = Object.entries(spec.match ?? {}).map(([field, value]) => `${field}=${value}`);
           const params = new URLSearchParams({
-            sysparm_query: `${spec.fk}IN${chunk.join(',')}^ORDERBY${spec.orderBy}`,
+            sysparm_query: [`${spec.fk}IN${chunk.join(',')}`, ...matchTerms, `ORDERBY${spec.orderBy}`].join('^'),
             sysparm_display_value: 'false',
             sysparm_limit: String(LAYOUT_PAGE_SIZE),
             sysparm_offset: String(page * LAYOUT_PAGE_SIZE),
@@ -786,12 +888,20 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false, defa
         for (const row of rows) {
           const sysId = text(cellValue(row.sys_id));
           if (!isSysId(sysId) || seen.has(`${spec.childTable}:${sysId}`)) continue;
+          // A server or transport that returns a row outside the requested
+          // owners, or of another document type, must not attach it here.
+          const owner = text(cellValue(row[spec.fk]));
+          if (owner && !chunk.includes(owner)) continue;
+          if (Object.entries(spec.match ?? {}).some(([field, expected]) => {
+            const actual = text(cellValue(row[field]));
+            return actual !== '' && actual !== expected;
+          })) continue;
           seen.add(`${spec.childTable}:${sysId}`);
           const fields = {};
           for (const [key, val] of Object.entries(row)) {
             if (isStrippedField(key)) continue;
             const s = text(cellValue(val));
-            if (s === '') continue;
+            if (s === '' && !filled.has(`${spec.childTable}.${key}`)) continue;
             if (defaults) {
               const def = defaults.get(`${spec.childTable}.${key}`)
                 ?? (DICTIONARY_CHILD_TABLES.has(spec.childTable) ? defaults.get(`sys_dictionary.${key}`) : undefined);
@@ -822,9 +932,11 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false, defa
       if (!failed && read === 0 && spec.requireChildren) {
         refuse(spec, `0 rows came back for ${chunk.length} ${spec.parentTable} parent(s), so the layout is unreadable rather than empty`);
       }
+      // A step can have no input, so this is said and not refused.
+      if (!failed && read === 0 && spec.expectChildren) empty.push({ table: spec.childTable, parentTable: spec.parentTable, parents: chunk.length });
     }
   }
-  return { extra, skipped };
+  return { extra, skipped, empty };
 }
 
   if (unreadable.length && !allowPartial) {
@@ -1035,6 +1147,7 @@ async function annotateFlowReferenceComments(sdk, records) {
     records,
     unreadable,
     layoutSkipped: layout.skipped,
+    layoutEmpty: layout.empty,
     businessData,
     businessTables: [...owned.data].sort(),
     hiddenFields: Object.fromEntries([...hiddenFields].map(([table, fields]) => [table, [...fields].sort()])),
@@ -1053,28 +1166,35 @@ async function annotateFlowReferenceComments(sdk, records) {
  * A slug no other record in the table has, compared without case.
  *
  * macOS and Windows are case-insensitive, so `Room` and `room` are one file
- * there. A collision is resolved from the record's own sys_id, never from the
- * order records arrived in, so the same project is produced every time.
+ * there. A single-file record `foo.js` and a folder record `foo.js/` are also
+ * one path, so a stem ending `.js` also reserves its stem without that suffix
+ * and a stem reserves `<stem>.js`. A collision is resolved from the record's own
+ * sys_id, never from the order records arrived in, so the same project is
+ * produced every time.
  */
 function allocateSlug(taken, record) {
   const base = recordSlug(record);
   const key = value => value.toLowerCase();
-  if (!taken.has(key(base))) {
-    taken.add(key(base));
-    return base;
-  }
+  const clashes = (value) => {
+    const name = key(value);
+    return taken.has(name)
+      || taken.has(`${name}.js`)
+      || (name.endsWith('.js') && taken.has(name.slice(0, -'.js'.length)));
+  };
+  const allocate = (value) => {
+    if (clashes(value)) return false;
+    taken.add(key(value));
+    return true;
+  };
+  if (allocate(base)) return base;
   const short = `${base}-${record.sys_id.slice(0, 8)}`;
-  if (!taken.has(key(short))) {
-    taken.add(key(short));
-    return short;
-  }
+  if (allocate(short)) return short;
   const full = `${base}-${record.sys_id}`;
-  if (taken.has(key(full))) {
+  if (!allocate(full)) {
     throw new AppError('duplicate_slug',
       `Two records in ${record.table} resolve to the same file name (${base}) and the same identity. `
       + 'Nothing was written.');
   }
-  taken.add(key(full));
   return full;
 }
 
@@ -1154,6 +1274,7 @@ function autoGroupRecords(ordered, claimedByDisk, customGrouping = null) {
     }
   }
 
+  const flowVariableOwner = name => /^var__m_sys_hub_(?:flow|action)_(?:input|output|variable)_([0-9a-f]{32})$/.exec(name ?? '')?.[1];
   const attach = (parentNode, childRecord) => {
     const childId = recordIdentity(childRecord);
     if (!parentNode || claimedByDisk.has(childId) || grouped.has(childId)) return;
@@ -1164,15 +1285,14 @@ function autoGroupRecords(ordered, claimedByDisk, customGrouping = null) {
   for (const record of ordered) {
     if (record.table === 'sys_dictionary_override' && record.fields.name && record.fields.element) {
       attach(dictsByTableAndElement.get(`${record.fields.name}:${record.fields.element}`), record);
+    } else if ((record.table === 'sys_documentation' || record.table === 'sys_choice') && flowVariableOwner(record.fields.name)) {
+      const ownerId = flowVariableOwner(record.fields.name);
+      attach(byTableAndId.get(`sys_hub_flow:${ownerId}`)
+        ?? byTableAndId.get(`sys_hub_flow_snapshot:${ownerId}`)
+        ?? byTableAndId.get(`sys_hub_action_type_definition:${ownerId}`)
+        ?? byTableAndId.get(`sys_hub_action_type_snapshot:${ownerId}`), record);
     } else if (record.table === 'sys_documentation' && record.fields.name) {
-      const flowDocMatch = record.fields.name.match(/^var__m_sys_hub_(?:flow|action)_(?:input|output|variable)_([0-9a-f]{32})$/);
-      if (flowDocMatch) {
-        const ownerId = flowDocMatch[1];
-        attach(byTableAndId.get(`sys_hub_flow:${ownerId}`)
-          ?? byTableAndId.get(`sys_hub_flow_snapshot:${ownerId}`)
-          ?? byTableAndId.get(`sys_hub_action_type_definition:${ownerId}`)
-          ?? byTableAndId.get(`sys_hub_action_type_snapshot:${ownerId}`), record);
-      } else if (record.fields.element) {
+      if (record.fields.element) {
         attach(dictsByTableAndElement.get(`${record.fields.name}:${record.fields.element}`)
           ?? tablesByName.get(record.fields.name), record);
       } else {
@@ -1231,17 +1351,29 @@ function autoGroupRecords(ordered, claimedByDisk, customGrouping = null) {
       attach(byTableAndId.get(`sys_hub_flow:${record.fields.model}`)
         ?? byTableAndId.get(`sys_hub_flow_snapshot:${record.fields.model}`), record);
     } else if (record.table === 'sys_variable_value' && record.fields.document_key) {
-      attach(byTableAndId.get(`sys_hub_step_instance:${record.fields.document_key}`)
-        ?? byTableAndId.get(`sys_hub_action_instance:${record.fields.document_key}`)
-        ?? byTableAndId.get(`sys_hub_trigger_instance:${record.fields.document_key}`)
-        ?? byTableAndId.get(`sys_hub_sub_flow_instance:${record.fields.document_key}`)
-        ?? byTableAndId.get(`sys_hub_flow_logic:${record.fields.document_key}`), record);
+      const key = record.fields.document_key;
+      const document = record.fields.document ?? '';
+      const flowOwner = () => byTableAndId.get(`sys_hub_step_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_action_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_trigger_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_sub_flow_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_flow_logic:${key}`);
+      const owner = document === 'sys_atf_step'
+        ? byTableAndId.get(`sys_atf_step:${key}`)
+        : (flowOwner() ?? (document ? null : byTableAndId.get(`sys_atf_step:${key}`)));
+      attach(owner, record);
     } else if (record.table === 'sys_element_mapping' && record.fields.id) {
-      attach(byTableAndId.get(`sys_hub_step_instance:${record.fields.id}`)
-        ?? byTableAndId.get(`sys_hub_action_instance:${record.fields.id}`)
-        ?? byTableAndId.get(`sys_hub_trigger_instance:${record.fields.id}`)
-        ?? byTableAndId.get(`sys_hub_sub_flow_instance:${record.fields.id}`)
-        ?? byTableAndId.get(`sys_hub_flow_logic:${record.fields.id}`), record);
+      const key = record.fields.id;
+      const table = record.fields.table ?? '';
+      const flowOwner = () => byTableAndId.get(`sys_hub_step_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_action_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_trigger_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_sub_flow_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_flow_logic:${key}`);
+      const owner = table === 'var__m_atf_input_variable'
+        ? byTableAndId.get(`sys_atf_step:${key}`)
+        : (flowOwner() ?? (table ? null : byTableAndId.get(`sys_atf_step:${key}`)));
+      attach(owner, record);
     } else if (record.table === 'sys_properties_category_m2m' && record.fields.category) {
       attach(byTableAndId.get(`sys_properties_category:${record.fields.category}`), record);
     } else if (record.table === 'sys_embedded_tour_step' && record.fields.guide) {
@@ -1254,6 +1386,8 @@ function autoGroupRecords(ordered, claimedByDisk, customGrouping = null) {
       attach(byTableAndId.get(`sys_ui_list:${record.fields.list_id}`), record);
     } else if (record.table === 'sys_ui_form_section' && record.fields.sys_ui_form) {
       attach(byTableAndId.get(`sys_ui_form:${record.fields.sys_ui_form}`), record);
+    } else if (record.table === 'sys_ui_related_list_entry' && record.fields.list_id) {
+      attach(byTableAndId.get(`sys_ui_related_list:${record.fields.list_id}`), record);
     } else if (customGrouping) {
       for (const [parentTable, childrenMap] of Object.entries(customGrouping)) {
         const rule = childrenMap?.[record.table];
@@ -1915,15 +2049,17 @@ export function planProjectFiles(model, {
           const document = {
             sys_id: record.sys_id,
             table: record.table,
+            ...(record.install ? { install: record.install } : {}),
             fields: sortedObject(fields),
-            [claim.field]: claim.name,
+            ...claimedCode(claim),
             ...(children.length ? { children } : {}),
           };
-          files.set(
-            `records/${record.table}/${slug}.js`,
-            singleFileRecordText({ body: assets[0].text }, document, claim),
-          );
-          continue;
+          // A module with a default export of its own can't sit above the record's.
+          const text = singleFileRecordText({ body: assets[0].text }, document, claim);
+          if (extractRecordSource(text).body === assets[0].text) {
+            files.set(`records/${record.table}/${slug}.js`, text);
+            continue;
+          }
         }
       }
 
@@ -1971,6 +2107,8 @@ export function planProjectFiles(model, {
       // A code path the project already names is layout too: keeping it is what
       // makes a grouped parent's file byte-identical after a pull.
       const authored = authoredCode[element];
+      // The first pull writes no file for an empty script; neither does the next.
+      if (!authored && record.code[element] === '') continue;
       const location = authored ?? allocateCodePath(record, slug, element, files, authoredPaths);
       files.set(location, record.code[element]);
       code[element] = location;
@@ -1980,8 +2118,9 @@ export function planProjectFiles(model, {
       sys_id: record.sys_id,
       table: record.table,
       fields: sortedObject(record.fields),
-      ...(keepsBody ? { [claim.field]: claim.name } : {}),
-      ...(Object.keys(code).length ? { code: sortedObject(code) } : {}),
+      ...(keepsBody && claim.field === 'script' ? claimedCode(claim) : {}),
+      ...(Object.keys(code).length || (keepsBody && claim.field !== 'script')
+        ? { code: sortedObject({ ...code, ...(keepsBody ? claimedCode(claim).code : {}) }) } : {}),
       ...(children.length ? { children } : {}),
     };
     const location = parent ? parent.file : `records/${record.table}/${slug}.json`;
@@ -2057,8 +2196,6 @@ function tombstoneStem(tombstone) {
   return name.endsWith('.json') ? name.slice(0, -'.json'.length) : name;
 }
 
-const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
-
 /**
  * The code field a `.js` record's body is attributed to, from its metadata.
  *
@@ -2070,13 +2207,13 @@ const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
  * @returns {{field: string, name: string}|null}
  */
 function bodyClaim(document) {
-  if (typeof document?.script === 'string' && IDENTIFIER.test(document.script)) {
-    return { field: 'script', name: document.script };
-  }
+  const script = recordSymbolName(document?.script);
+  if (script) return { field: 'script', name: script };
   const code = document?.code;
   if (!code || typeof code !== 'object' || Array.isArray(code)) return null;
   for (const [field, value] of Object.entries(code)) {
-    if (typeof value === 'string' && IDENTIFIER.test(value)) return { field, name: value };
+    const name = recordSymbolName(value);
+    if (name) return { field, name };
   }
   return null;
 }
@@ -2140,12 +2277,21 @@ function jsValue(value, indent, comments = null, hoistParameter = null) {
 function singleFileRecordText(parent, document, claim) {
   const separator = String(parent.body ?? '').endsWith('\r\n') ? '\r\n' : '\n';
   const body = parent.body ? `${parent.body}${separator}` : '';
-  const entries = Object.entries(document).map(([key, value]) => (
-    claim && key === claim.field && value === claim.name
-      ? `  ${JSON.stringify(key)}: ${claim.name},`
-      : `  ${JSON.stringify(key)}: ${jsValue(value, 2)},`
-  ));
+  const claims = (key, value) => claim && key === claim.field && value === claim.name;
+  const entries = Object.entries(document).map(([key, value]) => {
+    if (claims(key, value)) return `  ${JSON.stringify(key)}: ${claim.name},`;
+    if (key === 'code' && claim && claims(claim.field, value[claim.field])) {
+      return `  "code": {\n${Object.entries(value).map(([field, target]) => (
+        `    ${JSON.stringify(field)}: ${claims(field, target) ? target : JSON.stringify(target)},`)).join('\n')}\n  },`;
+    }
+    return `  ${JSON.stringify(key)}: ${jsValue(value, 2)},`;
+  });
   return `${body}export default {\n${entries.join('\n')}\n};\n`;
+}
+
+/** Where a record names the declaration in its own body: `script` has a key of its own, any other column goes under `code`. */
+function claimedCode(claim) {
+  return claim.field === 'script' ? { script: claim.name } : { code: { [claim.field]: claim.name } };
 }
 
 /** A record file whose `children` array is source layout, as the project states it. */
@@ -2581,7 +2727,7 @@ function assertPlanReadsBack(plan) {
  * What a project says about the instance, independent of how it says it.
  *
  * File names, folders, whether a grouped parent carries its children, and
- * whether a script sits inside its record file or in `code/` are all layout. A
+ * whether a script sits in `fields`, inside its record file or in `code/` are all layout. A
  * project written before the `.js` default holds the same records in another
  * shape, which is why comparing bytes alone calls every one of its files a
  * local edit.
@@ -2591,10 +2737,9 @@ function digestOfProject(project) {
   const visit = (record) => {
     entries.push({
       identity: `${record.table}/${record.sys_id}`,
-      fields: sortedObject(record.fields ?? {}),
-      code: sortedObject(Object.fromEntries(
+      fields: sortedObject({ ...record.fields, ...Object.fromEntries(
         Object.entries(record.code ?? {}).map(([field, value]) => [field, value?.text ?? '']),
-      )),
+      ) }),
     });
     // A record is the same record whether it sits in its own file or inside a
     // parent's `children`: where it is written is layout, being written is not.

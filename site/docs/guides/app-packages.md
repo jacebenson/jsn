@@ -18,6 +18,8 @@ A project contains `app.js` (name, scope, sys_id) and a `records/` directory org
 
 `jsn app convert <dir>` writes the same layout from a Now SDK (Fluent) project's `now-sdk build` output. A record the build deletes becomes a tombstone (see below), so the update set deletes it rather than writing a blank row. A `delete_multiple` instruction, which the SDK writes to clear a record's child rows (an ATF step's inputs, a flow's steps) before writing them again, becomes a scoped cleanup (see below): the update set ships the platform's `delete_multiple` instruction in the update member that installs the parent, before the current children are inserted (nested children included), so a child removed from source is removed on upgrade. The SDK's clear for a flow's parts ends in `^sys_idNOT IN<sys_id>,<sys_id>`, the parts the flow still has; that list is kept as written. A parent the build deletes can own a cleanup too: the instruction then ships in the update member that deletes it. `jsn app convert` refuses any other query that is not plain `field=value` equality, does not name the field that references one converted parent, or names no single converted parent; it never drops one silently.
 
+A database index is not a record in the SDK's build: it is declared only in `dist/app/dictionary`, which neither an update set nor a jsn package carries. `jsn app convert` writes each one as a `sys_index` record under `records/sys_index/`, unique or not as declared, and the platform makes the index when the record lands, under a name it picks. It leaves out, and lists as skipped, the indexes the platform makes with the column: a plain one on a single reference column, and a unique one on a column that is itself unique. It refuses an index with no columns, an invalid column name, a repeated column, an unknown `unique` value, or two declarations for the same table and columns. Two cases to know: when a plain index's columns are the start of another index's on the same table, the platform keeps only the longer one; and an index removed from source, or given other columns, stays on an instance that already has it, unique or not. Drop it there by hand: a tombstone for a `sys_index` record fails the update set commit.
+
 ## Project & package format
 
 ### `app.js`
@@ -57,6 +59,8 @@ export default {
   script: LaptopUtils,
 };
 ```
+
+A script column with another name goes under `code`, bound the same way: a `sys_module` record ends `code: { content: Offers }`.
 
 2. **JSON record (`<slug>.json`)** — data-only records or records with lifted script files under `code/`:
 
@@ -99,6 +103,9 @@ Records may also include a one-level `children` array (`[{ sys_id, table, fields
 A cleanup is an update-set feature. The package backend refuses a project that carries one rather than shipping an install that keeps a child the source removed; build with `--backend update-set` to ship it.
 
 - Do not set `sys_scope` or `sys_update_name` manually — the builder generates both.
+- Write a reference to a platform record by its name where the platform looks it up that way: a table's parent (`"super_class": "task"`), the role of a table, an ACL or a UI action, a contained role, and the view of a form, list, related list or UI action. A platform table has a different sys_id on every instance, so a sys_id copied from one leaves the table with no parent on the next. `jsn app convert` keeps the names the SDK build carries.
+- To index a table's columns, write a `sys_index` record: `logical_table_name` (the table), `table` (the same name, which the instance resolves), `col_name_string` (the columns, in order, joined by commas), `index_col_name` (the same list) and `unique_index`. The platform replaces `index_col_name` with the columns' own sys_ids, but fails the whole install when it is empty or left out. No role can read `col_name_string` back, so a deploy verifies the rest of the record and lists the columns as unverified. Write no record for an index the table already has, such as the plain one every reference column gets: the platform skips the record, and the deploy reports it missing. An app that `now-sdk install` put on the instance has its indexes without records, so a package deployed over it reports each of them the same way.
+- A column a new record leaves out takes its default from the instance's dictionary. Write `""` to keep a column blank that has a default. A record that already exists keeps its value, except as described for tables and labels below.
 
 ### Built package archive (`.zip`)
 
@@ -108,15 +115,16 @@ When `backend: package`, `jsn app build` writes `<scope>-<version>.zip` matching
 /package_inventory.csv          # format version (1.0.0) + <path>;<sha256> per file
 /scope/sys_app_<sys_id>.xml     # application record
 /update/<table>_<sys_id>.xml    # INSERT_OR_UPDATE record (or DELETE tombstone)
+/update/sys_dictionary_<table>_null.xml  # a table's own dictionary row, loaded after its columns
 ```
 
-Rows on tables that do not extend `sys_metadata` are automatically wrapped as `sys_metadata_link` snapshots so both installs and upgrades apply them.
+Rows on tables that do not extend `sys_metadata` are automatically wrapped as `sys_metadata_link` snapshots so both installs and upgrades apply them. A record with `"install": "new_only"` or `"install": "demo"` ships as itself in `/unload/` or `/unload.demo/`. A `new_only` record on a table the same package creates, or with a value in a column it adds, ships as a snapshot in `/update/`, after the package's table and column definitions, because `/unload/` loads before that table or column exists. An install from file loads `/unload/` every time, so redeploying puts a `new_only` record back to the package's values; `/unload.demo/` loads only with `--demo-data`. Without `--demo-data`, `jsn app deploy` and `--plan` name demo records under `skipped_records` instead of comparing them.
 
-After the install, `jsn app deploy` reads every record back by sys_id and fails on any difference. Two rows of a new table are the exception to the sys_id: the platform writes the table's own row (`sys_db_object`) and each column's label row (`sys_documentation`) itself, under sys_ids of its own. The deploy finds the table row by its name and a label row by table, element and language, still compares every other field, scope included, and lists each under "rows the platform made".
+After the install, `jsn app deploy` reads every record back by sys_id and fails on any difference. Two rows of a table are the exception to the sys_id: the platform writes each column's label row (`sys_documentation`) itself, under a sys_id of its own, and a table's own row (`sys_db_object`) keeps its own sys_id (the package's on a new table, the instance's when the table already exists). The deploy finds a table row by its name and a label row by table, element and language, still compares every other field, scope included, and lists any row found under another sys_id under "rows the platform made".
 
 ### Built update set (`.xml`)
 
-When `backend: update-set`, `jsn app build` writes one retrieved update set for `jsn updatesets import`. The app's version ships only in the app's own row in `records/sys_app/`, which `jsn app convert` keeps from the SDK build (the SDK takes the version from `package.json`). Committing a set writes every field of that row, so it ships whole, must name a version, and must match `app.js` on name, scope and version. Convert leaves out a row with no version. A project without that record ships no version: the installed app keeps the one it has, and the build prints a warning. The package backend writes the app row from `app.js` and refuses a `records/sys_app` record.
+When `backend: update-set`, `jsn app build` writes one retrieved update set for `jsn updatesets import`. The app's version ships only in the app's own row in `records/sys_app/`, which `jsn app convert` keeps from the SDK build (the SDK takes the version from `package.json`). Committing a set writes every field of that row, so it ships whole, must name a version, and must match `app.js` on name, scope and version. Convert leaves out a row with no version. A project without that record ships no version: the installed app keeps the one it has, and the build prints a warning. The package backend ships the same row as its scope document, or writes one from `app.js` when the project has none. It refuses a `records/sys_app` record for any other app.
 
 Every record of a scoped app names the app in `sys_package` and `sys_scope`, unless its record file sets them, so a commit keeps the app's records in the app. A set built before jsn did this left them with no package; build the project again and commit the new set to repair them. A Global project's records are sent without either field. If the project is a custom app in the Global scope, check its records' package after a commit.
 
@@ -140,6 +148,20 @@ jsn app remove sys_script/my_rule --dir ./my-app
 ```
 
 `jsn app add <table>` writes `records/<table>/<slug>.json` and contacts no instance. The file name comes from the record's name, as `jsn app pull` names it, or from `--slug`. It reads the project back the way `jsn app build` does and keeps the file only when the record builds. It does not replace an existing file without `--force`, which rewrites the fields and script and keeps the sys_id; a file that also holds grouped children, an `install` policy or other code is left for you to edit. The script stays in its own file inside the project; `-f <field>=@<file>` stores a file's text in the record instead. Field names are not checked against the table until a build with `--schema` or `--check-schema`.
+
+### A new table
+
+A new table needs its own `sys_dictionary` record, with the type `collection` and no `element`, beside its `sys_db_object` record and its columns. The platform creates the table from that record: without it the other records install and there is no table.
+
+```bash
+jsn app add sys_db_object -f name=x_1_demo_loan -f label=Loan --dir ./my-app
+jsn app add sys_dictionary -f name=x_1_demo_loan -f internal_type=collection --dir ./my-app
+jsn app add sys_dictionary -f name=x_1_demo_loan -f element=state -f column_label=State -f internal_type=string -f max_length=40 --dir ./my-app
+```
+
+`jsn app deploy`, `jsn app deploy --plan` and a package build with `--check-schema` look for the table on the instance when that record is missing, and refuse the project if the table is not there. A build that reads no instance cannot tell a new table from a change to an existing one, so it warns instead, and so does an update-set build.
+
+After an install, `jsn app deploy` checks the actual table for every `sys_db_object` row it read back, once per table name. The check uses the name on the installed row, so a partial update that omits `name` is still checked, and only for rows in the app's scope. A missing table (HTTP 400 `Invalid table`) is a readback disagreement and fails the deploy before flows and actions are published; an installed row with no valid table name or a foreign scope is reported without probing that name. Any other failure of the table read keeps its error classification, message, status and hint: authorization (403), authentication (401), transport failures and malformed responses fail the deploy instead of being reported as a missing table. The pre-install check keeps the same classification for failures before upload; it still treats a 403 as a table it cannot show, and only a missing table is refused as an invalid project.
 
 ## Four rules for clean installs
 

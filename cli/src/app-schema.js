@@ -39,10 +39,13 @@
 // inheritance) and sys_dictionary.
 
 import fs from 'node:fs';
-import { AppError, errUsage } from './errors.js';
+import { AppError, CodeAPI, CodeNetwork, errNetwork, errUsage } from './errors.js';
+import { quoteShellArg } from './helpers.js';
 import { projectRecords } from './app-install-unit.js';
-import { PROJECT_ERROR_CODE } from './app-project.js';
+import { PROJECT_ERROR_CODE, TABLE_NAME } from './app-project.js';
+import { referencedName } from './app-named-reference.js';
 import { loadHierarchy } from './table-behavior.js';
+import { absent } from './discovery-core.js';
 
 export const SCHEMA_VERSION = 1;
 export const SCHEMA_SOURCE = 'sys_dictionary';
@@ -286,6 +289,23 @@ function unknownField(record, label, name, table, columns) {
     + (nearest ? ` (did you mean "${nearest}"?)` : '');
 }
 
+function mergedProjectSchema(records, schema) {
+  const instanceTables = isPlainObject(schema?.tables) ? schema.tables : {};
+  const { tables, packageTables } = mergePackageTables(instanceTables, packageTablesFor(records));
+  const hierarchy = isPlainObject(schema?.hierarchy) ? schema.hierarchy : {};
+  const base = isPlainObject(schema) ? schema : { version: SCHEMA_VERSION, source: SCHEMA_SOURCE };
+  return { schema: { ...base, tables, hierarchy }, packageTables };
+}
+
+/**
+ * The schema a deploy uses for field checks and readback: the instance/cache
+ * dictionary with the tables and columns the package itself creates merged in.
+ * The instance stays authoritative where it knows a column.
+ */
+export function mergePackageSchema(project, schema) {
+  return mergedProjectSchema(projectRecords(project), schema).schema;
+}
+
 /**
  * Check every record's fields (and code field names) against the dictionary.
  *
@@ -312,7 +332,7 @@ function unknownField(record, label, name, table, columns) {
  * @param {object} schema — from loadSchemaFile() or readInstanceSchema()
  * @param {{rejected?: Array<{sys_id: string, file: string, reason: string}>}} [options]
  * @returns {{errors: string[], unverified: number, tables: number, checked: number,
- *   unchecked: Array<{table: string, file: string}>, package_tables: number}}
+ *   unchecked: Array<{table: string, file: string}>, package_tables: number, schema: object}}
  */
 export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {}) {
   const errors = [];
@@ -322,9 +342,9 @@ export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {
   // an element that is not a column, so the deploy looked successful and the
   // value was silently dropped.
   const records = projectRecords(project);
-  const instanceTables = isPlainObject(schema?.tables) ? schema.tables : {};
-  const { tables, packageTables } = mergePackageTables(instanceTables, packageTablesFor(records));
-  const hierarchy = isPlainObject(schema?.hierarchy) ? schema.hierarchy : {};
+  const { schema: effective, packageTables } = mergedProjectSchema(records, schema);
+  const tables = effective.tables;
+  const hierarchy = effective.hierarchy;
   const packaged = new Map(records.map(record => [record.sys_id, record]).filter(([id]) => id));
   const rejectedById = new Map();
   for (const entry of rejected) {
@@ -404,7 +424,7 @@ export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {
           continue;
         }
       }
-      if (column.type === 'reference' && SYS_ID.test(value) && !target) unverified += 1;
+      if (column.type === 'reference' && !target && (SYS_ID.test(value) || referencedName(table, name, value))) unverified += 1;
     }
 
     for (const name of Object.keys(record.code ?? {}).sort()) {
@@ -414,6 +434,7 @@ export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {
   }
   return {
     errors, unverified, tables: usedTables.size, checked, unchecked: uncheckedRecords, package_tables: packageTables,
+    schema: effective,
   };
 }
 
@@ -451,6 +472,86 @@ export function packageTablesFor(records) {
     };
   }
   return derived;
+}
+
+/**
+ * The tables the project writes a sys_db_object record for without the table's
+ * own dictionary row (no `element`, type `collection`). The platform makes a new
+ * table from that row: without it the table record and its columns land, and the
+ * table itself is never made.
+ *
+ * @param {object} project
+ * @returns {Array<{file: string, table: string}>}
+ */
+export function tablesWithoutOwnRow(project) {
+  const records = projectRecords(project);
+  const named = (table, test) => records.filter(record => record.table === table && test(record.fields ?? {}))
+    .map(record => ({ file: record.file, table: String(record.fields?.name ?? '').trim() }))
+    .filter(entry => TABLE_NAME.test(entry.table));
+  const own = new Set(named('sys_dictionary', fields => !String(fields.element ?? '').trim() && fields.internal_type === 'collection').map(entry => entry.table));
+  return named('sys_db_object', () => true).filter(entry => !own.has(entry.table));
+}
+
+const ownRowCommand = (project, table) => `jsn app add sys_dictionary --dir ${quoteShellArg(project.root)} -f name=${table} -f internal_type=collection`;
+
+/** What a build that does not refuse can say: offline it cannot tell a new table from a change to one the instance has. */
+export const ownRowWarnings = project => tablesWithoutOwnRow(project).map(({ file, table }) => `${file}: no sys_dictionary record for the table ${table} itself. `
+  + `If ${table} is new on the target, it may not be created without one: ${ownRowCommand(project, table)}`);
+
+const TABLE_PROBE_TRANSPORT_CODES = new Set([
+  'ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN',
+]);
+
+/**
+ * Keep the table context and the SDK error contract for a failed table probe.
+ *
+ * A missing table is evidence about the table, but every other failure to read
+ * it (ACL, authentication, transport, malformed reply) is that error, not
+ * evidence about the table's contents. Keep its code, status, hint and cause,
+ * and add which table could not be checked.
+ *
+ * @param {unknown} error
+ * @param {string} context
+ * @returns {Error}
+ */
+export function tableProbeFailure(error, context) {
+  const detail = String(error?.message || error);
+  const message = `${context}: ${detail}`;
+  const transportCode = error?.cause?.code || error?.code;
+  const network = error instanceof AppError
+    ? error.code === CodeNetwork
+    : TABLE_PROBE_TRANSPORT_CODES.has(transportCode) || /^fetch failed$/i.test(detail);
+  if (error instanceof AppError || (typeof error?.code === 'string' && error.code && !network)) {
+    error.message = message;
+    return error;
+  }
+  if (network) {
+    const hint = errNetwork(error).hint;
+    return new AppError(CodeNetwork, message, hint, 0, error);
+  }
+  return new AppError(CodeAPI, message, '', Number(error?.status) || 0, error);
+}
+
+/** Of these tables, the ones the instance does not have. A table it refuses to show is there: an unknown name is answered first; any other read failure keeps its classification. */
+export async function absentTables(sdk, tables) {
+  const missing = [];
+  for (const table of new Set(tables)) {
+    try {
+      await sdk.listStrict(table, new URLSearchParams({ sysparm_fields: 'sys_id', sysparm_limit: '1' }));
+    } catch (error) {
+      if (absent(error)) missing.push(table);
+      else if (error?.status !== 403) throw tableProbeFailure(error, `Could not tell whether the instance has the table ${table}`);
+    }
+  }
+  return missing;
+}
+
+/** One error for each new table this project would install without creating. Reads the instance only for a table with no row of its own. */
+export async function newTableErrors(sdk, project) {
+  const entries = tablesWithoutOwnRow(project);
+  const missing = new Set(await absentTables(sdk, entries.map(entry => entry.table)));
+  return entries.filter(entry => missing.has(entry.table)).map(({ file, table }) => `${file}: the instance has no table ${table}, `
+    + `and the project has no sys_dictionary record for the table itself, so installing it would not create the table. Add one: ${ownRowCommand(project, table)}`);
 }
 
 /**
