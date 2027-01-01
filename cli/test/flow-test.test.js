@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { flowStatus } from '../src/flow-publish.js';
 import { testFlow } from '../src/flow-test.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
@@ -130,6 +131,17 @@ test('flows test dispatches the flow definition with the raw saved sys_scope, an
       assert.equal(shown.code, 0, shown.stdout + shown.stderr);
       const { run_time, run_time_seconds } = find(JSON.parse(shown.stdout).data);
       assert.deepEqual({ run_time, run_time_seconds }, { run_time: '1535', run_time_seconds: 1.535 }, args.join(' '));
+    }
+
+    // A published flow built on the older engine has no version and still runs; one never published is stopped by it.
+    for (const [master_snapshot, version, ok, detail] of [
+      [CONTEXT, '', true, 'version unset -- built on an older engine; its published version still runs'],
+      [CONTEXT, '2', true, 'version 2'],
+      ['', '', false, 'version unset -- publish will fail misleadingly; expected 2'],
+      ['', '1', false, 'version 1 -- publish will fail misleadingly; expected 2'],
+    ]) {
+      const status = await flowStatus({}, FLOW, { flow: { name: 'Older flow', type: 'subflow', active: 'true', master_snapshot, version } });
+      assert.deepEqual([status.ok, status.checks[1]], [ok, { name: 'Engine version', ok, detail }]);
     }
 
     const flowRead = requests.find(request => request.path === '/api/now/table/sys_hub_flow');

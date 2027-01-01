@@ -282,11 +282,14 @@ export async function flowStatus(sdk, sysID, { flow: read, trigger } = {}) {
   // version selects which generation of instance tables the publisher reads.
   // At 1 it looks in the (empty) v1 tables and publish fails with the very
   // misleading "No Trigger instance found in the flow definition".
+  // That stops a flow being published, not one that already is: flows built on
+  // the older engine have no version and their published copies still run.
   const version = str(flow, 'version');
   checks.push({
     name: 'Engine version',
-    ok: version === '2',
-    detail: version === '2' ? 'version 2' : `version ${version || 'unset'} -- publish will fail misleadingly; expected 2`,
+    ok: version === '2' || Boolean(snapshot),
+    detail: version === '2' ? 'version 2'
+      : `version ${version || 'unset'} -- ${snapshot ? 'built on an older engine; its published version still runs' : 'publish will fail misleadingly; expected 2'}`,
   });
 
   // The flow record is the liveness gate, NOT the trigger registration row --
