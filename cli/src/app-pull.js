@@ -818,9 +818,13 @@ const LAYOUT_CHILD_TABLES = Object.freeze([
   { parentTable: 'sys_hub_sub_flow_instance', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id' },
   { parentTable: 'sys_hub_flow_logic', childTable: 'sys_variable_value', fk: 'document_key', orderBy: 'order' },
   { parentTable: 'sys_hub_flow_logic', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id' },
-  // An ATF step keeps its inputs, script included, the same two ways.
-  { parentTable: 'sys_atf_step', childTable: 'sys_variable_value', fk: 'document_key', orderBy: 'order', expectChildren: true },
-  { parentTable: 'sys_atf_step', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id' },
+  // An ATF step keeps its inputs, script included, the same two ways. The table
+  // and document type are part of the query: both child tables are shared by
+  // other parents, and a row naming another document is not this step's input.
+  { parentTable: 'sys_atf_step', childTable: 'sys_variable_value', fk: 'document_key', orderBy: 'order',
+    match: { document: 'sys_atf_step' }, expectChildren: true },
+  { parentTable: 'sys_atf_step', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id',
+    match: { table: 'var__m_atf_input_variable' } },
   { parentTable: 'sys_ui_related_list', childTable: 'sys_ui_related_list_entry', fk: 'list_id', orderBy: 'position' },
 ]);
 
@@ -866,8 +870,9 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false, defa
       for (let page = 0; page < LAYOUT_MAX_PAGES; page += 1) {
         let rows;
         try {
+          const matchTerms = Object.entries(spec.match ?? {}).map(([field, value]) => `${field}=${value}`);
           const params = new URLSearchParams({
-            sysparm_query: `${spec.fk}IN${chunk.join(',')}^ORDERBY${spec.orderBy}`,
+            sysparm_query: [`${spec.fk}IN${chunk.join(',')}`, ...matchTerms, `ORDERBY${spec.orderBy}`].join('^'),
             sysparm_display_value: 'false',
             sysparm_limit: String(LAYOUT_PAGE_SIZE),
             sysparm_offset: String(page * LAYOUT_PAGE_SIZE),
@@ -883,6 +888,14 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false, defa
         for (const row of rows) {
           const sysId = text(cellValue(row.sys_id));
           if (!isSysId(sysId) || seen.has(`${spec.childTable}:${sysId}`)) continue;
+          // A server or transport that returns a row outside the requested
+          // owners, or of another document type, must not attach it here.
+          const owner = text(cellValue(row[spec.fk]));
+          if (owner && !chunk.includes(owner)) continue;
+          if (Object.entries(spec.match ?? {}).some(([field, expected]) => {
+            const actual = text(cellValue(row[field]));
+            return actual !== '' && actual !== expected;
+          })) continue;
           seen.add(`${spec.childTable}:${sysId}`);
           const fields = {};
           for (const [key, val] of Object.entries(row)) {
@@ -904,12 +917,7 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false, defa
             }
             fields[key] = s;
           }
-          const code = {};
-          if (spec.parentTable === 'sys_atf_step' && isStepScript(spec.childTable, 'value', fields.variable)) {
-            code.value = fields.value ?? '';
-            delete fields.value;
-          }
-          extra.push({ sys_id: sysId, table: spec.childTable, fields, code, name: '' });
+          extra.push({ sys_id: sysId, table: spec.childTable, fields, code: {}, name: '' });
         }
         if (rows.length < LAYOUT_PAGE_SIZE) break;
         if (page === LAYOUT_MAX_PAGES - 1) {
@@ -1343,17 +1351,29 @@ function autoGroupRecords(ordered, claimedByDisk, customGrouping = null) {
       attach(byTableAndId.get(`sys_hub_flow:${record.fields.model}`)
         ?? byTableAndId.get(`sys_hub_flow_snapshot:${record.fields.model}`), record);
     } else if (record.table === 'sys_variable_value' && record.fields.document_key) {
-      attach(byTableAndId.get(`sys_hub_step_instance:${record.fields.document_key}`)
-        ?? byTableAndId.get(`sys_hub_action_instance:${record.fields.document_key}`)
-        ?? byTableAndId.get(`sys_hub_trigger_instance:${record.fields.document_key}`)
-        ?? byTableAndId.get(`sys_hub_sub_flow_instance:${record.fields.document_key}`)
-        ?? byTableAndId.get(`sys_hub_flow_logic:${record.fields.document_key}`), record);
+      const key = record.fields.document_key;
+      const document = record.fields.document ?? '';
+      const flowOwner = () => byTableAndId.get(`sys_hub_step_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_action_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_trigger_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_sub_flow_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_flow_logic:${key}`);
+      const owner = document === 'sys_atf_step'
+        ? byTableAndId.get(`sys_atf_step:${key}`)
+        : (flowOwner() ?? (document ? null : byTableAndId.get(`sys_atf_step:${key}`)));
+      attach(owner, record);
     } else if (record.table === 'sys_element_mapping' && record.fields.id) {
-      attach(byTableAndId.get(`sys_hub_step_instance:${record.fields.id}`)
-        ?? byTableAndId.get(`sys_hub_action_instance:${record.fields.id}`)
-        ?? byTableAndId.get(`sys_hub_trigger_instance:${record.fields.id}`)
-        ?? byTableAndId.get(`sys_hub_sub_flow_instance:${record.fields.id}`)
-        ?? byTableAndId.get(`sys_hub_flow_logic:${record.fields.id}`), record);
+      const key = record.fields.id;
+      const table = record.fields.table ?? '';
+      const flowOwner = () => byTableAndId.get(`sys_hub_step_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_action_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_trigger_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_sub_flow_instance:${key}`)
+        ?? byTableAndId.get(`sys_hub_flow_logic:${key}`);
+      const owner = table === 'var__m_atf_input_variable'
+        ? byTableAndId.get(`sys_atf_step:${key}`)
+        : (flowOwner() ?? (table ? null : byTableAndId.get(`sys_atf_step:${key}`)));
+      attach(owner, record);
     } else if (record.table === 'sys_properties_category_m2m' && record.fields.category) {
       attach(byTableAndId.get(`sys_properties_category:${record.fields.category}`), record);
     } else if (record.table === 'sys_embedded_tour_step' && record.fields.guide) {
@@ -1366,6 +1386,8 @@ function autoGroupRecords(ordered, claimedByDisk, customGrouping = null) {
       attach(byTableAndId.get(`sys_ui_list:${record.fields.list_id}`), record);
     } else if (record.table === 'sys_ui_form_section' && record.fields.sys_ui_form) {
       attach(byTableAndId.get(`sys_ui_form:${record.fields.sys_ui_form}`), record);
+    } else if (record.table === 'sys_ui_related_list_entry' && record.fields.list_id) {
+      attach(byTableAndId.get(`sys_ui_related_list:${record.fields.list_id}`), record);
     } else if (customGrouping) {
       for (const [parentTable, childrenMap] of Object.entries(customGrouping)) {
         const rule = childrenMap?.[record.table];
