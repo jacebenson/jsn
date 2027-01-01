@@ -38,11 +38,14 @@
 
 import { AppError, CodeAPI, CodeUsage } from './errors.js';
 import {
-  buildPackageZip, packageAppSysId, packagedDeletes, recordVerificationFields, scopeVerificationFields,
+  buildPackageZip, packageAppSysId, packagedDeletes, packagedRecords, recordVerificationFields, scopeVerificationFields,
 } from './app-build-package.js';
-import { errInvalidProject } from './app-project.js';
+import { errInvalidProject, TABLE_NAME } from './app-project.js';
 import { projectRecords } from './app-install-unit.js';
-import { checkRecordsAgainstSchema, mergePackageSchema, readInstanceSchema, uncheckedRecordsError } from './app-schema.js';
+import { absent } from './discovery-core.js';
+import {
+  checkRecordsAgainstSchema, mergePackageSchema, newTableErrors, readInstanceSchema, tableProbeFailure, uncheckedRecordsError,
+} from './app-schema.js';
 import { isSuccessfulProgress, waitForCicdProgress } from './update-set-apply.js';
 import { publishFlows } from './flow-publish.js';
 import { parseUploadFormCSRF } from './sdk.js';
@@ -155,10 +158,10 @@ function notInstalled(message, hint, cause = null) {
  * Every rejection here happens before the platform has been asked to install
  * anything, so the message can say so plainly.
  *
- * @param {{sdk: object, project: object, zip: Buffer, demoData?: boolean}} input
+ * @param {{sdk: object, project: object, zip: Buffer, demoData?: boolean, foreign?: boolean}} input `foreign`: the scope is under another vendor's code
  * @returns {Promise<{tracker: string}>}
  */
-async function startInstall({ sdk, project, zip, demoData = false }) {
+async function startInstall({ sdk, project, zip, demoData = false, foreign = false }) {
   const app = project.app;
   const cookies = await sdk._warmSession();
 
@@ -180,8 +183,9 @@ async function startInstall({ sdk, project, zip, demoData = false }) {
     sysparm_limit: '1',
     sysparm_display_value: 'false',
   }));
-  // `global` always exists and is never registered by an install.
-  const registerScope = app.scope !== 'global' && !(Array.isArray(scopeRows) && scopeRows.length > 0);
+  // `global` always exists and is never registered by an install. The platform registers scopes under its own vendor code
+  // only; asked for another it fails the install with "Unable to register scope", and unasked it installs the app.
+  const registerScope = !foreign && app.scope !== 'global' && !(Array.isArray(scopeRows) && scopeRows.length > 0);
 
   const params = uploadQueryParams({ app, registerScope });
   const endpoint = `${sdk.baseURL}${UPLOAD_PROCESSOR}?${params.toString()}`;
@@ -278,6 +282,12 @@ export function rawText(value) {
   }
   return String(value);
 }
+
+/** The column that answers this field: a reference held by name is read as its target's name. */
+export const readbackColumn = field => field.readAs ?? field.name;
+
+/** Why the instance's row did not answer for this field. */
+export const unreadReason = field => (field.readAs ? `the instance did not show ${field.readAs}` : 'not a column on this table');
 
 /**
  * How one field the package carries differs from what the instance stored.
@@ -593,10 +603,15 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
   let verified = 0;
   const skipped = [];
   const matchedByKey = [];
-  for (const record of projectRecords(project)) {
+  const checkedTables = new Map();
+  for (const record of packagedRecords(project)) {
     const fields = recordVerificationFields(record, app);
     const columns = schema?.tables?.[record.table];
-    const read = await readInstalledRow(sdk, record, fields.map(field => field.name));
+    const fieldNames = fields.map(readbackColumn);
+    // A partial sys_db_object update can omit name from the package record;
+    // ask for it so the probe uses the installed row's name, not the declaration.
+    if (record.table === 'sys_db_object' && !fieldNames.includes('name')) fieldNames.push('name');
+    const read = await readInstalledRow(sdk, record, fieldNames);
     const found = read.rows;
     if (found.length !== 1) {
       mismatches.push(`${record.table}/${record.sys_id}: expected exactly one record, the instance returned ${found.length}`
@@ -604,6 +619,41 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
       continue;
     }
     const differences = [];
+    let unread = false;
+    // A matching sys_db_object row does not prove that the installer made
+    // the table. Probe the actual Table API, including empty existing tables,
+    // before either install success or Flow Designer publication is allowed.
+    if (record.table === 'sys_db_object') {
+      const name = rawText(found[0].name).trim();
+      const storedScope = read.present.has('sys_scope') ? rawText(found[0].sys_scope) : '';
+      const owned = !read.present.has('sys_scope') || storedScope === String(appSysId);
+      if (!TABLE_NAME.test(name)) {
+        differences.push(`sys_db_object/${record.sys_id}: cannot verify actual table: `
+          + (name ? `installed name ${JSON.stringify(name)} is not a valid table name` : 'the installed row has no name'));
+      } else if (owned) {
+        if (!checkedTables.has(name)) {
+          let missing = '';
+          try {
+            const result = await sdk.listStrict(name, new URLSearchParams({
+              sysparm_fields: 'sys_id',
+              sysparm_limit: '1',
+              sysparm_display_value: 'false',
+            }));
+            if (!Array.isArray(result)) {
+              const malformed = new Error(`Malformed table response for ${name}: expected a result array`);
+              malformed.code = 'malformed_response';
+              throw malformed;
+            }
+          } catch (error) {
+            if (absent(error)) missing = error.message;
+            else throw tableProbeFailure(error, `sys_db_object/${record.sys_id}: the actual table ${name} could not be verified`);
+          }
+          checkedTables.set(name, missing);
+        }
+        const missing = checkedTables.get(name);
+        if (missing) differences.push(`sys_db_object/${record.sys_id}: the installed table ${name} does not exist: ${missing}`);
+      }
+    }
     for (const field of fields) {
       // A field the payload never expected to read back, or one this table does
       // not expose at all, is not a disagreement - it is unverifiable and is
@@ -611,17 +661,19 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
       if (field.verify === false) continue;
       // Found by its key, the row carries the platform's sys_id, not the package's.
       if (read.key && field.name === 'sys_id') continue;
-      if (!read.present.has(field.name)) {
-        skipped.push(`${record.table}/${record.sys_id} ${field.name}: not a column on this table`);
+      if (!read.present.has(readbackColumn(field))) {
+        skipped.push(`${record.table}/${record.sys_id} ${field.name}: ${unreadReason(field)}`);
+        // The column is there and what it refers to was not shown, so this record is not verified.
+        if (field.readAs) unread = true;
         continue;
       }
       const difference = compareField({
-        table: record.table, sysId: record.sys_id, field: typedField(field, columns), actual: rawText(found[0][field.name]),
+        table: record.table, sysId: record.sys_id, field: typedField(field, columns), actual: rawText(found[0][readbackColumn(field)]),
       });
       if (difference) differences.push(difference);
     }
     if (differences.length) mismatches.push(...differences);
-    else {
+    else if (!unread) {
       verified += 1;
       if (read.key) matchedByKey.push(`${record.table}/${record.sys_id} is ${record.table}/${read.sysId} (${read.key})`);
     }
@@ -635,7 +687,7 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
   return {
     app_verified: appVerified,
     verified,
-    total: projectRecords(project).length,
+    total: packagedRecords(project).length,
     deletes_verified: deleteChecks.verified,
     deletes_total: deleteChecks.total,
     deletes_already_absent: deleteChecks.already_absent,
@@ -955,19 +1007,46 @@ export async function readVendorPrefix(sdk) {
   }
 }
 
+/** The property that lists every vendor code the instance may author, comma-separated. */
+export const COMPANY_KEYS_PROPERTY = 'sn_appauthor.all_company_keys';
+
+/** Parse the property's literal comma-separated list; anything else authorizes no code. */
+function parseCompanyKeys(row) {
+  if (!row || typeof row !== 'object' || row.name !== COMPANY_KEYS_PROPERTY) return [];
+  if (typeof row.value !== 'string' || row.value === '') return [];
+  const keys = row.value.split(',');
+  return keys.every(key => key && key === key.trim()) ? keys : [];
+}
+
+/** The vendor codes the instance may author besides its own, [] when the property is absent, malformed or cannot be read. */
+async function readCompanyKeys(sdk) {
+  try {
+    const rows = await sdk.list('sys_properties', new URLSearchParams({
+      sysparm_query: `name=${COMPANY_KEYS_PROPERTY}`,
+      sysparm_fields: 'name,value',
+      sysparm_limit: '1',
+      sysparm_display_value: 'false',
+    }));
+    return Array.isArray(rows) && rows.length === 1 ? parseCompanyKeys(rows[0]) : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Refuse a scoped package whose scope prefix is not this instance's.
+ * Refuse a scoped package whose scope prefix the instance does not accept.
  *
- * @param {{app: object, prefix: string}} input
+ * @param {{app: object, prefix: string, companyKeys?: string[]}} input
  * @returns {string} the refusal, or '' when the package may install
  */
-export function foreignScopeRefusal({ app, prefix }) {
+export function foreignScopeRefusal({ app, prefix, companyKeys = [] }) {
   const scope = String(app?.scope ?? '');
   if (!prefix || scope === 'global') return '';
   const own = scopeVendorPrefix(scope);
-  if (!own || own === prefix) return '';
+  const allowed = Array.isArray(companyKeys) ? companyKeys : [];
+  if (!own || own === prefix || allowed.includes(own)) return '';
   return `The application scope "${scope}" uses vendor prefix "${own}", but this instance only accepts `
-    + `scoped applications under "x_${prefix}_...". A package with a foreign prefix is not a custom `
+    + `scoped applications under "x_${prefix}_..." and "${own}" is not among the vendor codes read from ${COMPANY_KEYS_PROPERTY}. A package with a foreign prefix is not a custom `
     + 'application to this instance: the installer answers "Unable to install third party application" '
     + 'and installs nothing. Rename the scope (app.js app.scope, and the app sys_id stays a new '
     + 'application) or deploy to an instance whose vendor prefix is the one the scope claims.';
@@ -1038,7 +1117,7 @@ export async function deployAppPackage({
         app_verified: verification.app_verified,
       },
       matched_by_key: verification.matched_by_key,
-      unverified_fields: verification.unverified_fields,
+      unverified_fields: verification.skipped,
       deletes: { verified: 0, total: 0, already_absent: 0, unverified: [] },
       schema: { checked: false, source: 'resumed' },
       warnings: [],
@@ -1063,6 +1142,8 @@ export async function deployAppPackage({
   // A record whose table returned no columns was never checked. Uploading it
   // would repeat the original silent-drop bug, so a deploy fails closed.
   if (outcome.unchecked.length) throw uncheckedRecordsError(outcome.unchecked);
+  const uncreated = await newTableErrors(sdk, project);
+  if (uncreated.length) throw errInvalidProject(uncreated);
   const schemaChecks = {
     checked: true,
     source: schema ? 'file' : 'instance',
@@ -1082,10 +1163,11 @@ export async function deployAppPackage({
   // is installed as a third-party package and fails with no useful message, so
   // this is checked before the first request.
   const vendorPrefix = await readVendorPrefix(sdk);
-  const refused = foreignScopeRefusal({ app, prefix: vendorPrefix });
+  const foreign = foreignScopeRefusal({ app, prefix: vendorPrefix }) !== '';
+  const refused = foreign && foreignScopeRefusal({ app, prefix: vendorPrefix, companyKeys: await readCompanyKeys(sdk) });
   if (refused) throw new AppError(CodeUsage, refused, 'Nothing was uploaded and nothing was written.');
 
-  const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData });
+  const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData, foreign });
   const progress = await awaitInstall(sdk, tracker, trackerOpts);
 
   const verification = await verifyInstall({ sdk, project, before: beforeDeletes, schema: outcome.schema });
