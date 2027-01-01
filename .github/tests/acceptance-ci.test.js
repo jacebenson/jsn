@@ -371,7 +371,7 @@ test('projection matches actual Rails-owned schema when Ruby is available', t =>
 function workflowGuard(w) {
   assert.deepEqual(Object.keys(w.on).sort(), ['push', 'release', 'workflow_dispatch']);
   assert.deepEqual(w.on.push.branches, ['main']); assert.equal(w.concurrency['cancel-in-progress'], false);
-  assert.equal(w.jobs.delivery.if, 'always()');
+  assert.equal(w.jobs.delivery.if, "always() && needs.selection.result != 'skipped'");
   assert.deepEqual(w.jobs.delivery.needs, ['selection', 'vendor-1', 'vendor-2', 'pdi']);
   for (const target of ['vendor-1', 'vendor-2']) assert.deepEqual(w.jobs[target].needs, 'selection');
   const target = load(fs.readFileSync(path.join(root, '.github/workflows/acceptance-target.yml'), 'utf8'));
@@ -417,7 +417,7 @@ test('actual mutation shell gate fails closed and restores approved reviewed PDI
 test('trusted workflow rejects unsafe trigger/regression and restores pass', () => {
   const w = load(fs.readFileSync(path.join(root, '.github/workflows/acceptance.yml'), 'utf8'));
   workflowGuard(w);
-  for (const mutate of [x => { x.on.pull_request = {}; }, x => { x.jobs.delivery.if = 'success()'; }, x => { x.concurrency['cancel-in-progress'] = true; }]) {
+  for (const mutate of [x => { x.on.pull_request = {}; }, x => { x.jobs.delivery.if = 'success()'; }, x => { x.jobs.delivery.if = 'always()'; }, x => { x.concurrency['cancel-in-progress'] = true; }]) {
     const changed = structuredClone(w); mutate(changed); assert.throws(() => workflowGuard(changed)); workflowGuard(w);
   }
   const release = load(fs.readFileSync(path.join(root, '.github/workflows/release-finalize.yml'), 'utf8'));
