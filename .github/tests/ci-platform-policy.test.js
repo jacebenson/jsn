@@ -82,8 +82,8 @@ test('PR and ordinary main CI run full Ubuntu and explicit focused macOS/Windows
     if (String(step.run || '').startsWith('npm test')) assert.equal(step.env?.JSN_FULL_SUITE, undefined);
   }
 
-  const budget = cli.jobs.cli.steps.find(step => step.name === 'Check offline test count budget');
-  assert.ok(budget, 'Ubuntu lane keeps the budget check');
+  const budget = cli.jobs.cli.steps.find(step => step.name === 'Check offline test summary');
+  assert.ok(budget, 'Ubuntu lane keeps the summary check');
   assert.equal(budget.if, 'matrix.lint');
   assert.match(String(budget.run), /check-test-budget\.mjs/);
   assert.match(String(budget.run), /jsn-test-count\.json/);
