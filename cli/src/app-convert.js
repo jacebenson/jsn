@@ -497,11 +497,13 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
     for (const [element, value] of record.values) {
       if (element === 'sys_id') continue;
       if (REBUILT_FIELDS.includes(element) && record.table !== SYS_APP) continue;
-      if (typeof value !== 'string' || value === '') continue;
+      if (typeof value !== 'string') continue;
       if (knownNonCols?.has(element) || (schema && !isKnownColumn(schema, record.table, element))) {
-        recordDropped(record.table, element);
+        if (value !== '') recordDropped(record.table, element);
         continue;
       }
+      // Blank in the build is a value: a column left out takes the platform's default.
+      if (value === '') { fields[element] = ''; continue; }
       if (SCRIPT_ELEMENTS.includes(element)) code[element] = value;
       else fields[element] = value;
     }
@@ -596,9 +598,11 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
 // the target table (ignored by ServiceNow's installer, but rejected by
 // `jsn app deploy`'s strict dictionary check; #1082).
 export const SDK_NON_COLUMN_FIELDS = Object.freeze({
+  sc_cat_item: Object.freeze(new Set(['view'])),
   sys_choice: Object.freeze(new Set(['inactive_on_update'])),
   sys_hub_action_instance_v2: Object.freeze(new Set(['active'])),
   sys_hub_step_instance: Object.freeze(new Set(['active'])),
+  sys_hub_trigger_instance_v2: Object.freeze(new Set(['category'])),
   sys_transform_map: Object.freeze(new Set(['coalesce'])),
 });
 
