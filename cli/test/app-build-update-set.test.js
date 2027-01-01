@@ -30,7 +30,6 @@ import { planFluentConversion } from '../src/app-convert.js';
 import { splitRecordFields } from '../src/app-pull.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
-import { planFluentConversion } from '../src/app-convert.js';
 import { appCmd } from '../src/commands/app.js';
 import {
   writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SIMPLE_RULE, SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_JS,
