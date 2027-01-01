@@ -110,6 +110,7 @@ When `backend: package`, `jsn app build` writes `<scope>-<version>.zip` matching
 /package_inventory.csv          # format version (1.0.0) + <path>;<sha256> per file
 /scope/sys_app_<sys_id>.xml     # application record
 /update/<table>_<sys_id>.xml    # INSERT_OR_UPDATE record (or DELETE tombstone)
+/update/sys_dictionary_<table>_null.xml  # a table's own dictionary row, loaded after its columns
 ```
 
 Rows on tables that do not extend `sys_metadata` are automatically wrapped as `sys_metadata_link` snapshots so both installs and upgrades apply them. A record with `"install": "new_only"` or `"install": "demo"` ships as itself in `/unload/` or `/unload.demo/`. A `new_only` record on a table the same package creates, or with a value in a column it adds, ships as a snapshot in `/update/`, after the package's table and column definitions, because `/unload/` loads before that table or column exists. An install from file loads `/unload/` every time, so redeploying puts a `new_only` record back to the package's values; `/unload.demo/` loads only with `--demo-data`. Without `--demo-data`, `jsn app deploy` and `--plan` name demo records under `skipped_records` instead of comparing them.

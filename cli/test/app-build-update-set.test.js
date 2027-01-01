@@ -637,7 +637,7 @@ test('a project with app.sys_id references that scope, keeps ids deterministic, 
   assert.deepEqual(calls, [{ method: 'POST', path: '/api/now/wfa_fluent/activate_flows', scope: sysId, actions: [SYS_ID_A] }]);
 });
 
-test('timestamps and derived ids are stable and ServiceNow-shaped, and Global is only reachable as an explicit scope (#399)', () => {
+test('timestamps, ids and package file names are stable and ServiceNow-shaped, and Global is only reachable as an explicit scope (#399)', (t) => {
   assert.equal(updateSetTimestamp(new Date('2026-01-02T03:04:05Z')), '2026-01-02 03:04:05');
   assert.match(derivedSysId('a', 'b'), /^[a-f0-9]{32}$/);
   assert.equal(derivedSysId('a', 'b'), derivedSysId('a', 'b'));
@@ -660,6 +660,95 @@ test('timestamps and derived ids are stable and ServiceNow-shaped, and Global is
       return true;
     },
   );
+
+  // The installer loads files by name and creates a table at the table's own dictionary row; a unique column that
+  // loads later gets no unique index. The platform's name for that row sorts after every record id.
+  const TABLE = 'x_1_demo_loan';
+  const row = (digit, element) => ({ sys_id: digit.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, ...element } });
+  const entries = buildAppPackage(readAppProject(writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      'sys_db_object/loan': { sys_id: 'a'.repeat(32), table: 'sys_db_object', fields: { name: TABLE, label: 'Loan' } },
+      'sys_dictionary/table': row('0', { element: '', internal_type: 'collection' }),
+      'sys_dictionary/key': row('f', { element: 'key', internal_type: 'string', unique: 'true' }),
+    },
+  })), { now: NOW }).entries.filter(entry => entry.name.includes('sys_dictionary'));
+  assert.deepEqual(entries.map(entry => entry.name).sort(), [`/update/sys_dictionary_${'f'.repeat(32)}.xml`, `/update/sys_dictionary_${TABLE}_null.xml`]);
+  for (const entry of entries) {
+    assert.ok(entry.bytes.includes(`<sys_update_name>${path.basename(entry.name, '.xml')}</sys_update_name>`), entry.name);
+  }
+});
+
+test('a package installs a table after its unique column and refuses an unsafe or colliding dictionary file name', async (t) => {
+  const TABLE = 'x_1_demo_loan';
+  const records = {
+    'sys_db_object/loan': { sys_id: 'a'.repeat(32), table: 'sys_db_object', fields: { name: TABLE, label: 'Loan' } },
+    'sys_dictionary/table': { sys_id: '0'.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, element: '', internal_type: 'collection' } },
+    'sys_dictionary/key': { sys_id: 'f'.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, element: 'key', internal_type: 'string', unique: 'true' } },
+  };
+  const root = writeAppProject(t, { appYaml: versionedAppJs('1.0.0'), records });
+  const out = path.join(root, 'loan.zip');
+  const built = await appSubcommand('build').run({ dir: root, out, backend: 'package' });
+  assert.equal(built.data.backend, 'package');
+  const entries = readZip(fs.readFileSync(out));
+  const dictionary = entries.filter(entry => entry.name.startsWith('/update/sys_dictionary_'));
+  const tablePath = `/update/sys_dictionary_${TABLE}_null.xml`;
+  const columnPath = `/update/sys_dictionary_${'f'.repeat(32)}.xml`;
+  assert.deepEqual(dictionary.map(entry => entry.name).sort(), [columnPath, tablePath]);
+  assert.ok(columnPath < tablePath, 'the unique column loads before the table row that creates the table');
+  const inventory = entries.find(entry => entry.name === '/package_inventory.csv').bytes.toString('utf8');
+  assert.ok(inventory.includes(`update/sys_dictionary_${TABLE}_null.xml;`), inventory);
+  assert.ok(inventory.includes(`update/sys_dictionary_${'f'.repeat(32)}.xml;`), inventory);
+  const tableEntry = dictionary.find(entry => entry.name === tablePath);
+  const columnEntry = dictionary.find(entry => entry.name === columnPath);
+  const [tableRow] = recordRows(tableEntry.bytes.toString('utf8'));
+  const [columnRow] = recordRows(columnEntry.bytes.toString('utf8'));
+  assert.deepEqual(
+    [tableRow.sys_id, tableRow.name, tableRow.internal_type, tableRow.sys_update_name],
+    ['0'.repeat(32), [TABLE], ['collection'], [`sys_dictionary_${TABLE}_null`]],
+  );
+  assert.deepEqual(
+    [columnRow.sys_id, columnRow.element, columnRow.unique, columnRow.sys_update_name],
+    ['f'.repeat(32), ['key'], ['true'], [`sys_dictionary_${'f'.repeat(32)}`]],
+  );
+
+  const unsafe = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      ...records,
+      'sys_dictionary/table': {
+        sys_id: '0'.repeat(32), table: 'sys_dictionary',
+        fields: { name: '../escape', element: '', internal_type: 'collection' },
+      },
+    },
+  });
+  const unsafeOut = path.join(unsafe, 'unsafe.zip');
+  await assert.rejects(appSubcommand('build').run({ dir: unsafe, out: unsafeOut, backend: 'package' }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('records/sys_dictionary/table.json')
+      && line.includes('not a valid table name')), JSON.stringify(error.errors));
+    return true;
+  });
+  assert.equal(fs.existsSync(unsafeOut), false, 'the refused build writes no artifact');
+
+  const duplicate = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      ...records,
+      'sys_dictionary/table-again': {
+        sys_id: '1'.repeat(32), table: 'sys_dictionary',
+        fields: { name: TABLE, element: '', internal_type: 'collection' },
+      },
+    },
+  });
+  const duplicateOut = path.join(duplicate, 'duplicate.zip');
+  await assert.rejects(appSubcommand('build').run({ dir: duplicate, out: duplicateOut, backend: 'package' }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('collides')
+      && line.includes(`sys_dictionary_${TABLE}_null`)), JSON.stringify(error.errors));
+    return true;
+  });
+  assert.equal(fs.existsSync(duplicateOut), false, 'the refused build writes no artifact');
 });
 
 // ── single-file records ──────────────────────────────────────────────────
