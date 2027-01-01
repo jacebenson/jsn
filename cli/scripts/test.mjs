@@ -1,11 +1,11 @@
 import fs from 'node:fs';
+import { testSummary } from './test-summary.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const TEST_BUDGET = 1000;
 
 // Ambient state a developer's shell can carry into the suite. Tests that want one
 // of these set it explicitly, so inheriting one only makes a result depend on the
@@ -138,24 +138,11 @@ function main() {
     });
     if (result.error) throw result.error;
     let exitCode = result.status ?? 1;
-    let countError = null;
-    let tests = null;
     try {
-      const summary = JSON.parse(fs.readFileSync(countPath, 'utf8'));
-      if (Number.isInteger(summary.tests) && summary.tests > 0) tests = summary.tests;
-      else countError = summary.error || `invalid registered test count: ${JSON.stringify(summary.tests)}`;
+      console.log(testSummary(JSON.parse(fs.readFileSync(countPath, 'utf8'))));
     } catch (error) {
-      countError = `could not read runner summary ${countPath}: ${error.message}`;
-    }
-    if (tests === null) {
-      console.error(`Test count budget check failed: ${countError}`);
+      console.error(`Test summary check failed: ${error.message}`);
       exitCode = exitCode || 1;
-    } else {
-      console.log(`Offline registered tests: ${tests} / ${TEST_BUDGET}`);
-      if (tests > TEST_BUDGET) {
-        console.error(`Test count budget failed: ${tests} registered tests exceeds the ${TEST_BUDGET} ceiling. Prefer extending existing workflow coverage over adding tests.`);
-        exitCode = exitCode || 1;
-      }
     }
     process.exitCode = exitCode;
   } finally {

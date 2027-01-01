@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { runInNewContext } from 'node:vm';
 const { load } = createRequire(new URL('../../cli/package.json', import.meta.url))('js-yaml');
 import { observeScenario } from '../scripts/acceptance/execute.mjs';
 
@@ -13,6 +14,15 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 test('actual delivery gate accepts either delivered target, rejects neither and collisions', t => {
   if (process.platform === 'win32') { t.skip('actual bash gate runs on Linux'); return; }
   const w = load(fs.readFileSync(path.join(root, '.github/workflows/acceptance.yml'), 'utf8'));
+  // These expressions use the same boolean/string subset in Actions and JS.
+  // Intentional selection skips must skip delivery, but failed/cancelled
+  // selection must not hide a real missing-delivery failure.
+  for (const result of ['skipped', 'success', 'failure', 'cancelled']) {
+    const shouldRun = runInNewContext(w.jobs.delivery.if, {
+      always: () => true, needs: { selection: { result } },
+    });
+    assert.equal(shouldRun, result !== 'skipped', `selection=${result}`);
+  }
   const script = w.jobs.delivery.steps[0].run;
   const run = env => spawnSync('bash', ['-eo', 'pipefail', '-c', script], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
   const key1 = `acceptance_${'1'.repeat(32)}`, key2 = `acceptance_${'2'.repeat(32)}`;

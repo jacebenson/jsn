@@ -85,7 +85,9 @@ jobs:
   delivery:
     name: Acceptance delivery gate, not scenario pass gate
     needs: [selection, vendor-1, vendor-2, pdi]
-    if: always()
+    # Release-version pushes intentionally skip selection and all targets.
+    # Still enforce delivery when selection or any target fails/cancels.
+    if: always() && needs.selection.result != 'skipped'
     runs-on: ubuntu-latest
     steps:
       - name: Require one verified execution and unique delivered run keys

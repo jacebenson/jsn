@@ -24,10 +24,10 @@
 // a change. A scope already owned by a different application sys_id is a
 // problem, because the installer refuses to register a pre-created scope.
 
-import { validatePackageTarget, packageAppSysId, packagedDeletes, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
+import { appRowOf, validatePackageTarget, packageAppSysId, packagedDeletes, packagedRecords, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
-import { checkRecordsAgainstSchema, readInstanceSchema } from './app-schema.js';
-import { fieldDifference, rawText, readInstalledRowStrict } from './app-deploy.js';
+import { checkRecordsAgainstSchema, readInstanceSchema, newTableErrors } from './app-schema.js';
+import { fieldDifference, rawText, readbackColumn, readInstalledRowStrict, skippedDemoRecord, unreadReason } from './app-deploy.js';
 import { projectRecords } from './app-install-unit.js';
 
 // One page of Table API rows. The unmanaged scan asks only for sys_id, so this
@@ -50,7 +50,7 @@ export function managedTables(project) {
   // be invisible to the unmanaged report — the one place a delete must never
   // come from.
   return [...new Set([
-    ...projectRecords(project).map(record => record.table),
+    ...packagedRecords(project).map(record => record.table),
     ...packagedDeletes(project).map(tombstone => tombstone.table),
   ])].sort();
 }
@@ -68,11 +68,13 @@ function comparedFields(fields) {
  * @param {Set<string>|null} present — columns the table returned, or null to
  *   compare every field (the sys_app read mirrors the deploy's readback)
  */
-function rowDifferences(fields, row, present) {
+function rowDifferences(fields, row, present, table = '', schema = null) {
   const differences = [];
+  const columns = schema?.tables?.[table];
   for (const field of comparedFields(fields)) {
-    if (present && !present.has(field.name)) continue;
-    const difference = fieldDifference(field, row[field.name]);
+    if (present && !present.has(readbackColumn(field))) continue;
+    const type = columns && Object.hasOwn(columns, field.name) ? columns[field.name]?.type : '';
+    const difference = fieldDifference(type ? { ...field, type } : field, row[readbackColumn(field)]);
     if (difference) differences.push({ field: field.name, ...difference });
   }
   return differences;
@@ -147,6 +149,8 @@ async function checkPlanFields({ sdk, project, schema }) {
     const dictionary = schema ?? await readInstanceSchema(sdk, [...new Set(projectRecords(project).map(record => record.table))].sort());
     const outcome = checkRecordsAgainstSchema(project, dictionary);
     const problems = [...outcome.errors];
+    // A failed table read is a problem of its own: it says nothing about the fields just checked.
+    try { problems.push(...await newTableErrors(sdk, project)); } catch (error) { problems.push(oneLine(error?.message) || String(error)); }
     for (const entry of outcome.unchecked) {
       problems.push(`${entry.file}: no columns were read for table "${entry.table}", so this record was not checked`);
     }
@@ -162,6 +166,7 @@ async function checkPlanFields({ sdk, project, schema }) {
     return {
       problems,
       newTables,
+      dictionary: outcome.schema ?? dictionary,
       report: {
         checked: true,
         source: schema ? 'file' : 'instance',
@@ -173,17 +178,21 @@ async function checkPlanFields({ sdk, project, schema }) {
     };
   } catch (error) {
     const reason = oneLine(error?.message) || String(error);
-    return { problems: [`record fields could not be checked: ${reason}`], newTables: new Set(), report: { checked: false, error: reason } };
+    return { problems: [`record fields could not be checked: ${reason}`], newTables: new Set(), dictionary: null, report: { checked: false, error: reason } };
   }
 }
 
 /**
  * Preview an install without performing one.
  *
- * @param {{sdk: object, project: object, schema?: object|null}} input — project from readAppProject()
+ * A `demo` record is not compared unless `demoData` is true, because the
+ * install does not apply that folder without `--demo-data`; it is named under
+ * `skipped_records` so the preview stays honest about what it left out.
+ *
+ * @param {{sdk: object, project: object, schema?: object|null, demoData?: boolean}} input — project from readAppProject()
  * @returns {Promise<object>} the plan report (no timestamps, stable ordering)
  */
-export async function planAppPackage({ sdk, project, schema = null }) {
+export async function planAppPackage({ sdk, project, schema = null, demoData = false }) {
   // A project that cannot be packaged must not produce a plan: the preview is
   // of what a deploy would upload, and a deploy would refuse this project. That
   // includes a committed tombstone: the package installer ignores
@@ -201,17 +210,20 @@ export async function planAppPackage({ sdk, project, schema = null }) {
   const unmanaged = [];
   const unscanned = [];
   const unverified = [];
+  const skippedRecords = [];
   let unchanged = 0;
 
   const scopeFields = scopeVerificationFields(project);
   const appRead = await readAppRows(sdk, project, scopeFields);
   const appRows = appRead.rows ?? [];
   let appRecord = 'unreadable';
+  const appFile = appRowOf(project)?.file ?? 'app.js';
 
   // The deploy refuses a field the target table does not have, so the preview
   // checks it too. A plan that says "ready" followed by a deploy that says
   // "not a column" is a lie about what would happen. Both reads are read-only.
   const fieldCheck = await checkPlanFields({ sdk, project, schema });
+  const dictionary = fieldCheck.dictionary ?? null;
   problems.push(...fieldCheck.problems);
 
   if (appRead.error) {
@@ -220,7 +232,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
       + 'whether the scope already exists or would be added.');
   } else if (appRows.length === 0) {
     appRecord = 'add';
-    adds.push({ table: 'sys_app', sys_id: appSysId, file: 'app.js' });
+    adds.push({ table: 'sys_app', sys_id: appSysId, file: appFile });
   } else if (appRows.length > 1) {
     appRecord = 'conflict';
     problems.push(`sys_app: the instance returned ${appRows.length} rows for scope ${app.scope}; an install requires exactly one`);
@@ -230,10 +242,10 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     problems.push(`sys_app: scope ${app.scope} on the instance belongs to app ${owner}, not the package's ${appSysId}. `
       + 'The installer refuses a scope that already exists, so this deploy would fail.');
   } else {
-    const differences = rowDifferences(scopeFields, appRows[0], null);
+    const differences = rowDifferences(scopeFields, appRows[0], null, 'sys_app', dictionary);
     if (differences.length) {
       appRecord = 'change';
-      changes.push({ table: 'sys_app', sys_id: appSysId, file: 'app.js', fields: differences });
+      changes.push({ table: 'sys_app', sys_id: appSysId, file: appFile, fields: differences });
     } else {
       appRecord = 'unchanged';
       unchanged += 1;
@@ -247,7 +259,11 @@ export async function planAppPackage({ sdk, project, schema = null }) {
   // A label row the platform made under its own sys_id is this package's row,
   // matched by its key exactly as the deploy's readback matches it.
   const keyed = [];
-  for (const record of projectRecords(project)) {
+  for (const record of packagedRecords(project)) {
+    if (record.install === 'demo' && demoData !== true) {
+      skippedRecords.push(skippedDemoRecord(record));
+      continue;
+    }
     if (packageTables.has(record.table)) {
       adds.push({ table: record.table, sys_id: record.sys_id, file: record.file });
       continue;
@@ -257,7 +273,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     try {
       // Strict, as the tombstone read is: an unreadable row must not present
       // itself as an absent one, which the plan would report as an add.
-      read = await readInstalledRowStrict(sdk, record, all.map(field => field.name));
+      read = await readInstalledRowStrict(sdk, record, all.map(readbackColumn));
     } catch (error) {
       const reason = oneLine(error?.message) || String(error);
       problems.push(`${record.table}/${record.sys_id}: the instance's row could not be read (${reason}), `
@@ -280,8 +296,8 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     // cannot be compared, exactly as the deploy's readback reports it: never
     // silently drop it, and never call it a change.
     for (const field of fields) {
-      if (field.verify !== false && !read.present.has(field.name)) {
-        unverified.push(`${record.table}/${record.sys_id} ${field.name}: not a column on this table`);
+      if (field.verify !== false && !read.present.has(readbackColumn(field))) {
+        unverified.push(`${record.table}/${record.sys_id} ${field.name}: ${unreadReason(field)}`);
       }
     }
     // A packaged id that already belongs to another application is not a
@@ -294,12 +310,12 @@ export async function planAppPackage({ sdk, project, schema = null }) {
         : `${record.table}/${record.sys_id} belongs to scope ${storedScope} on the instance; `
           + `installing this package would move it into ${app.scope}.`);
     }
-    const differences = rowDifferences(fields, row, read.present);
+    const differences = rowDifferences(fields, row, read.present, record.table, dictionary);
     if (differences.length) changes.push({ table: record.table, sys_id: record.sys_id, file: record.file, fields: differences });
     else unchanged += 1;
   }
 
-  const packaged = new Set([...projectRecords(project).map(record => `${record.table}/${record.sys_id}`), ...keyed]);
+  const packaged = new Set([...packagedRecords(project).map(record => `${record.table}/${record.sys_id}`), ...keyed]);
 
   // No delete ever comes from the preview: the build above already refused a
   // project carrying one, because the package installer ignores action="DELETE"
@@ -349,6 +365,8 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     // Fields carried in the payload that the target tables do not expose: the
     // plan cannot compare them and says so, as the deploy's readback does.
     unverified_fields: unverified,
+    // Demo rows the install would skip without --demo-data: named, never counted as compared.
+    skipped_records: skippedRecords,
     problems,
     // What the field check covered before an install would be attempted, in the
     // same shape the deploy reports after its own check.
@@ -404,11 +422,19 @@ export function planSummary(plan, instance) {
     lines.push(`  fields the instance does not expose (${plan.unverified_fields.length}):`);
     for (const line of plan.unverified_fields) lines.push(`    ${line}`);
   }
+  if (plan.skipped_records?.length) {
+    lines.push(`  records skipped for demo data (${plan.skipped_records.length}):`);
+    for (const line of plan.skipped_records) lines.push(`    ${line}`);
+  }
   if (plan.schema) lines.push(schemaCheckLine(plan.schema));
   for (const problem of plan.problems) lines.push(`  problem: ${problem}`);
   lines.push(plan.adds.length || plan.changes.length || plan.deletes.length || plan.unmanaged.length
     ? 'Nothing was written.'
-    : 'No changes: the instance holds exactly what this package carries.');
+    : plan.unverified_fields.length
+      ? 'No changes in the fields compared; the fields above could not be compared.'
+      : plan.skipped_records?.length
+        ? 'No changes in the records compared; demo records were skipped because --demo-data was not passed.'
+        : 'No changes: the instance holds exactly what this package carries.');
   return lines.join('\n');
 }
 
