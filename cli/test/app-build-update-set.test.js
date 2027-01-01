@@ -1033,7 +1033,7 @@ test('an unknown backend is refused explicitly, never silently downgraded to upd
   }
 });
 
-test('jsn app build is registered local-only and is not a mutation', async () => {
+test('jsn app build is registered local-only, and a deploy uploads only a scope the instance may author', async (t) => {
   const { buildCLI } = await import('../src/cli.js');
   const { collectCapabilities, noInstanceCommands, mutationPaths } = await import('../src/capabilities.js');
   const { isMutationCommand } = await import('../src/mutations.js');
@@ -1051,6 +1051,51 @@ test('jsn app build is registered local-only and is not a mutation', async () =>
   assert.equal(isMutationCommand({ _: ['app', 'remove'], target: 'sys_script_include/x' }), false);
   assert.equal(isMutationCommand({ _: ['app', 'add'], table: 'sys_script_include' }), false);
   assert.equal(isMutationCommand({ _: ['app', 'deploy'] }), true);
+
+  // The instance's own code is 111. x_1_demo installs only where the vendor codes the instance may author name "1".
+  const { deployAppPackage } = await import('../src/app-deploy.js');
+  const project = buildFixtureProject(t);
+  const schema = { tables: Object.fromEntries(project.records.map(record => [record.table,
+    Object.fromEntries([...Object.keys(record.fields), ...Object.keys(record.code ?? {})].map(column => [column, { type: 'string' }]))])) };
+  const deploy = async ({ companyKeys, rows, prefix = 'x_111_' } = {}) => {
+    const requests = [];
+    const sdk = {
+      baseURL: 'https://test.service-now.com',
+      _warmSession: async () => '',
+      list: async (table) => {
+        if (table !== 'sys_properties') return [];
+        if (companyKeys === null) throw new Error('403');
+        if (rows !== undefined) return rows;
+        return [{ name: 'sn_appauthor.all_company_keys', value: companyKeys }];
+      },
+      rawRequest: async (url, { method }) => {
+        requests.push(`${method} ${url}`);
+        if (url.endsWith('/vendorprefix')) return JSON.stringify({ result: prefix });
+        return method === 'GET' ? '<form action="/sys_upload.do"><input name="sysparm_ck" value="token"><input name="attachFile"></form>' : '';
+      },
+    };
+    const error = await deployAppPackage({ sdk, project, built: { zip: Buffer.from('zip') }, schema }).catch(thrown => thrown);
+    return { error: error.message, uploads: requests.slice(1), upload: requests.find(request => request.startsWith('POST')) };
+  };
+  // The property is a literal comma-separated list such as "111,ent"; missing,
+  // unreadable and malformed answers authorize nothing.
+  const refused = [
+    ['an unlisted code', { companyKeys: '111,11' }],
+    ['a whitespace-padded token', { companyKeys: '111, 1' }],
+    ['an empty value', { companyKeys: '' }],
+    ['a non-string value', { companyKeys: 1 }],
+    ['a missing property', { rows: [] }],
+    ['an unreadable property', { companyKeys: null }],
+    ['a malformed response envelope', { rows: { result: [{ name: 'sn_appauthor.all_company_keys', value: '1' }] } }],
+  ];
+  for (const [label, input] of refused) {
+    const { error, uploads } = await deploy(input);
+    assert.match(error, /uses vendor prefix "1".*"1" is not among the vendor codes read from sn_appauthor\.all_company_keys/, label);
+    assert.deepEqual(uploads, [], `${label}: a refused scope never reaches the upload form`);
+  }
+  // The platform registers scopes under its own code only, so a listed scope uploads without asking for that.
+  assert.match((await deploy({ companyKeys: '111,1' })).upload, /sn_appclient_upload_processor\.do\?(?!.*sysparm_register_scope)/);
+  assert.match((await deploy({ companyKeys: '1', prefix: 'x_1_' })).upload, /sn_appclient_upload_processor\.do\?.*sysparm_register_scope=true/);
 });
 
 test('the set identity follows the content, so a changed build is a new set', (t) => {

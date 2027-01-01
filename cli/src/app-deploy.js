@@ -158,10 +158,10 @@ function notInstalled(message, hint, cause = null) {
  * Every rejection here happens before the platform has been asked to install
  * anything, so the message can say so plainly.
  *
- * @param {{sdk: object, project: object, zip: Buffer, demoData?: boolean}} input
+ * @param {{sdk: object, project: object, zip: Buffer, demoData?: boolean, foreign?: boolean}} input `foreign`: the scope is under another vendor's code
  * @returns {Promise<{tracker: string}>}
  */
-async function startInstall({ sdk, project, zip, demoData = false }) {
+async function startInstall({ sdk, project, zip, demoData = false, foreign = false }) {
   const app = project.app;
   const cookies = await sdk._warmSession();
 
@@ -183,8 +183,9 @@ async function startInstall({ sdk, project, zip, demoData = false }) {
     sysparm_limit: '1',
     sysparm_display_value: 'false',
   }));
-  // `global` always exists and is never registered by an install.
-  const registerScope = app.scope !== 'global' && !(Array.isArray(scopeRows) && scopeRows.length > 0);
+  // `global` always exists and is never registered by an install. The platform registers scopes under its own vendor code
+  // only; asked for another it fails the install with "Unable to register scope", and unasked it installs the app.
+  const registerScope = !foreign && app.scope !== 'global' && !(Array.isArray(scopeRows) && scopeRows.length > 0);
 
   const params = uploadQueryParams({ app, registerScope });
   const endpoint = `${sdk.baseURL}${UPLOAD_PROCESSOR}?${params.toString()}`;
@@ -1006,19 +1007,46 @@ export async function readVendorPrefix(sdk) {
   }
 }
 
+/** The property that lists every vendor code the instance may author, comma-separated. */
+export const COMPANY_KEYS_PROPERTY = 'sn_appauthor.all_company_keys';
+
+/** Parse the property's literal comma-separated list; anything else authorizes no code. */
+function parseCompanyKeys(row) {
+  if (!row || typeof row !== 'object' || row.name !== COMPANY_KEYS_PROPERTY) return [];
+  if (typeof row.value !== 'string' || row.value === '') return [];
+  const keys = row.value.split(',');
+  return keys.every(key => key && key === key.trim()) ? keys : [];
+}
+
+/** The vendor codes the instance may author besides its own, [] when the property is absent, malformed or cannot be read. */
+async function readCompanyKeys(sdk) {
+  try {
+    const rows = await sdk.list('sys_properties', new URLSearchParams({
+      sysparm_query: `name=${COMPANY_KEYS_PROPERTY}`,
+      sysparm_fields: 'name,value',
+      sysparm_limit: '1',
+      sysparm_display_value: 'false',
+    }));
+    return Array.isArray(rows) && rows.length === 1 ? parseCompanyKeys(rows[0]) : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Refuse a scoped package whose scope prefix is not this instance's.
+ * Refuse a scoped package whose scope prefix the instance does not accept.
  *
- * @param {{app: object, prefix: string}} input
+ * @param {{app: object, prefix: string, companyKeys?: string[]}} input
  * @returns {string} the refusal, or '' when the package may install
  */
-export function foreignScopeRefusal({ app, prefix }) {
+export function foreignScopeRefusal({ app, prefix, companyKeys = [] }) {
   const scope = String(app?.scope ?? '');
   if (!prefix || scope === 'global') return '';
   const own = scopeVendorPrefix(scope);
-  if (!own || own === prefix) return '';
+  const allowed = Array.isArray(companyKeys) ? companyKeys : [];
+  if (!own || own === prefix || allowed.includes(own)) return '';
   return `The application scope "${scope}" uses vendor prefix "${own}", but this instance only accepts `
-    + `scoped applications under "x_${prefix}_...". A package with a foreign prefix is not a custom `
+    + `scoped applications under "x_${prefix}_..." and "${own}" is not among the vendor codes read from ${COMPANY_KEYS_PROPERTY}. A package with a foreign prefix is not a custom `
     + 'application to this instance: the installer answers "Unable to install third party application" '
     + 'and installs nothing. Rename the scope (app.js app.scope, and the app sys_id stays a new '
     + 'application) or deploy to an instance whose vendor prefix is the one the scope claims.';
@@ -1135,10 +1163,11 @@ export async function deployAppPackage({
   // is installed as a third-party package and fails with no useful message, so
   // this is checked before the first request.
   const vendorPrefix = await readVendorPrefix(sdk);
-  const refused = foreignScopeRefusal({ app, prefix: vendorPrefix });
+  const foreign = foreignScopeRefusal({ app, prefix: vendorPrefix }) !== '';
+  const refused = foreign && foreignScopeRefusal({ app, prefix: vendorPrefix, companyKeys: await readCompanyKeys(sdk) });
   if (refused) throw new AppError(CodeUsage, refused, 'Nothing was uploaded and nothing was written.');
 
-  const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData });
+  const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData, foreign });
   const progress = await awaitInstall(sdk, tracker, trackerOpts);
 
   const verification = await verifyInstall({ sdk, project, before: beforeDeletes, schema: outcome.schema });
