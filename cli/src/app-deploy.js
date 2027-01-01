@@ -42,7 +42,7 @@ import {
 } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
 import { projectRecords } from './app-install-unit.js';
-import { checkRecordsAgainstSchema, readInstanceSchema, uncheckedRecordsError } from './app-schema.js';
+import { absentTables, checkRecordsAgainstSchema, newTableErrors, readInstanceSchema, uncheckedRecordsError } from './app-schema.js';
 import { isSuccessfulProgress, waitForCicdProgress } from './update-set-apply.js';
 import { publishFlows } from './flow-publish.js';
 import { parseUploadFormCSRF } from './sdk.js';
@@ -614,6 +614,10 @@ export async function verifyInstall({ sdk, project, before = null }) {
     }
   }
 
+  // A table record can land without its table, so each table is asked for by name.
+  const tableNames = projectRecords(project).filter(record => record.table === 'sys_db_object').map(record => rawText(record.fields?.name).trim()).filter(Boolean);
+  for (const table of await absentTables(sdk, tableNames)) mismatches.push(`sys_db_object ${table}: its record is there, but the instance has no table of that name`);
+
   // A delete is proved by the row being gone after the install *and* having
   // been there before it; checkDeletes owns that judgement.
   const deleteChecks = await checkDeletes({ sdk, project, before });
@@ -1042,6 +1046,8 @@ export async function deployAppPackage({
   // A record whose table returned no columns was never checked. Uploading it
   // would repeat the original silent-drop bug, so a deploy fails closed.
   if (outcome.unchecked.length) throw uncheckedRecordsError(outcome.unchecked);
+  const uncreated = await newTableErrors(sdk, project);
+  if (uncreated.length) throw errInvalidProject(uncreated);
   const schemaChecks = {
     checked: true,
     source: schema ? 'file' : 'instance',

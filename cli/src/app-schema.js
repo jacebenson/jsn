@@ -39,10 +39,12 @@
 // inheritance) and sys_dictionary.
 
 import fs from 'node:fs';
-import { AppError, errUsage } from './errors.js';
+import { AppError, CodeAPI, errUsage } from './errors.js';
+import { quoteShellArg } from './helpers.js';
 import { projectRecords } from './app-install-unit.js';
 import { PROJECT_ERROR_CODE } from './app-project.js';
 import { loadHierarchy } from './table-behavior.js';
+import { absent } from './discovery-core.js';
 
 export const SCHEMA_VERSION = 1;
 export const SCHEMA_SOURCE = 'sys_dictionary';
@@ -451,6 +453,51 @@ export function packageTablesFor(records) {
     };
   }
   return derived;
+}
+
+/**
+ * The tables the project writes a sys_db_object record for without the table's
+ * own dictionary row (no `element`, type `collection`). The platform makes a new
+ * table from that row: without it the table record and its columns land, and the
+ * table itself is never made.
+ *
+ * @param {object} project
+ * @returns {Array<{file: string, table: string}>}
+ */
+export function tablesWithoutOwnRow(project) {
+  const records = projectRecords(project);
+  const named = (table, test) => records.filter(record => record.table === table && test(record.fields ?? {}))
+    .map(record => ({ file: record.file, table: String(record.fields?.name ?? '').trim() })).filter(entry => entry.table);
+  const own = new Set(named('sys_dictionary', fields => !String(fields.element ?? '').trim() && fields.internal_type === 'collection').map(entry => entry.table));
+  return named('sys_db_object', () => true).filter(entry => !own.has(entry.table));
+}
+
+const ownRowCommand = (project, table) => `jsn app add sys_dictionary --dir ${quoteShellArg(project.root)} -f name=${table} -f internal_type=collection`;
+
+/** What a build that does not refuse can say: offline it cannot tell a new table from a change to one the instance has. */
+export const ownRowWarnings = project => tablesWithoutOwnRow(project).map(({ file, table }) => `${file}: no sys_dictionary record for the table ${table} itself. `
+  + `If ${table} is new on the target, it may not be created without one: ${ownRowCommand(project, table)}`);
+
+/** Of these tables, the ones the instance does not have. A table it refuses to show is there: an unknown name is answered first. */
+export async function absentTables(sdk, tables) {
+  const missing = [];
+  for (const table of new Set(tables)) {
+    try {
+      await sdk.listStrict(table, new URLSearchParams({ sysparm_fields: 'sys_id', sysparm_limit: '1' }));
+    } catch (error) {
+      if (absent(error)) missing.push(table);
+      else if (error?.status !== 403) throw new AppError(CodeAPI, `Could not tell whether the instance has the table ${table}: ${String(error?.message || error).split('\n')[0].trim()}`, '', Number(error?.status) || 0, error);
+    }
+  }
+  return missing;
+}
+
+/** One error for each new table this project would install without creating. Reads the instance only for a table with no row of its own. */
+export async function newTableErrors(sdk, project) {
+  const entries = tablesWithoutOwnRow(project);
+  const missing = new Set(await absentTables(sdk, entries.map(entry => entry.table)));
+  return entries.filter(entry => missing.has(entry.table)).map(({ file, table }) => `${file}: the instance has no table ${table}, `
+    + `and the project has no sys_dictionary record for the table itself, so installing it would not create the table. Add one: ${ownRowCommand(project, table)}`);
 }
 
 /**
