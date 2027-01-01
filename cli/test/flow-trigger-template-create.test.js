@@ -11,7 +11,7 @@ import { contextArgs, contextResponse, contextSet } from './helpers/intended-con
 import { credentialFixtureArgs } from './helpers/fake-keyring.js';
 import { actionTypeId, flowDesignerServer, flowWrites, readCondition, sysId } from './helpers/flow-designer-server.js';
 import { resolvePillBinding } from '../src/flow-create.js';
-import { formatFlowWhy } from '../src/flow-why.js';
+import { flowWhy, formatFlowWhy } from '../src/flow-why.js';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
@@ -709,11 +709,15 @@ test('flows update accepts what flows export prints, writes nothing when it is u
   assert.ok(!(await status('--styled')).includes('flows publish'));
   subflow.status = 'draft';
   const draft = JSON.parse(await status('--json'));
-  const detail = `snapshot ${subflow.snapshot.sys_id} is the published version, but the saved flow is a draft -- its later changes are not live until it is published`;
+  const detail = `snapshot ${subflow.snapshot.sys_id} is the published version, but the saved flow is a draft -- any later changes are not live until it is published`;
   assert.deepEqual([draft.data.ok, draft.data.checks[0]], [true, { name: 'Published', ok: true, warning: true, detail }]);
   const shown = await status('--styled');
   assert.ok(shown.includes(`⚠️ Find owner (subflow)\n  ⚠️ Published: ${detail}\n`) && shown.includes(`jsn flows publish ${subflow.id}`), shown);
-  assert.ok(formatFlowWhy({ flow: {}, record: {}, state: draft.data, condition: {}, executions: {}, verdict: '', reasons: [] }).includes(`    ⚠️ Published: ${detail}\n`));
+  const rows = { sys_hub_flow: [{ sys_id: subflow.id, name: 'Find owner', type: 'subflow', active: 'true', status: 'draft', version: '2', master_snapshot: subflow.snapshot.sys_id }], sys_db_object: [{ sys_id: 'd'.repeat(32), name: 'incident' }], incident: [{ sys_id: 'e'.repeat(32) }] };
+  const list = async table => rows[table] || [];
+  const why = await flowWhy({ list, listStrict: list, aggregateCount: async () => 0 }, { flowIdentifier: subflow.id, recordTable: 'incident', recordIdentifier: 'e'.repeat(32) });
+  assert.deepEqual([why.verdict, why.reasons[0]], ['undetermined', `Published: ${detail}; the trigger and condition checked here are the draft's`]);
+  assert.ok(formatFlowWhy(why).includes(`    ⚠️ Published: ${detail}\n`));
   flow.flowLogicInstances.pop();
   const corrected = await publish(flow.id);
   assert.deepEqual([corrected.code, corrected.writes], [0, ['snapshot', 'create_version']], corrected.text);

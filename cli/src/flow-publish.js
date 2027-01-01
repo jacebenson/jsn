@@ -272,14 +272,14 @@ export async function flowStatus(sdk, sysID, { flow: read, trigger } = {}) {
   const type = str(flow, 'type');
   const checks = [];
 
-  // Saving a published flow makes its row a draft while the published snapshot keeps running: the flow still runs, without its later changes.
+  // Saving a published flow makes its row a draft while the published snapshot keeps running: an active flow still runs, without any later changes.
   const snapshot = str(flow, 'master_snapshot');
   const changed = Boolean(snapshot) && str(flow, 'status').toLowerCase() === 'draft';
   checks.push({
     name: 'Published',
     ok: Boolean(snapshot),
     ...(changed ? { warning: true } : {}),
-    detail: changed ? `snapshot ${snapshot} is the published version, but the saved flow is a draft -- its later changes are not live until it is published`
+    detail: changed ? `snapshot ${snapshot} is the published version, but the saved flow is a draft -- any later changes are not live until it is published`
       : snapshot ? `snapshot ${snapshot}` : 'never published -- the flow is inert',
   });
 
