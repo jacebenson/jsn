@@ -212,10 +212,11 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
   // already refuses an unknown child table; this is the build's own refusal for
   // a project object that did not come from the reader. Naming both tables is
   // the actionable part: a new table needs an explicit placement decision.
-  for (const record of project?.records ?? []) {
+  for (const record of projectRecords(project)) {
+    const at = record.child ? `${record.file} (child ${record.table}/${record.sys_id})` : record.file;
     for (const child of record.children ?? []) {
       if (childPlacement(record.table, child.table) === null) {
-        errors.push(`${record.file}: child table "${child.table}" is not a known child of "${record.table}"`);
+        errors.push(`${at}: child table "${child.table}" is not a known child of "${record.table}"`);
       }
     }
   }
