@@ -33,6 +33,7 @@ import { cleanupFile } from '../src/app-cleanup.js';
 import { appCmd } from '../src/commands/app.js';
 import { deployAppPackage, fieldDifference, verifyInstall } from '../src/app-deploy.js';
 import { planAppPackage } from '../src/app-plan.js';
+import { quoteShellArg } from '../src/helpers.js';
 import { createYamlWorkflowMock } from './helpers/yaml-workflow-mock.js';
 import {
   writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SIMPLE_RULE, SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_JS,
@@ -1807,7 +1808,7 @@ test('an app.js version that differs from the sys_app record, and a new table wi
     };
   };
   const refusal = ({ root: dir }) => `records/sys_db_object/loan.json: the instance has no table ${TABLE}, and the project has no sys_dictionary record for the table itself, `
-    + `so installing it would not create the table. Add one: jsn app add sys_dictionary --dir ${dir} -f name=${TABLE} -f internal_type=collection`;
+    + `so installing it would not create the table. Add one: jsn app add sys_dictionary --dir ${quoteShellArg(dir)} -f name=${TABLE} -f internal_type=collection`;
   const read = records => readAppProject(project(records));
   const deploy = (sdk, records, loaded = read(records)) => deployAppPackage({ sdk, project: loaded, schema });
   const bare = read(without);
@@ -1845,7 +1846,7 @@ test('an app.js version that differs from the sys_app record, and a new table wi
     const build = dir => appSubcommand('build').run({ dir, out: path.join(root, `app-${backend}`) });
     const dir = project(without, backend);
     const warning = `records/sys_db_object/loan.json: no sys_dictionary record for the table ${TABLE} itself. `
-      + `If ${TABLE} is new on the target, it may not be created without one: jsn app add sys_dictionary --dir ${dir} -f name=${TABLE} -f internal_type=collection`;
+      + `If ${TABLE} is new on the target, it may not be created without one: jsn app add sys_dictionary --dir ${quoteShellArg(dir)} -f name=${TABLE} -f internal_type=collection`;
     assert.deepEqual(about(await build(dir)), [warning], backend);
     assert.deepEqual(about(await build(project(complete, backend))), [], backend);
     if (backend === 'update-set') assert.deepEqual(about(await check(dir, instance(400))), [warning], 'checked update set');
