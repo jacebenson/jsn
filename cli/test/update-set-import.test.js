@@ -30,6 +30,24 @@ test('XML inspection decodes fields, reports inert delete payloads, and handles 
     { table: 'sys_translated_text', action: 'delete_multiple', count: 1 },
     { table: 'sys_documentation', action: 'platform_default', count: 1 },
   ]);
+  // A list's own rows and the rows it clears sit inside an element that names the list.
+  const withPayload = payload => xml.replace(/<payload>.*?<\/payload>/s, `<payload><![CDATA[${payload}]]></payload>`);
+  const wrappedList = (inner, view = '') => withPayload(`<record_update><sys_ui_list table="task" parent="" relationship="" sys_domain="global" view="${view}">${inner}</sys_ui_list></record_update>`);
+  const primary = (fields = '') => `<sys_ui_list action="DELETE"><sys_id>${memberID}</sys_id>${fields}</sys_ui_list>`;
+  const validList = wrappedList(`<sys_ui_list_element action="delete_multiple"/><sys_ui_list action="DELETE"><sys_id>${memberID}</sys_id><name>task</name></sys_ui_list>`);
+  const validInspection = inspectUpdateSetXML(validList);
+  assert.deepEqual(validInspection.summary, [{ table: 'sys_ui_list', action: 'DELETE', count: 1 }]);
+  assert.deepEqual(validInspection.payload_operations, [
+    { table: 'sys_ui_list_element', action: 'delete_multiple', count: 1 },
+    { table: 'sys_ui_list', action: 'DELETE', count: 1 },
+  ]);
+  for (const bad of [
+    wrappedList(`<sys_ui_list action="INSERT_OR_UPDATE"><sys_id>${memberID}</sys_id><name>task</name></sys_ui_list>`),
+    wrappedList(`<sys_ui_list action="DELETE"><sys_id>${memberID}</sys_id><name>incident</name></sys_ui_list>`),
+    wrappedList(`<sys_user action="DELETE"><sys_id>${memberID}</sys_id></sys_user>${primary('<name>task</name>')}`),
+    wrappedList(`${primary('<name>task</name>')}${primary('<name>task</name>')}`),
+    wrappedList(`<sys_ui_list_element action="delete_multiple"/>`),
+  ]) assert.throws(() => inspectUpdateSetXML(bad), /payload|wrapper|action|table/i);
 });
 for (const [name, transform] of [
   ['malformed XML', s => s.slice(0, -5)],
@@ -93,6 +111,16 @@ test('dry-run works with no configured profile and does not contact an invalid i
   });
   assert.equal(run.status, 0, run.stderr + run.stdout);
   assert.equal(JSON.parse(run.stdout).data.dry_run, true);
+  // A wrapped list whose inner action disagrees with the member action is refused at the CLI boundary, before any upload.
+  const bad = path.join(root, 'bad-list.xml');
+  fs.writeFileSync(bad, xml.replace(/<payload>.*?<\/payload>/s,
+    `<payload><![CDATA[<record_update><sys_ui_list table="task" parent="" relationship="" sys_domain="global" view=""><sys_ui_list action="INSERT_OR_UPDATE"><sys_id>${memberID}</sys_id><name>task</name></sys_ui_list></sys_ui_list></record_update>]]></payload>`));
+  const refused = spawnSync(process.execPath, ['bin/jsn.js', 'updatesets', 'import', bad, '--dry-run', '--json'], {
+    encoding: 'utf8', timeout: 10000,
+    env: { ...process.env, XDG_CONFIG_HOME: root, SERVICENOW_INSTANCE_URL: 'http://127.0.0.1:1', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' },
+  });
+  assert.notEqual(refused.status, 0, refused.stdout + refused.stderr);
+  assert.match(refused.stdout + refused.stderr, /action/i);
 });
 
 function sdkFixture({ existing = false, mismatch = false, postError = false } = {}) {

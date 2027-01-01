@@ -1,19 +1,20 @@
 // Writes one machine-readable summary line after Node's test runner finishes.
-// Used by scripts/test.mjs so the offline test budget is based on tests the
-// runner registered and ran, not on a source-text estimate.
+// Used by scripts/test.mjs to validate outcomes and report measurements.
 export default async function* countReporter(source) {
   let summary = null;
   for await (const event of source) {
-    if (event.type === 'test:summary' && !event.data.file && event.data.counts) summary = event.data.counts;
+    if (event.type === 'test:summary' && !event.data.file && event.data.counts) summary = event.data;
   }
-  const tests = summary?.tests;
+  const counts = summary?.counts;
+  const tests = counts?.tests;
   yield `${JSON.stringify({
     tests: Number.isInteger(tests) ? tests : null,
-    pass: summary?.passed ?? null,
-    fail: summary?.failed ?? null,
-    skipped: summary?.skipped ?? null,
-    cancelled: summary?.cancelled ?? null,
-    todo: summary?.todo ?? null,
+    pass: counts?.passed ?? null,
+    fail: counts?.failed ?? null,
+    skipped: counts?.skipped ?? null,
+    cancelled: counts?.cancelled ?? null,
+    todo: counts?.todo ?? null,
+    duration_ms: summary?.duration_ms ?? null,
     error: Number.isInteger(tests) ? undefined : 'final test summary missing',
   })}\n`;
 }
