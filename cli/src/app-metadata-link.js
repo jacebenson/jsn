@@ -86,6 +86,10 @@ const METADATA_LINK_TABLES = Object.freeze({
   sys_dictionary: entry(METADATA,
     'Dictionary entries are application metadata; the platform tracks the row in sys_metadata and an upgrade reapplies it.',
     `${SDK_TABLES}/sys_dictionary.now.js: extends 'sys_metadata'`),
+  sys_index: entry(METADATA,
+    'Table indexes are application metadata; the platform makes the database index when the row lands.',
+    `${SDK_TABLES}/ has no sys_index.now.js in 4.14.3; sys_index extends Application File, and a live install and `
+      + 'upgrade made each index (ships as plain /update/sys_index_<sys_id>.xml metadata).'),
   sys_properties: entry(METADATA,
     'System properties are application metadata; the platform tracks the row in sys_metadata and an upgrade reapplies it.',
     `${SDK_TABLES}/sys_properties.now.js: extends 'sys_metadata'`),

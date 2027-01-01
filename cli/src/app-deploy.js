@@ -593,7 +593,8 @@ export async function verifyInstall({ sdk, project, before = null }) {
     const found = read.rows;
     if (found.length !== 1) {
       mismatches.push(`${record.table}/${record.sys_id}: expected exactly one record, the instance returned ${found.length}`
-        + (read.key ? ` (none by sys_id, ${found.length} for ${read.key})` : ''));
+        + (read.key ? ` (none by sys_id, ${found.length} for ${read.key})` : '')
+        + (record.table === 'sys_index' && !found.length ? `. The platform writes no record for an index ${record.fields?.logical_table_name} already has on ${record.fields?.col_name_string}; if it has one, only the record is missing` : ''));
       continue;
     }
     const differences = [];
