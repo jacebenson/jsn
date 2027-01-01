@@ -334,7 +334,7 @@ test('timestamps, ids and package file names are stable and ServiceNow-shaped, a
   );
 
   // The installer loads files by name and creates a table at the table's own dictionary row; a unique column that
-  // loads later gets no unique index (dev516729). The platform's name for that row sorts after every record id.
+  // loads later gets no unique index. The platform's name for that row sorts after every record id.
   const TABLE = 'x_1_demo_loan';
   const row = (digit, element) => ({ sys_id: digit.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, ...element } });
   const entries = buildAppPackage(readAppProject(writeAppProject(t, {
