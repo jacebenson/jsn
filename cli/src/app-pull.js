@@ -65,7 +65,7 @@ import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { AppError, errAPI, errUsage } from './errors.js';
 import { APP_PROJECT_VERSION, GZIP_JSON_FIELDS, isCleanupFile, isTombstoneFile, parseAppJs, readAppProject, tombstoneKey } from './app-project.js';
-import { extractRecordSource, topLevelDeclarations } from './app-record-js.js';
+import { extractRecordSource, recordSymbolName, topLevelDeclarations } from './app-record-js.js';
 import { childInheritedFields, childPlacement } from './app-install-unit.js';
 import { appJsText } from './app-init.js';
 import { assertSafeExactMatch } from './helpers.js';
@@ -119,6 +119,49 @@ export const SCRIPT_ELEMENTS = Object.freeze([
   'script', 'client_script', 'server_script', 'operation_script',
   'run_script', 'processing_script', 'action_script', 'condition_script',
 ]);
+
+// Script columns with a name of their own, by the table that declares them, for
+// a reader with no dictionary to ask (`app convert`).
+const SCRIPT_COLUMNS = Object.freeze({
+  catalog_ui_policy: ['script_false', 'script_true'],
+  item_option_new: ['post_insert_script', 'read_script', 'save_script'],
+  sc_cat_item: ['delivery_plan_script', 'entitlement_script'],
+  sc_cat_item_producer: ['delivery_plan_script', 'entitlement_script', 'post_insert_script', 'save_script'],
+  sc_category: ['entitlement_script'],
+  sp_instance: ['placeholder_dimensions_script'],
+  sp_rectangle_menu_item: ['record_script'],
+  sp_widget: ['link'],
+  sys_alias_templates: ['on_edit_script', 'post_process_script', 'pre_edit_script'],
+  sys_data_source: ['data_loader', 'parallel_loading_script', 'parsing_script'],
+  sys_dictionary: ['calculation'],
+  sys_extension_point: ['example'],
+  sys_module: ['content'],
+  sys_relationship: ['apply_to', 'insert_callback', 'query_from', 'query_with'],
+  sys_transform_entry: ['source_script'],
+  sys_ui_action: ['client_script_v2'],
+  sys_ui_context_menu: ['dynamic_actions_script', 'on_show_script'],
+  sys_ui_list_control: ['columns_condition', 'edit_condition', 'empty_condition', 'filter_condition', 'link_condition', 'new_condition'],
+  sys_ui_policy: ['script_false', 'script_true'],
+  sysevent_email_action: ['advanced_condition'],
+});
+
+// `sys_variable_value.value` is a string to the dictionary whatever it holds; these
+// platform step inputs make it a script: ATF Run Server Side Script, ATF Run UI
+// Test Script, and the Flow Designer Script step.
+const SCRIPT_VARIABLES = Object.freeze([
+  '989d9e235324220002c6435723dc3484', 'e216835dffdf3210f972ffffffffff53', '71aa7f6647032200b4fad7527c9a719b',
+]);
+
+/** True when a column holds a script, judged without its dictionary type. */
+export function isScriptColumn(table, element, variable) {
+  return SCRIPT_ELEMENTS.includes(element)
+    || (Object.hasOwn(SCRIPT_COLUMNS, table) && SCRIPT_COLUMNS[table].includes(element))
+    || isStepScript(table, element, variable);
+}
+
+function isStepScript(table, element, variable) {
+  return table === 'sys_variable_value' && element === 'value' && SCRIPT_VARIABLES.includes(variable);
+}
 
 const APP_FIELDS = 'sys_id,name,scope,version,short_description';
 const META_FIELDS = 'sys_id,sys_class_name,sys_update_name,sys_name';
@@ -554,8 +597,11 @@ export function splitRecordFields(table, values, types) {
     const key = `${table}.${element}`;
     if (defaults && defaults.get(key) === value) continue;
     const type = types.get(key);
-    const lift = type ? CODE_TYPES.includes(type) : SCRIPT_ELEMENTS.includes(element);
-    if (lift) {
+    const lift = type
+      ? CODE_TYPES.includes(type) || isStepScript(table, element, values.variable)
+      : isScriptColumn(table, element, values.variable);
+    // A blank script gets no file, so one that stands against a default stays a field.
+    if (lift && !(value === '' && types.filled?.has(key))) {
       // An empty script is a value, not an absence: the column exists on the
       // instance and holds nothing, so the record keeps it and the writers emit
       // an explicit empty element. Dropping it would make a script the pull
@@ -1099,28 +1145,35 @@ async function annotateFlowReferenceComments(sdk, records) {
  * A slug no other record in the table has, compared without case.
  *
  * macOS and Windows are case-insensitive, so `Room` and `room` are one file
- * there. A collision is resolved from the record's own sys_id, never from the
- * order records arrived in, so the same project is produced every time.
+ * there. A single-file record `foo.js` and a folder record `foo.js/` are also
+ * one path, so a stem ending `.js` also reserves its stem without that suffix
+ * and a stem reserves `<stem>.js`. A collision is resolved from the record's own
+ * sys_id, never from the order records arrived in, so the same project is
+ * produced every time.
  */
 function allocateSlug(taken, record) {
   const base = recordSlug(record);
   const key = value => value.toLowerCase();
-  if (!taken.has(key(base))) {
-    taken.add(key(base));
-    return base;
-  }
+  const clashes = (value) => {
+    const name = key(value);
+    return taken.has(name)
+      || taken.has(`${name}.js`)
+      || (name.endsWith('.js') && taken.has(name.slice(0, -'.js'.length)));
+  };
+  const allocate = (value) => {
+    if (clashes(value)) return false;
+    taken.add(key(value));
+    return true;
+  };
+  if (allocate(base)) return base;
   const short = `${base}-${record.sys_id.slice(0, 8)}`;
-  if (!taken.has(key(short))) {
-    taken.add(key(short));
-    return short;
-  }
+  if (allocate(short)) return short;
   const full = `${base}-${record.sys_id}`;
-  if (taken.has(key(full))) {
+  if (!allocate(full)) {
     throw new AppError('duplicate_slug',
       `Two records in ${record.table} resolve to the same file name (${base}) and the same identity. `
       + 'Nothing was written.');
   }
-  taken.add(key(full));
   return full;
 }
 
@@ -1961,15 +2014,17 @@ export function planProjectFiles(model, {
           const document = {
             sys_id: record.sys_id,
             table: record.table,
+            ...(record.install ? { install: record.install } : {}),
             fields: sortedObject(fields),
-            [claim.field]: claim.name,
+            ...claimedCode(claim),
             ...(children.length ? { children } : {}),
           };
-          files.set(
-            `records/${record.table}/${slug}.js`,
-            singleFileRecordText({ body: assets[0].text }, document, claim),
-          );
-          continue;
+          // A module with a default export of its own can't sit above the record's.
+          const text = singleFileRecordText({ body: assets[0].text }, document, claim);
+          if (extractRecordSource(text).body === assets[0].text) {
+            files.set(`records/${record.table}/${slug}.js`, text);
+            continue;
+          }
         }
       }
 
@@ -2017,6 +2072,8 @@ export function planProjectFiles(model, {
       // A code path the project already names is layout too: keeping it is what
       // makes a grouped parent's file byte-identical after a pull.
       const authored = authoredCode[element];
+      // The first pull writes no file for an empty script; neither does the next.
+      if (!authored && record.code[element] === '') continue;
       const location = authored ?? allocateCodePath(record, slug, element, files, authoredPaths);
       files.set(location, record.code[element]);
       code[element] = location;
@@ -2026,8 +2083,9 @@ export function planProjectFiles(model, {
       sys_id: record.sys_id,
       table: record.table,
       fields: sortedObject(record.fields),
-      ...(keepsBody ? { [claim.field]: claim.name } : {}),
-      ...(Object.keys(code).length ? { code: sortedObject(code) } : {}),
+      ...(keepsBody && claim.field === 'script' ? claimedCode(claim) : {}),
+      ...(Object.keys(code).length || (keepsBody && claim.field !== 'script')
+        ? { code: sortedObject({ ...code, ...(keepsBody ? claimedCode(claim).code : {}) }) } : {}),
       ...(children.length ? { children } : {}),
     };
     const location = parent ? parent.file : `records/${record.table}/${slug}.json`;
@@ -2103,8 +2161,6 @@ function tombstoneStem(tombstone) {
   return name.endsWith('.json') ? name.slice(0, -'.json'.length) : name;
 }
 
-const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
-
 /**
  * The code field a `.js` record's body is attributed to, from its metadata.
  *
@@ -2116,13 +2172,13 @@ const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
  * @returns {{field: string, name: string}|null}
  */
 function bodyClaim(document) {
-  if (typeof document?.script === 'string' && IDENTIFIER.test(document.script)) {
-    return { field: 'script', name: document.script };
-  }
+  const script = recordSymbolName(document?.script);
+  if (script) return { field: 'script', name: script };
   const code = document?.code;
   if (!code || typeof code !== 'object' || Array.isArray(code)) return null;
   for (const [field, value] of Object.entries(code)) {
-    if (typeof value === 'string' && IDENTIFIER.test(value)) return { field, name: value };
+    const name = recordSymbolName(value);
+    if (name) return { field, name };
   }
   return null;
 }
@@ -2186,12 +2242,21 @@ function jsValue(value, indent, comments = null, hoistParameter = null) {
 function singleFileRecordText(parent, document, claim) {
   const separator = String(parent.body ?? '').endsWith('\r\n') ? '\r\n' : '\n';
   const body = parent.body ? `${parent.body}${separator}` : '';
-  const entries = Object.entries(document).map(([key, value]) => (
-    claim && key === claim.field && value === claim.name
-      ? `  ${JSON.stringify(key)}: ${claim.name},`
-      : `  ${JSON.stringify(key)}: ${jsValue(value, 2)},`
-  ));
+  const claims = (key, value) => claim && key === claim.field && value === claim.name;
+  const entries = Object.entries(document).map(([key, value]) => {
+    if (claims(key, value)) return `  ${JSON.stringify(key)}: ${claim.name},`;
+    if (key === 'code' && claim && claims(claim.field, value[claim.field])) {
+      return `  "code": {\n${Object.entries(value).map(([field, target]) => (
+        `    ${JSON.stringify(field)}: ${claims(field, target) ? target : JSON.stringify(target)},`)).join('\n')}\n  },`;
+    }
+    return `  ${JSON.stringify(key)}: ${jsValue(value, 2)},`;
+  });
   return `${body}export default {\n${entries.join('\n')}\n};\n`;
+}
+
+/** Where a record names the declaration in its own body: `script` has a key of its own, any other column goes under `code`. */
+function claimedCode(claim) {
+  return claim.field === 'script' ? { script: claim.name } : { code: { [claim.field]: claim.name } };
 }
 
 /** A record file whose `children` array is source layout, as the project states it. */
@@ -2627,7 +2692,7 @@ function assertPlanReadsBack(plan) {
  * What a project says about the instance, independent of how it says it.
  *
  * File names, folders, whether a grouped parent carries its children, and
- * whether a script sits inside its record file or in `code/` are all layout. A
+ * whether a script sits in `fields`, inside its record file or in `code/` are all layout. A
  * project written before the `.js` default holds the same records in another
  * shape, which is why comparing bytes alone calls every one of its files a
  * local edit.
@@ -2637,10 +2702,9 @@ function digestOfProject(project) {
   const visit = (record) => {
     entries.push({
       identity: `${record.table}/${record.sys_id}`,
-      fields: sortedObject(record.fields ?? {}),
-      code: sortedObject(Object.fromEntries(
+      fields: sortedObject({ ...record.fields, ...Object.fromEntries(
         Object.entries(record.code ?? {}).map(([field, value]) => [field, value?.text ?? '']),
-      )),
+      ) }),
     });
     // A record is the same record whether it sits in its own file or inside a
     // parent's `children`: where it is written is layout, being written is not.

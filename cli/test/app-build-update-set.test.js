@@ -28,7 +28,7 @@ import {
 } from '../src/app-build-update-set.js';
 import { buildAppPackage, buildRecordXml } from '../src/app-build-package.js';
 import { planFluentConversion } from '../src/app-convert.js';
-import { pullApplication } from '../src/app-pull.js';
+import { applyProjectPlan, planProjectFiles, pullApplication } from '../src/app-pull.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { appCmd } from '../src/commands/app.js';
@@ -1172,6 +1172,75 @@ test('jsn app build accepts the record files the help and app init show, and the
   assert.equal(fields.access, 'package_private');
   assert.equal(fields.script, body);
 
+  // A pull writes a script in a column of any name as a file. A module's own default
+  // export stays in it, an empty script gets no file, and a second pull changes nothing.
+  const [MODULE, POLICY, ACTION, ITEM, SCRIPT_STEP, PLAIN_STEP] = ['1', '2', '3', '4', '5', '6'].map(digit => digit.repeat(32));
+  const [RATE, ON_CONDITION, ENTITLED] = ['const rate = 2;\r\nexport default rate;\r\n', 'function onCondition() {}', 'function entitled() {}'];
+  const STEP_SCRIPT = 'stepResult.setOutputMessage(1);\r\n';
+  const PLAIN_VALUE = 'plain step output';
+  const rows = {
+    sys_app: [{ sys_id: APP_SYS_ID, name: 'Loans', scope: 'x_1234_my_app', version: '1.0.0' }],
+    sys_metadata: [['sys_module', MODULE], ['sys_ui_policy', POLICY], ['sys_ui_policy_action', ACTION], ['sc_cat_item_producer', ITEM],
+      ['sys_variable_value', SCRIPT_STEP], ['sys_variable_value', PLAIN_STEP]]
+      .map(([table, sysId]) => ({ sys_id: sysId, sys_scope: APP_SYS_ID, sys_class_name: table, sys_update_name: `${table}_${sysId}` })),
+    sys_module: [{ sys_id: MODULE, path: 'src/rate.js', content: RATE }],
+    sys_ui_policy: [{ sys_id: POLICY, short_description: 'Hide', script_true: ON_CONDITION, script_false: '' }],
+    sys_ui_policy_action: [{ sys_id: ACTION, ui_policy: POLICY, field: 'state' }],
+    sc_cat_item_producer: [{ sys_id: ITEM, name: 'Loan', entitlement_script: ENTITLED }],
+    sys_variable_value: [
+      { sys_id: SCRIPT_STEP, document: 'sys_atf_step', variable: '989d9e235324220002c6435723dc3484', value: STEP_SCRIPT },
+      { sys_id: PLAIN_STEP, document: 'sys_atf_step', variable: '11111111111111111111111111111111', value: PLAIN_VALUE },
+    ],
+    sys_dictionary: [['sys_module', 'content', 'script'], ['sys_ui_policy', 'script_true', 'script_plain'],
+      ['sys_ui_policy', 'script_false', 'script_plain'], ['sys_variable_value', 'value', 'string']]
+      .map(([name, element, type]) => ({ name, element, internal_type: type, default_value: element === 'script_false' ? ON_CONDITION : '' })),
+  };
+  const matches = query => row => query.split('^').filter(term => !term.startsWith('ORDERBY')).every((term) => {
+    const [, field, operator, wanted] = term.match(/^(\w+?)(=|ISNOTEMPTY|IN)(.*)$/);
+    if (operator === 'ISNOTEMPTY') return Boolean(row[field]);
+    return operator === 'IN' ? wanted.split(',').includes(row[field]) : row[field] === wanted;
+  });
+  const sdk = {
+    aggregateCount: async (table, query) => (rows[table] ?? []).filter(matches(query)).length,
+    listStrict: async (table, params) => (rows[table] ?? []).filter(matches(params.get('sysparm_query'))),
+  };
+  const pulled = path.join(project, 'pulled');
+  const pull = () => appSubcommand('pull [application]').run({ application: 'x_1234_my_app', dir: pulled }, { sdk, requireInstance() {} });
+  const files = () => Object.fromEntries(fs.readdirSync(pulled, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+    .map(entry => path.join(entry.parentPath, entry.name)).map(file => [path.relative(pulled, file), fs.readFileSync(file, 'utf8')]));
+  await pull();
+  const first = files();
+  assert.deepEqual(readAppProject(pulled).records.flatMap(({ table, code }) => Object.entries(code).map(([field, script]) => [`${table}.${field}`, script.text])).sort(), [
+    ['sc_cat_item_producer.entitlement_script', ENTITLED],
+    ['sys_module.content', RATE],
+    ['sys_ui_policy.script_true', ON_CONDITION],
+    ['sys_variable_value.value', STEP_SCRIPT],
+  ]);
+  // A foreign variable value is data, not a script, and stays in fields.
+  const plainStep = readAppProject(pulled).records.find(record => record.sys_id === PLAIN_STEP);
+  assert.equal(plainStep.fields.value, PLAIN_VALUE);
+  assert.deepEqual(Object.keys(plainStep.code), []);
+  // Left out, this blank would take the column's default at the next install.
+  assert.equal(readAppProject(pulled).records.find(record => record.table === 'sys_ui_policy').fields.script_false, '');
+  const pulledOut = path.join(project, 'pulled.xml');
+  const builtPulled = await appSubcommand('build').run({ dir: pulled, out: pulledOut });
+  const pulledPayloads = readEnvelope(fs.readFileSync(builtPulled.data.out, 'utf8')).members
+    .map(member => payloadFields(member.fields.payload));
+  assert.equal(pulledPayloads.find(fields => fields.sys_id === MODULE).content, RATE);
+  assert.equal(pulledPayloads.find(fields => fields.sys_id === POLICY).script_true, ON_CONDITION);
+  assert.equal(pulledPayloads.find(fields => fields.sys_id === SCRIPT_STEP).value, STEP_SCRIPT);
+  assert.equal(pulledPayloads.find(fields => fields.sys_id === PLAIN_STEP).value, PLAIN_VALUE);
+  await pull();
+  assert.deepEqual(files(), first);
+  // jsn 6.0.0 kept this script in the record's fields: the same value in another place is no local edit, and a changed one is.
+  const old = Object.keys(first).find(file => file.startsWith(path.join('records', 'sc_cat_item_producer')));
+  const inFields = script => fs.writeFileSync(path.join(pulled, old), `export default ${JSON.stringify({ sys_id: ITEM, table: 'sc_cat_item_producer', fields: { name: 'Loan', entitlement_script: script } })};\n`);
+  inFields(ENTITLED);
+  await pull();
+  assert.deepEqual(files(), first);
+  inFields('function mine() {}');
+  await assert.rejects(pull(), { code: 'local_edits' });
+
   // In a package, a row every upgrade reapplies travels in a snapshot; a new-install or demo row travels as itself. `unload` loads
   // before `update` creates the app's own tables and columns, so a new-install row that needs one waits in `update` as a snapshot,
   // after the package's table and column definitions. Ownership, escaping and archive order are checked on the parsed payloads.
@@ -1280,6 +1349,25 @@ test('jsn app build accepts the record files the help and app init show, and the
   const demoFlow = [{ sys_id: '3'.repeat(32), table: 'sys_hub_flow', install: 'demo', fields: { name: 'Demo flow' } }];
   assert.deepEqual(packagedDesignerRecords({ records: demoFlow }), []);
   assert.deepEqual(packagedDesignerRecords({ records: demoFlow }, { demoData: true }).map(item => item.sys_id), ['3'.repeat(32)]);
+});
+
+test('a single-file .js record name never collides with another record folder', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-slug-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const plan = planProjectFiles({
+    app: { name: 'Loans', scope: 'x_1234_my_app', sys_id: APP_SYS_ID, version: '1.0.0' },
+    records: [
+      { sys_id: '1'.repeat(32), table: 'sys_ui_policy', fields: { short_description: 'Same' }, code: { script_true: 'function onShow() {}' } },
+      { sys_id: '2'.repeat(32), table: 'sys_ui_policy', fields: { short_description: 'Same.js' }, code: { script_true: 'g_form.hide();' } },
+    ],
+  });
+  assert.deepEqual([...plan.files.keys()].sort(), [
+    'records/sys_ui_policy/Same.js',
+    `records/sys_ui_policy/Same.js-${'2'.repeat(8)}/index.js`,
+    `records/sys_ui_policy/Same.js-${'2'.repeat(8)}/script_true.js`,
+  ]);
+  applyProjectPlan(dir, plan, { force: true });
+  assert.deepEqual(readAppProject(dir).records.map(record => record.sys_id).sort(), ['1'.repeat(32), '2'.repeat(32)]);
 });
 
 test('an unknown backend is refused explicitly, never silently downgraded to update-set', (t) => {
@@ -1604,6 +1692,11 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
   {
     const id = character => character.repeat(32);
     const [FLOW, ACTION, STEP, GONE_STEP, KEPT, DROPPED, OTHER, INPUT, RULES] = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(id);
+    const OFFERS = '\uFEFFconst Offers = { note: "A & B <tag> ]]>" };\r\nmodule.exports = Offers;\r\n';
+    const CHILD = id('a2').slice(32);
+    const PLAIN = id('af').slice(32);
+    const CHILD_SCRIPT = 'stepResult.setOutputMessage(2);\r\n';
+    const PLAIN_VALUE = 'plain step output';
     const [CHOICE, SNAPSHOT, FLOW_CHOICE] = ['12', '13', '14'].map(pair => pair.repeat(16));
     const project = writeSdkBuild(t, {
       // The flow names the parts it still has, so the clear leaves them alone.
@@ -1620,6 +1713,8 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       sys_hub_action_type_definition: [
         sdkRow('sys_hub_action_type_definition', ACTION, { name: 'Action' }),
         sdkRow('sys_hub_step_instance', STEP, { action: ACTION, label: 'Step' }),
+        // A grouped child has no code key, so its script stays in its fields.
+        sdkRow('sys_variable_value', CHILD, { document_key: STEP, variable: '989d9e235324220002c6435723dc3484', value: CHILD_SCRIPT }),
         sdkRow('sys_documentation', id('a'), { name: `var__m_sys_hub_action_input_${ACTION}`, label: 'Input' }),
         sdkClear('sys_variable_value', `document_key=${GONE_STEP}`),
         sdkRow('sys_hub_step_instance', GONE_STEP, {}, 'DELETE'),
@@ -1633,12 +1728,26 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
         sdkRow('sys_hub_action_status_metadata', RULES, { action_type_id: ACTION }),
         sdkClear('sys_hub_status_condition', `action_status_metadata_id=${RULES}`),
       ],
+      // Script in a column that is not called `script`: a file with one declaration, and one with none.
+      sys_module: [sdkRow('sys_module', id('ab').slice(32), { path: 'src/offers.js', content: OFFERS })],
+      sys_variable_value: [sdkRow('sys_variable_value', id('ad').slice(32), {
+        document: 'sys_atf_step', variable: '989d9e235324220002c6435723dc3484', value: 'stepResult.setOutputMessage(1);',
+      }),
+      // A foreign variable value is data, not a script.
+      sdkRow('sys_variable_value', PLAIN, { document: 'sys_atf_step', variable: '11111111111111111111111111111111', value: PLAIN_VALUE })],
+      sys_ui_policy: [sdkRow('sys_ui_policy', id('ac').slice(32), { short_description: 'Hide', script_true: 'g_form.setDisplay(1);' })],
       // The SDK makes up an id for a parent table it does not ship; the name beside it is what resolves.
       sys_db_object: [
         sdkRow('sys_db_object', id('89').slice(32), { name: 'x_test_app_order', super_class: OTHER }).replace('<super_class>', '<super_class name="task">'),
         sdkRow('sys_db_object', id('98').slice(32), { name: 'x_test_app_line', super_class: id('89').slice(32) }).replace('<super_class>', '<super_class name="x_test_app_order">'),
       ],
     });
+
+    // Demo data stays demo data when its script is the file.
+    const DEMO = id('ae').slice(32);
+    fs.mkdirSync(path.join(project.sdk, 'dist', 'app', 'unload.demo'));
+    fs.writeFileSync(path.join(project.sdk, 'dist', 'app', 'unload.demo', 'demo.xml'),
+      `<record_update>${sdkRow('sys_script_client', DEMO, { name: 'Demo', script: 'function onLoad() {}' })}</record_update>`);
 
     // The SDK declares an index only here, beside the columns; document_id is the parent table's, so it has no column row.
     // The platform makes the indexes on buyer and code itself, and never writes a record sent for them. It makes a plain one on seller.
@@ -1654,6 +1763,25 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
     assert.equal(converted.status, 0, converted.stderr);
     assert.deepEqual(JSON.parse(converted.stdout).data.skipped.map(({ name, reason }) => [name, reason]),
       ['buyer', 'code'].map(column => [`x_test_app_order.${column}`, 'an index the platform makes itself']));
+    assert.deepEqual(readAppProject(project.out).records.filter(record => record.install).map(record => [record.table, record.install]), [['sys_script_client', 'demo']]);
+    const scripts = readAppProject(project.out).records.flatMap(({ table, slug, code }) => (
+      Object.entries(code).map(([field, script]) => [`${table}.${field}`, script.path.replace(`records/${table}/${slug}`, '<record>'), script.text])));
+    assert.deepEqual(scripts, [
+      ['sys_module.content', '<record>.js', OFFERS],
+      ['sys_script_client.script', '<record>.js', 'function onLoad() {}'],
+      ['sys_ui_policy.script_true', './script_true.js', 'g_form.setDisplay(1);'],
+      ['sys_variable_value.value', './value.js', 'stepResult.setOutputMessage(1);'],
+    ]);
+    const convertedProject = readAppProject(project.out);
+    const convertedAction = convertedProject.records.find(record => record.sys_id === ACTION);
+    const childStep = convertedAction.children.find(child => child.sys_id === STEP);
+    const childScript = childStep.children.find(child => child.sys_id === CHILD);
+    assert.equal(childScript.fields.value, CHILD_SCRIPT);
+    assert.deepEqual(Object.keys(childScript.code), []);
+    assert.equal(convertedProject.records.some(record => record.sys_id === CHILD), false);
+    assert.equal(fs.existsSync(path.join(project.out, 'records', 'sys_variable_value', CHILD)), false);
+    assert.equal(convertedProject.records.find(record => record.sys_id === PLAIN).fields.value, PLAIN_VALUE);
+    assert.deepEqual(Object.keys(convertedProject.records.find(record => record.sys_id === PLAIN).code), []);
     const artifact = path.join(path.dirname(project.out), 'app.xml');
     const built = runApp(project, ['build', '--dir', project.out, '--out', artifact]);
     assert.equal(built.status, 0, built.stderr);
@@ -1718,6 +1846,9 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
     };
     assert.doesNotMatch(buildRecordXml(withStandaloneSnapshot, appIdentity), new RegExp(STANDALONE_CHOICE));
     applyEnvelope(envelope, state);
+    assert.equal(state.get(`sys_module/${id('ab').slice(32)}`).fields.content, OFFERS);
+    assert.equal(state.get(`sys_variable_value/${CHILD}`).fields.value, CHILD_SCRIPT);
+    assert.equal(state.get(`sys_variable_value/${PLAIN}`).fields.value, PLAIN_VALUE);
     assert.deepEqual([...state.keys()].sort(), [
       ...indexes.map(record => `sys_index/${record.sys_id}`),
       `sys_choice/${CHOICE}`,
@@ -1741,7 +1872,13 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       `sys_hub_step_ext_input/${KEPT}`,
       `sys_hub_step_ext_input/${OTHER}`,
       `sys_hub_step_instance/${STEP}`,
+      `sys_module/${id('ab').slice(32)}`,
+      `sys_script_client/${DEMO}`,
+      `sys_ui_policy/${id('ac').slice(32)}`,
+      `sys_variable_value/${CHILD}`,
+      `sys_variable_value/${PLAIN}`,
       `sys_variable_value/${id('0')}`,
+      `sys_variable_value/${id('ad').slice(32)}`,
     ].sort());
   }
 });
