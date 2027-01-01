@@ -100,6 +100,7 @@ A cleanup is an update-set feature. The package backend refuses a project that c
 
 - Do not set `sys_scope` or `sys_update_name` manually — the builder generates both.
 - Write a reference to a platform record by its name where the platform looks it up that way: a table's parent (`"super_class": "task"`), the role of a table, an ACL or a UI action, a contained role, and the view of a form, list, related list or UI action. A platform table has a different sys_id on every instance, so a sys_id copied from one leaves the table with no parent on the next. `jsn app convert` keeps the names the SDK build carries.
+- A column a new record leaves out takes its default from the instance's dictionary. Write `""` to keep a column blank that has a default. A record that already exists keeps its value, except as described for tables and labels below.
 
 ### Built package archive (`.zip`)
 

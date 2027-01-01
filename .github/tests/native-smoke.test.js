@@ -167,7 +167,7 @@ test('native smoke workflow is additive, label opt-in, same-repo-head only, and 
 test('maintainer testing docs describe the current checks and protected live gate', () => {
   const doc = fs.readFileSync(new URL('../../site/docs/maintainers/testing.md', import.meta.url), 'utf8');
   for (const needle of [
-    '1,000 registered tests',
+    'Count and duration are informational',
     'yaml-live-acceptance.yml',
     '8-scoped-app-lifecycle',
     '10-mid-ecc-discovery-ire',
