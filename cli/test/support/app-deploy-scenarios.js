@@ -205,7 +205,8 @@ async function deployWithFixture(t, deploy, fixture, spec = {}) {
   fixture.loadDemo = false;
   const dbRow = {
     sys_id: SYS_ID_A, name: installedName, label: fields.label ?? 'Loan', active: fields.active ?? 'true',
-    sys_scope: spec.dbScope ?? APP_SYS_ID, sys_update_name: `sys_db_object_${SYS_ID_A}`,
+    ...(spec.omitScope ? {} : { sys_scope: spec.dbScope ?? APP_SYS_ID }),
+    sys_update_name: `sys_db_object_${SYS_ID_A}`,
   };
   fixture.dbRows = spec.dbRows ?? [dbRow];
   if (project.duplicate) {
@@ -430,6 +431,19 @@ export async function scenarioPackagedTableVerification(t) {
     assert.equal(outcome.envelope.code, 'api_error');
     assert.match(outcome.envelope.error, /sys_scope/);
     assert.equal(probes.length, 0, 'a foreign scoped table is not probed');
+    assert.equal(activateIndex(fixture.calls), -1);
+  });
+
+  await check('sys_db_object row without readable sys_scope is not verified or probed', async () => {
+    const outcome = await deployWithFixture(t, deploy, fixture, {
+      project: {}, omitScope: true, tableMode: 'ok',
+    });
+    const probes = tableCalls(fixture.calls);
+    assert.equal(outcome.exitCode, 1, outcome.stdout + outcome.stderr);
+    assert.equal(outcome.envelope.ok, false);
+    assert.equal(outcome.envelope.code, 'api_error');
+    assert.match(outcome.envelope.error, /cannot verify table ownership: the instance did not return sys_scope/);
+    assert.equal(probes.length, 0, 'an unowned scope is not probed');
     assert.equal(activateIndex(fixture.calls), -1);
   });
 

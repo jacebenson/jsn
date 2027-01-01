@@ -379,10 +379,10 @@ export async function readRow(sdk, table, sysId, fieldNames) {
   return { rows, present };
 }
 
-// Two rows of a new table never keep the sys_id the package carried: the platform
-// writes the table's own row (sys_db_object) and each column's label row
-// (sys_documentation) itself, under sys_ids of its own, when the dictionary rows
-// are inserted. Each is still the one row for its natural key: read by that key,
+// Two rows of a table can hold a sys_id the package did not carry: the platform
+// writes each column's label row (sys_documentation) itself when the dictionary
+// rows are inserted, and a table's own row (sys_db_object) keeps the sys_id it
+// already has. Each is still the one row for its natural key: read by that key,
 // it must be exactly one row, and every field is compared as usual.
 const KEY_VALUE = /^[A-Za-z0-9_$.-]*$/;
 export function naturalKeyQuery(record) {
@@ -641,11 +641,14 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
     // before either install success or Flow Designer publication is allowed.
     if (record.table === 'sys_db_object') {
       const name = rawText(found[0].name).trim();
-      const storedScope = read.present.has('sys_scope') ? rawText(found[0].sys_scope) : '';
-      const owned = !read.present.has('sys_scope') || storedScope === String(appSysId);
+      const scopeReadable = read.present.has('sys_scope');
+      const storedScope = scopeReadable ? rawText(found[0].sys_scope) : '';
+      const owned = scopeReadable && storedScope === String(appSysId);
       if (!TABLE_NAME.test(name)) {
         differences.push(`sys_db_object/${record.sys_id}: cannot verify actual table: `
           + (name ? `installed name ${JSON.stringify(name)} is not a valid table name` : 'the installed row has no name'));
+      } else if (!scopeReadable) {
+        differences.push(`sys_db_object/${record.sys_id}: cannot verify table ownership: the instance did not return sys_scope`);
       } else if (owned) {
         if (!checkedTables.has(name)) {
           let missing = '';
