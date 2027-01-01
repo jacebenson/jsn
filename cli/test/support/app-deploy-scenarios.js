@@ -13,6 +13,7 @@ const OWN_SYS_ID = 'e'.repeat(32);
 const SECOND_SYS_ID = '9'.repeat(32);
 const FLOW_ID = 'f'.repeat(32);
 const TRACKER_ID = 'c'.repeat(32);
+const DEMO_SYS_ID = '7'.repeat(32);
 const BASE_URL = 'https://fixture.invalid';
 
 async function loadWrappedDeploy(t) {
@@ -54,6 +55,7 @@ function createFetchFixture(t) {
   const state = {
     tableMode: 'ok', installed: false, published: false, calls: [],
     dbRows: [], dictRows: [], vendorPrefix: '', companyKeys: '', companyKeysMode: 'ok',
+    loadDemo: false,
   };
   const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {
     status, headers: { 'Content-Type': 'application/json', ...headers },
@@ -79,6 +81,8 @@ function createFetchFixture(t) {
       return body('<form action="/sys_upload.do"><input name="sysparm_ck" value="fixture-csrf"><input name="attachFile"></form>');
     }
     if (url.pathname === '/sn_appclient_upload_processor.do' && method === 'POST') {
+      const form = await request.clone().formData();
+      state.loadDemo = String(form.get('load_demo')) === 'true';
       state.installed = true;
       return json({ executionTracker: TRACKER_ID });
     }
@@ -107,7 +111,14 @@ function createFetchFixture(t) {
       }
       return json({ result: [] });
     }
-    if (table === 'sys_user') return json({ result: [] });
+    if (table === 'sys_user') {
+      const demoRow = {
+        sys_id: DEMO_SYS_ID, sys_scope: APP_SYS_ID, sys_update_name: `sys_user_${DEMO_SYS_ID}`,
+        user_name: 'demo.clerk',
+      };
+      const rows = state.installed && state.loadDemo && query === `sys_id=${DEMO_SYS_ID}` ? [demoRow] : [];
+      return json({ result: rows.map(row => projectRow(row, url)) });
+    }
     if (table === 'sys_properties') {
       if (state.companyKeysMode === 'malformed') return json({ result: { name: 'sn_appauthor.all_company_keys', value: '1' } });
       return json({ result: [{ name: 'sn_appauthor.all_company_keys', value: state.companyKeys }] });
@@ -137,7 +148,7 @@ function createFetchFixture(t) {
   return state;
 }
 
-function projectFor(t, { fields = { name: TABLE, label: 'Loan' }, ownRow = true, duplicate = false } = {}) {
+function projectFor(t, { fields = { name: TABLE, label: 'Loan' }, ownRow = true, duplicate = false, demo = false } = {}) {
   const records = {
     'sys_db_object/loan': { sys_id: SYS_ID_A, table: 'sys_db_object', fields },
     'sys_dictionary/column': { sys_id: SYS_ID_B, table: 'sys_dictionary', fields: { name: TABLE, element: 'u_notes' } },
@@ -149,6 +160,9 @@ function projectFor(t, { fields = { name: TABLE, label: 'Loan' }, ownRow = true,
   if (duplicate) {
     records['sys_db_object/loan-two'] = { sys_id: SECOND_SYS_ID, table: 'sys_db_object', fields: { ...fields } };
   }
+  if (demo) {
+    records['sys_user/demo'] = { sys_id: DEMO_SYS_ID, table: 'sys_user', install: 'demo', fields: { user_name: 'demo.clerk' } };
+  }
   return writeAppProject(t, {
     appYaml: `export default ${JSON.stringify({ version: 1, backend: 'package', app: {
       name: 'Demo App', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.0.0',
@@ -158,6 +172,7 @@ function projectFor(t, { fields = { name: TABLE, label: 'Loan' }, ownRow = true,
       sys_db_object: { name: { type: 'string' }, label: { type: 'string' }, active: { type: 'string' } },
       sys_dictionary: { name: { type: 'string' }, element: { type: 'string' }, internal_type: { type: 'string' } },
       sys_hub_flow: { name: { type: 'string' } },
+      ...(demo ? { sys_user: { user_name: { type: 'string' } } } : {}),
     } }) },
   });
 }
@@ -174,6 +189,7 @@ async function deployWithFixture(t, deploy, fixture, spec = {}) {
   fixture.vendorPrefix = spec.vendorPrefix ?? '';
   fixture.companyKeys = spec.companyKeys ?? '';
   fixture.companyKeysMode = spec.companyKeysMode ?? 'ok';
+  fixture.loadDemo = false;
   const dbRow = {
     sys_id: SYS_ID_A, name: installedName, label: fields.label ?? 'Loan', active: fields.active ?? 'true',
     sys_scope: spec.dbScope ?? APP_SYS_ID, sys_update_name: `sys_db_object_${SYS_ID_A}`,
@@ -212,6 +228,7 @@ async function deployWithFixture(t, deploy, fixture, spec = {}) {
     await deploy({
       _: ['app', 'deploy'], _positionals: ['app', 'deploy'], app, dir: root,
       yes: true, json: true, format: 'json', schema: path.join(root, 'schema.json'),
+      ...(spec.demoData ? { 'demo-data': true } : {}),
       ...(spec.resume ? { resume: spec.resume } : {}),
     });
   } finally {
@@ -425,6 +442,34 @@ export async function scenarioPackagedTableVerification(t) {
     assert.match(outcome.envelope.error, new RegExp(`sys_db_object/${SECOND_SYS_ID}: the installed table ${TABLE} does not exist`));
     assert.equal(probes.length, 1);
     assert.equal(activateIndex(fixture.calls), -1);
+  });
+
+  await check('demo records are skipped honestly without --demo-data', async () => {
+    const outcome = await deployWithFixture(t, deploy, fixture, { project: { demo: true } });
+    assert.equal(outcome.exitCode, 0, outcome.stdout + outcome.stderr);
+    assert.equal(outcome.envelope.ok, true);
+    assert.equal(outcome.envelope.data.demo_data, false);
+    assert.equal(fixture.loadDemo, false, 'the upload sends load_demo=false by default');
+    assert.deepEqual(outcome.envelope.data.skipped_records, [
+      `sys_user/${DEMO_SYS_ID} (install: demo; --demo-data not requested)`,
+    ]);
+    assert.equal(outcome.envelope.data.records.verified, 4);
+    assert.equal(outcome.envelope.data.records.total, 4);
+    assert.equal(tableCalls(fixture.calls).length, 1);
+    assert.deepEqual(fixture.calls.filter(call => call.path === '/api/now/table/sys_user'), [],
+      'a skipped demo row is not read back');
+  });
+
+  await check('--demo-data installs and verifies demo records', async () => {
+    const outcome = await deployWithFixture(t, deploy, fixture, { project: { demo: true }, demoData: true });
+    assert.equal(outcome.exitCode, 0, outcome.stdout + outcome.stderr);
+    assert.equal(outcome.envelope.ok, true);
+    assert.equal(outcome.envelope.data.demo_data, true);
+    assert.equal(fixture.loadDemo, true, 'the upload sends load_demo=true when requested');
+    assert.deepEqual(outcome.envelope.data.skipped_records, []);
+    assert.equal(outcome.envelope.data.records.verified, 5);
+    assert.equal(outcome.envelope.data.records.total, 5);
+    assert.equal(fixture.calls.filter(call => call.path === '/api/now/table/sys_user').length, 1);
   });
 
   await check('--resume verifies the installed table name before publication', async () => {

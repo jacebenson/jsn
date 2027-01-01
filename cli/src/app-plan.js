@@ -27,7 +27,7 @@
 import { appRowOf, validatePackageTarget, packageAppSysId, packagedDeletes, packagedRecords, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
 import { checkRecordsAgainstSchema, readInstanceSchema, newTableErrors } from './app-schema.js';
-import { fieldDifference, rawText, readbackColumn, readInstalledRowStrict, unreadReason } from './app-deploy.js';
+import { fieldDifference, rawText, readbackColumn, readInstalledRowStrict, skippedDemoRecord, unreadReason } from './app-deploy.js';
 import { projectRecords } from './app-install-unit.js';
 
 // One page of Table API rows. The unmanaged scan asks only for sys_id, so this
@@ -185,10 +185,14 @@ async function checkPlanFields({ sdk, project, schema }) {
 /**
  * Preview an install without performing one.
  *
- * @param {{sdk: object, project: object, schema?: object|null}} input — project from readAppProject()
+ * A `demo` record is not compared unless `demoData` is true, because the
+ * install does not apply that folder without `--demo-data`; it is named under
+ * `skipped_records` so the preview stays honest about what it left out.
+ *
+ * @param {{sdk: object, project: object, schema?: object|null, demoData?: boolean}} input — project from readAppProject()
  * @returns {Promise<object>} the plan report (no timestamps, stable ordering)
  */
-export async function planAppPackage({ sdk, project, schema = null }) {
+export async function planAppPackage({ sdk, project, schema = null, demoData = false }) {
   // A project that cannot be packaged must not produce a plan: the preview is
   // of what a deploy would upload, and a deploy would refuse this project. That
   // includes a committed tombstone: the package installer ignores
@@ -206,6 +210,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
   const unmanaged = [];
   const unscanned = [];
   const unverified = [];
+  const skippedRecords = [];
   let unchanged = 0;
 
   const scopeFields = scopeVerificationFields(project);
@@ -255,6 +260,10 @@ export async function planAppPackage({ sdk, project, schema = null }) {
   // matched by its key exactly as the deploy's readback matches it.
   const keyed = [];
   for (const record of packagedRecords(project)) {
+    if (record.install === 'demo' && demoData !== true) {
+      skippedRecords.push(skippedDemoRecord(record));
+      continue;
+    }
     if (packageTables.has(record.table)) {
       adds.push({ table: record.table, sys_id: record.sys_id, file: record.file });
       continue;
@@ -356,6 +365,8 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     // Fields carried in the payload that the target tables do not expose: the
     // plan cannot compare them and says so, as the deploy's readback does.
     unverified_fields: unverified,
+    // Demo rows the install would skip without --demo-data: named, never counted as compared.
+    skipped_records: skippedRecords,
     problems,
     // What the field check covered before an install would be attempted, in the
     // same shape the deploy reports after its own check.
@@ -411,13 +422,19 @@ export function planSummary(plan, instance) {
     lines.push(`  fields the instance does not expose (${plan.unverified_fields.length}):`);
     for (const line of plan.unverified_fields) lines.push(`    ${line}`);
   }
+  if (plan.skipped_records?.length) {
+    lines.push(`  records skipped for demo data (${plan.skipped_records.length}):`);
+    for (const line of plan.skipped_records) lines.push(`    ${line}`);
+  }
   if (plan.schema) lines.push(schemaCheckLine(plan.schema));
   for (const problem of plan.problems) lines.push(`  problem: ${problem}`);
   lines.push(plan.adds.length || plan.changes.length || plan.deletes.length || plan.unmanaged.length
     ? 'Nothing was written.'
     : plan.unverified_fields.length
       ? 'No changes in the fields compared; the fields above could not be compared.'
-      : 'No changes: the instance holds exactly what this package carries.');
+      : plan.skipped_records?.length
+        ? 'No changes in the records compared; demo records were skipped because --demo-data was not passed.'
+        : 'No changes: the instance holds exactly what this package carries.');
   return lines.join('\n');
 }
 

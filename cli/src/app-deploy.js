@@ -552,6 +552,10 @@ async function checkDeletes({ sdk, project, before }) {
   return { verified, total: tombstones.length, already_absent: alreadyAbsent, unverified, mismatches };
 }
 
+export function skippedDemoRecord(record) {
+  return `${record.table}/${record.sys_id} (install: demo; --demo-data not requested)`;
+}
+
 /**
  * Read back everything the package installed and compare it field by field.
  *
@@ -565,13 +569,19 @@ async function checkDeletes({ sdk, project, before }) {
  * — leaves the record exactly where it was, so a readback that skipped it would
  * report a successful delete that never happened.
  *
- * @param {{sdk: object, project: object, before?: Map<string,string>|null}} input
- *   `before` is readDeletePresence() from immediately before the upload
+ * A `demo` record is installed only when the caller requested demo data. When
+ * it did not, that record is named under `skipped_records` instead of being
+ * read back as a missing row; `total` counts only the records the install was
+ * asked to apply, so a skipped demo row is never reported as verified.
+ *
+ * @param {{sdk: object, project: object, before?: Map<string,string>|null, schema?: object|null, demoData?: boolean}} input
+ *   `before` is readDeletePresence() from immediately before the upload;
+ *   `demoData` is the install's `load_demo` choice (default false)
  * @returns {Promise<{app_verified: boolean, verified: number, total: number,
  *   deletes_verified: number, deletes_total: number, deletes_already_absent: string[],
- *   deletes_unverified: string[], mismatches: string[]}>}
+ *   deletes_unverified: string[], skipped_records: string[], mismatches: string[]}>}
  */
-export async function verifyInstall({ sdk, project, before = null, schema = null }) {
+export async function verifyInstall({ sdk, project, before = null, schema = null, demoData = false }) {
   const app = project.app;
   const appSysId = packageAppSysId(app);
   const mismatches = [];
@@ -602,9 +612,15 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
 
   let verified = 0;
   const skipped = [];
+  const skippedRecords = [];
   const matchedByKey = [];
   const checkedTables = new Map();
-  for (const record of packagedRecords(project)) {
+  const records = packagedRecords(project);
+  for (const record of records) {
+    if (record.install === 'demo' && demoData !== true) {
+      skippedRecords.push(skippedDemoRecord(record));
+      continue;
+    }
     const fields = recordVerificationFields(record, app);
     const columns = schema?.tables?.[record.table];
     const fieldNames = fields.map(readbackColumn);
@@ -687,11 +703,12 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
   return {
     app_verified: appVerified,
     verified,
-    total: packagedRecords(project).length,
+    total: records.length - skippedRecords.length,
     deletes_verified: deleteChecks.verified,
     deletes_total: deleteChecks.total,
     deletes_already_absent: deleteChecks.already_absent,
     deletes_unverified: deleteChecks.unverified,
+    skipped_records: skippedRecords,
     mismatches,
     skipped,
     matched_by_key: matchedByKey,
@@ -723,13 +740,15 @@ const DESIGNER_READ_FIELDS = {
  * collapsed by table/sys_id so one record is never activated twice.
  *
  * @param {object} project — from readAppProject()
+ * @param {{demoData?: boolean}} [options] — demo rows are included only when demo data was requested
  * @returns {Array<{sys_id: string, name: string, table: string, kind: string, file: string}>}
  */
-export function packagedDesignerRecords(project) {
+export function packagedDesignerRecords(project, { demoData = false } = {}) {
   const items = [];
   const seen = new Set();
   for (const record of project?.records ?? []) {
     if (!DESIGNER_TABLES.has(record.table)) continue;
+    if (record.install === 'demo' && demoData !== true) continue;
     const key = `${record.table}/${record.sys_id}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -800,7 +819,7 @@ async function readDesignerState(sdk, item) {
  * @returns {Promise<object>} the activation verdict
  */
 export async function activatePackagedDesignerRecords(sdk, project, options = {}) {
-  const items = packagedDesignerRecords(project);
+  const items = packagedDesignerRecords(project, { demoData: options.demoData === true });
   if (items.length === 0) {
     // No records means no request: an empty activation call would be a write
     // with nothing to publish, and an empty report section would be ambiguous.
@@ -1078,13 +1097,16 @@ export async function deployAppPackage({
     const progress = await awaitInstall(sdk, resume, trackerOpts);
     const dictionary = await loadDeploySchema({ sdk, project, schema, resuming: true });
     const verificationSchema = mergePackageSchema(project, dictionary);
-    const verification = await verifyInstall({ sdk, project, before: new Map(), schema: verificationSchema });
+    const verification = await verifyInstall({ sdk, project, before: new Map(), schema: verificationSchema, demoData });
     if (verification.mismatches.length) {
       const listed = verification.mismatches.map(line => `  - ${line}`).join('\n');
+      const skippedNote = verification.skipped_records.length
+        ? `, ${verification.skipped_records.length} demo record(s) skipped because --demo-data was not passed`
+        : '';
       const error = new AppError(
         CodeAPI,
         `The app installed, but the instance does not hold what was uploaded: `
-        + `${verification.verified} of ${verification.total} records verified, `
+        + `${verification.verified} of ${verification.total} records verified${skippedNote}, `
         + `${verification.mismatches.length} disagreement(s).\n${listed}\n`
         + 'This deploy failed: jsn never reports a mismatched install as deployed.',
         `Inspect the installed app (sys_app ${appSysId}, scope ${app.scope}) and re-run: ${options.rerun || 'jsn app deploy --dir <project> --yes'}`,
@@ -1093,7 +1115,7 @@ export async function deployAppPackage({
       error.report = { ...verification, tracker: resume, app_sys_id: appSysId };
       throw error;
     }
-    const activation = await activatePackagedDesignerRecords(sdk, project, options);
+    const activation = await activatePackagedDesignerRecords(sdk, project, { ...options, demoData });
     return {
       app: app.name,
       scope: app.scope,
@@ -1117,6 +1139,7 @@ export async function deployAppPackage({
         app_verified: verification.app_verified,
       },
       matched_by_key: verification.matched_by_key,
+      skipped_records: verification.skipped_records,
       unverified_fields: verification.skipped,
       deletes: { verified: 0, total: 0, already_absent: 0, unverified: [] },
       schema: { checked: false, source: 'resumed' },
@@ -1170,16 +1193,19 @@ export async function deployAppPackage({
   const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData, foreign });
   const progress = await awaitInstall(sdk, tracker, trackerOpts);
 
-  const verification = await verifyInstall({ sdk, project, before: beforeDeletes, schema: outcome.schema });
+  const verification = await verifyInstall({ sdk, project, before: beforeDeletes, schema: outcome.schema, demoData });
   if (verification.mismatches.length) {
     const listed = verification.mismatches.map(line => `  - ${line}`).join('\n');
     const deleteCount = verification.deletes_total
       ? `, ${verification.deletes_verified} of ${verification.deletes_total} deletes verified`
       : '';
+    const skippedNote = verification.skipped_records.length
+      ? `, ${verification.skipped_records.length} demo record(s) skipped because --demo-data was not passed`
+      : '';
     const error = new AppError(
       CodeAPI,
       `The app installed, but the instance does not hold what was uploaded: `
-      + `${verification.verified} of ${verification.total} records verified${deleteCount}, `
+      + `${verification.verified} of ${verification.total} records verified${deleteCount}${skippedNote}, `
       + `${verification.mismatches.length} disagreement(s).\n${listed}\n`
       + 'This deploy failed: jsn never reports a mismatched install as deployed.',
       `Inspect the installed app (sys_app ${appSysId}, scope ${app.scope}) and re-run: ${options.rerun || 'jsn app deploy --dir <project> --yes'}`,
@@ -1194,7 +1220,7 @@ export async function deployAppPackage({
   // not match the package would publish the wrong definition. Verification
   // also reads the flow/action rows before activation changes their snapshot
   // pointers, so this order keeps the field-by-field comparison meaningful.
-  const activation = await activatePackagedDesignerRecords(sdk, project, options);
+  const activation = await activatePackagedDesignerRecords(sdk, project, { ...options, demoData });
 
   return {
     app: app.name,
@@ -1218,6 +1244,9 @@ export async function deployAppPackage({
     // Label rows the platform made under its own sys_id, found and compared by
     // their table, element and language instead.
     ...(verification.matched_by_key.length ? { matched_by_key: verification.matched_by_key } : {}),
+    // Demo rows are installed only with --demo-data; name the ones this deploy
+    // skipped instead of counting them as verified or missing.
+    skipped_records: verification.skipped_records,
     // What the pre-upload field check covered, and what it could not resolve
     // from the package alone (an external reference is not a failure).
     schema: schemaChecks,
