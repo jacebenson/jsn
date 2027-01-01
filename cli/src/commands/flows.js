@@ -130,7 +130,7 @@ function triggerGuidance(trigger) {
 
 function renderChecks(checks) {
   return checks.map((c) => {
-    const mark = c.skipped ? '➖' : (c.ok ? '✅' : '❌');
+    const mark = c.skipped ? '➖' : c.warning ? '⚠️' : (c.ok ? '✅' : '❌');
     return `  ${mark} ${c.name}: ${c.detail}`;
   }).join('\n');
 }
@@ -475,7 +475,7 @@ export function flowsCmd(wrap) {
             if (!argv.action) {
               const lifecycle = await publishFlowLifecycle(app.sdk, app.getEffectiveInstance(), sysID);
               return app.ok(lifecycle, {
-                summary: `Published ${sysID}; active=${lifecycle.active}; version=${lifecycle.version?.sys_id ?? lifecycle.version?.id ?? 'read back'}`,
+                summary: `Published ${sysID}; active=${lifecycle.active}; version=${unwrapSysId(lifecycle.version) || 'read back'}`,
                 breadcrumbs: [{ action: 'status', cmd: `jsn flows status ${sysID}`, description: 'Verify the flow will run' }],
               });
             }
@@ -502,10 +502,11 @@ export function flowsCmd(wrap) {
               table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow',
             }));
             const status = await flowStatus(app.sdk, sysID);
+            const warned = status.checks.some(check => check.warning);
 
             return app.ok(status, {
-              summary: `${status.ok ? '✅' : '❌'} ${status.flow.name} (${status.flow.type})\n${renderChecks(status.checks)}`,
-              breadcrumbs: status.ok ? [] : [{ action: 'publish', cmd: `jsn flows publish ${sysID}`, description: 'Publish this flow' }],
+              summary: `${!status.ok ? '❌' : warned ? '⚠️' : '✅'} ${status.flow.name} (${status.flow.type})\n${renderChecks(status.checks)}`,
+              breadcrumbs: status.ok && !warned ? [] : [{ action: 'publish', cmd: `jsn flows publish ${sysID}`, description: 'Publish this flow' }],
             });
           }),
         })
