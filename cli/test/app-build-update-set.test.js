@@ -687,7 +687,10 @@ test('timestamps, ids and package file names are stable and ServiceNow-shaped, a
 test('a package installs a table after its unique column and refuses an unsafe or colliding dictionary file name', async (t) => {
   const TABLE = 'x_1_demo_loan';
   const records = {
-    'sys_db_object/loan': { sys_id: 'a'.repeat(32), table: 'sys_db_object', fields: { name: TABLE, label: 'Loan' } },
+    'sys_db_object/loan': {
+      sys_id: 'a'.repeat(32), table: 'sys_db_object',
+      fields: { name: TABLE, label: 'Loan', super_class: 'task' },
+    },
     'sys_dictionary/table': { sys_id: '0'.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, element: '', internal_type: 'collection' } },
     'sys_dictionary/key': { sys_id: 'f'.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, element: 'key', internal_type: 'string', unique: 'true' } },
   };
@@ -704,6 +707,19 @@ test('a package installs a table after its unique column and refuses an unsafe o
   const inventory = entries.find(entry => entry.name === '/package_inventory.csv').bytes.toString('utf8');
   assert.ok(inventory.includes(`update/sys_dictionary_${TABLE}_null.xml;`), inventory);
   assert.ok(inventory.includes(`update/sys_dictionary_${'f'.repeat(32)}.xml;`), inventory);
+  // The table ships as its own update file, keeping its parent reference and identity direct.
+  const objectPath = `/update/sys_db_object_${'a'.repeat(32)}.xml`;
+  const objectEntry = entries.find(entry => entry.name === objectPath);
+  assert.ok(objectEntry, `missing ${objectPath}`);
+  assert.equal(entries.some(entry => entry.name.startsWith('/update/sys_metadata_link_')), false, 'the table is not wrapped');
+  assert.ok(inventory.includes(`update/sys_db_object_${'a'.repeat(32)}.xml;`), inventory);
+  assert.ok(entries.findIndex(entry => entry.name === objectPath) < entries.findIndex(entry => entry.name === columnPath),
+    'the table record precedes its column records');
+  const objectXml = objectEntry.bytes.toString('utf8');
+  assert.ok(objectXml.includes(`<sys_id>${'a'.repeat(32)}</sys_id>`), objectXml);
+  assert.ok(objectXml.includes(`<sys_scope display_value="x_1_demo">${APP_SYS_ID}</sys_scope>`), objectXml);
+  assert.ok(objectXml.includes(`<sys_update_name>sys_db_object_${'a'.repeat(32)}</sys_update_name>`), objectXml);
+  assert.ok(objectXml.includes('<super_class name="task">task</super_class>'), objectXml);
   const tableEntry = dictionary.find(entry => entry.name === tablePath);
   const columnEntry = dictionary.find(entry => entry.name === columnPath);
   const [tableRow] = recordRows(tableEntry.bytes.toString('utf8'));
@@ -754,6 +770,25 @@ test('a package installs a table after its unique column and refuses an unsafe o
     return true;
   });
   assert.equal(fs.existsSync(duplicateOut), false, 'the refused build writes no artifact');
+
+  const unsafeTable = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      ...records,
+      'sys_db_object/loan': {
+        sys_id: 'a'.repeat(32), table: 'sys_db_object',
+        fields: { name: '../escape', label: 'Loan', super_class: 'task' },
+      },
+    },
+  });
+  const unsafeTableOut = path.join(unsafeTable, 'unsafe-table.zip');
+  await assert.rejects(appSubcommand('build').run({ dir: unsafeTable, out: unsafeTableOut, backend: 'package' }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('records/sys_db_object/loan.json')
+      && line.includes('not a valid table name')), JSON.stringify(error.errors));
+    return true;
+  });
+  assert.equal(fs.existsSync(unsafeTableOut), false, 'the refused build writes no artifact');
 });
 
 // ── single-file records ──────────────────────────────────────────────────
@@ -1198,9 +1233,11 @@ test('jsn app build accepts the record files the help and app init show, and the
   assert.ok(definitionIndex('incident', 'user_name') < rowFor('clerk.8').index);
   assert.ok(definitionIndex('sys_user_group', 'user_name') < rowFor('clerk.7').index);
   assert.ok(definitionIndex('sys_hub_flow', 'user_name') < rowFor('clerk.9').index);
-  const tableDefinitionIndex = packageEntries.find(({ entry }) => entry.name.includes('/update/sys_metadata_link_') &&
-    entry.bytes.toString('utf8').includes(`<documentkey>${'6'.repeat(32)}</documentkey>`))?.index;
-  assert.ok(tableDefinitionIndex < rowFor('clerk.4').index, 'the new table definition precedes its new_only row');
+  const tableDefinition = packageEntries.find(({ entry }) =>
+    entry.name === `/update/sys_db_object_${'6'.repeat(32)}.xml`);
+  assert.ok(tableDefinition?.entry.bytes.toString('utf8').includes(`<name>${own}</name>`),
+    'the new table ships unwrapped as its own update file');
+  assert.ok(tableDefinition.index < rowFor('clerk.4').index, 'the new table definition precedes its new_only row');
 
   // Plan and readback skip demo rows without --demo-data and name them instead of calling them missing.
   const demoProject = readAppProject(writeAppProject(t, {

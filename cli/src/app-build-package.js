@@ -262,6 +262,18 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
     }
   }
 
+  // A table record names the table it defines; a partial update may omit the name. Keep a
+  // given name a valid table name (never a path) before a deploy probes it.
+  for (const record of packagedRecords(project)) {
+    if (record.table !== 'sys_db_object' || !Object.prototype.hasOwnProperty.call(record.fields ?? {}, 'name')) continue;
+    const at = record.child ? `${record.file} (child ${record.table}/${record.sys_id})` : record.file;
+    const name = record.fields.name;
+    if (typeof name !== 'string' || !TABLE_NAME.test(name)) {
+      errors.push(`${at}: fields.name ${JSON.stringify(name)} is not a valid table name for a sys_db_object record `
+        + '(use lowercase letters, digits and "_", starting with a letter)');
+    }
+  }
+
   // The table's own dictionary row is named after the table in the archive.
   // Keep that name a valid table name (never a path) and refuse two rows for one table.
   const dictionaryTables = new Map();

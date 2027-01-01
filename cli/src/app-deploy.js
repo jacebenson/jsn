@@ -641,11 +641,14 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
     // before either install success or Flow Designer publication is allowed.
     if (record.table === 'sys_db_object') {
       const name = rawText(found[0].name).trim();
-      const storedScope = read.present.has('sys_scope') ? rawText(found[0].sys_scope) : '';
-      const owned = !read.present.has('sys_scope') || storedScope === String(appSysId);
+      const scopeReadable = read.present.has('sys_scope');
+      const storedScope = scopeReadable ? rawText(found[0].sys_scope) : '';
+      const owned = scopeReadable && storedScope === String(appSysId);
       if (!TABLE_NAME.test(name)) {
         differences.push(`sys_db_object/${record.sys_id}: cannot verify actual table: `
           + (name ? `installed name ${JSON.stringify(name)} is not a valid table name` : 'the installed row has no name'));
+      } else if (!scopeReadable) {
+        differences.push(`sys_db_object/${record.sys_id}: cannot verify table ownership: the instance did not return sys_scope`);
       } else if (owned) {
         if (!checkedTables.has(name)) {
           let missing = '';
