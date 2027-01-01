@@ -28,15 +28,18 @@ import {
 import { buildAppPackage, buildRecordXml } from '../src/app-build-package.js';
 import { planFluentConversion } from '../src/app-convert.js';
 import { pullApplication } from '../src/app-pull.js';
-import { fieldDifference } from '../src/app-deploy.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { appCmd } from '../src/commands/app.js';
+import { deployAppPackage, fieldDifference, verifyInstall } from '../src/app-deploy.js';
+import { planAppPackage } from '../src/app-plan.js';
+import { quoteShellArg } from '../src/helpers.js';
 import { createYamlWorkflowMock } from './helpers/yaml-workflow-mock.js';
 import {
   writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SIMPLE_RULE, SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_JS,
   singleFileRecord, singleFileMetadata, sym, tombstoneMetadata,
 } from './support/app-project-fixtures.js';
+import { scenarioPackagedTableVerification } from './support/app-deploy-scenarios.js';
 
 const CLI = path.resolve('bin/jsn.js');
 const NOW = new Date('2026-11-26T12:34:56Z');
@@ -1784,7 +1787,7 @@ test('jsn app build ships the sys_app record whole, names the version it carries
   assert.deepEqual(global.filter(row => row.sys_package || row.sys_scope), []);
 });
 
-test('an app.js version that differs from the sys_app record is refused before anything is written', (t) => {
+test('an app.js version that differs from the sys_app record, and a new table with no dictionary row of its own, are refused before anything is written', async (t) => {
   const root = writeAppProject(t, happyProjectSpec({ appYaml: versionedAppJs('1.2.0'), records: { 'sys_app/demo-app': APP_ROW } }));
   const out = path.join(root, 'app.xml');
   const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', out, '--json'], {
@@ -1793,4 +1796,110 @@ test('an app.js version that differs from the sys_app record is refused before a
   assert.equal(run.status, 1, run.stdout);
   assert.match(run.stdout + run.stderr, /records\/sys_app\/demo-app\.json: fields\.version \\"1\.1\.0\\" differs from app\.version \\"1\.2\.0\\" in app\.js/);
   assert.equal(fs.existsSync(out), false, 'no artifact');
+
+  // The installer makes a new table from the table's own sys_dictionary row. Without one the
+  // sys_db_object record and the columns land, every record verifies, and there is no table.
+  const TABLE = 'x_1_demo_loan';
+  const table = { sys_id: '1'.repeat(32), table: 'sys_db_object', fields: { name: TABLE, label: 'Loan' } };
+  const column = { sys_id: '2'.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, element: 'state', internal_type: 'string' } };
+  const own = { sys_id: '3'.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, internal_type: 'collection' } };
+  const project = (records, backend = 'package') => writeAppProject(t, {
+    appYaml: versionedAppJs('1.1.0').replace(/"backend": "[^"]+"/, `"backend": "${backend}"`), records, code: {},
+  });
+  const without = { 'sys_db_object/loan': table, 'sys_dictionary/state': column };
+  const complete = { ...without, 'sys_dictionary/loan': own };
+  const columns = { name: {}, label: {}, element: {}, internal_type: {} };
+  const schema = { tables: { sys_db_object: columns, sys_dictionary: columns }, hierarchy: {} };
+  // An instance that answers a read of the table as `status` says, and records anything past the checks.
+  const instance = (status) => {
+    const calls = [];
+    const limits = [];
+    return {
+      calls,
+      limits,
+      baseURL: 'https://demo.example',
+      async listStrict(name, params) {
+        calls.push(name);
+        if (name === 'sys_db_object' && params.get('sysparm_query')?.startsWith('name=')) return [{ name: params.get('sysparm_query').slice(5), sys_id: '9'.repeat(32) }];
+        if (name === 'sys_dictionary' && params.get('sysparm_query')?.startsWith('nameIN')) return Object.keys(columns).map(element => ({ name: params.get('sysparm_query').split(/nameIN|\^/)[1], element, internal_type: 'string' }));
+        if (name === TABLE) limits.push(params.get('sysparm_limit'));
+        if (name === TABLE && status) throw Object.assign(new Error(status === 400 ? `Invalid table ${TABLE}` : 'Access denied'), { status });
+        return [];
+      },
+      async list(name) { calls.push(name); return []; },
+      async rawRequest(url) { calls.push(`raw ${url}`); throw Object.assign(new Error('past the checks'), { status: 404 }); },
+      async _warmSession() { calls.push('session'); throw new Error('past the checks'); },
+    };
+  };
+  const refusal = ({ root: dir }) => `records/sys_db_object/loan.json: the instance has no table ${TABLE}, and the project has no sys_dictionary record for the table itself, `
+    + `so installing it would not create the table. Add one: jsn app add sys_dictionary --dir ${quoteShellArg(dir)} -f name=${TABLE} -f internal_type=collection`;
+  const read = records => readAppProject(project(records));
+  const deploy = (sdk, records, loaded = read(records)) => deployAppPackage({ sdk, project: loaded, schema });
+  const bare = read(without);
+
+  const missing = instance(400);
+  await assert.rejects(deploy(missing, null, bare), error => error.code === 'invalid_project' && assert.deepEqual(error.errors, [refusal(bare)]) === undefined);
+  assert.deepEqual([missing.calls, missing.limits], [[TABLE], ['1']], 'one bounded read, and no upload');
+  await assert.rejects(deploy(instance(400), { ...without, 'sys_dictionary/loan': { ...own, fields: { ...own.fields, internal_type: 'string' } } }), { code: 'invalid_project' });
+  assert.deepEqual((await planAppPackage({ sdk: instance(400), project: bare, schema })).problems, [refusal(bare)]);
+  const checked = path.join(root, 'checked.zip');
+  const app = sdk => ({ sdk, requireInstance() {}, getEffectiveInstance: () => 'https://demo.example' });
+  const check = (dir, sdk) => appSubcommand('build').run({ dir, out: checked, checkSchema: true, 'check-schema': true }, app(sdk));
+  await assert.rejects(check(bare.root, instance(400)), error => assert.deepEqual(error.errors, [refusal(bare)]) === undefined);
+  assert.equal(fs.existsSync(checked), false, 'no artifact');
+
+  // The table's own row, a table the instance has, and one it has but will not show all go on to the upload.
+  for (const [status, records] of [[400, complete], [0, without], [403, without]]) {
+    await assert.rejects(deploy(instance(status), records), /past the checks/);
+  }
+  // A read that failed for another reason is neither.
+  const down = instance(500);
+  const unread = `Could not tell whether the instance has the table ${TABLE}: Access denied`;
+  await assert.rejects(deploy(down, without), { status: 500, message: unread });
+  assert.deepEqual(down.calls, [TABLE]);
+  const typo = read({ ...without, 'sys_dictionary/state': { ...column, fields: { ...column.fields, colour: 'red' } } });
+  const { problems } = await planAppPackage({ sdk: instance(500), project: typo, schema });
+  assert.equal(problems.length, 2);
+  assert.match(problems[0], /colour/);
+  assert.equal(problems[1], unread, 'the field problem is kept');
+
+  // Without an instance a build cannot tell a new table from a change to an old one, so it says what to add.
+  // An update set is only ever warned about.
+  for (const backend of ['package', 'update-set']) {
+    const about = result => (result.data.warnings ?? []).filter(line => line.includes(TABLE));
+    const build = dir => appSubcommand('build').run({ dir, out: path.join(root, `app-${backend}`) });
+    const dir = project(without, backend);
+    const warning = `records/sys_db_object/loan.json: no sys_dictionary record for the table ${TABLE} itself. `
+      + `If ${TABLE} is new on the target, it may not be created without one: jsn app add sys_dictionary --dir ${quoteShellArg(dir)} -f name=${TABLE} -f internal_type=collection`;
+    assert.deepEqual(about(await build(dir)), [warning], backend);
+    assert.deepEqual(about(await build(project(complete, backend))), [], backend);
+    if (backend === 'update-set') assert.deepEqual(about(await check(dir, instance(400))), [warning], 'checked update set');
+  }
+
+  // After the install the table is probed by the name on the installed row.
+  const verifyInstance = status => {
+    const loaded = read(complete);
+    return {
+      async list(name, params) {
+        if (name === 'sys_app') return [];
+        const query = params.get('sysparm_query') || '';
+        const sysId = query.startsWith('sys_id=') ? query.slice('sys_id='.length) : '';
+        const record = loaded.records.find(entry => entry.table === name && entry.sys_id === sysId);
+        return record ? [{ sys_id: sysId, sys_scope: APP_SYS_ID, ...record.fields }] : [];
+      },
+      async listStrict(name) {
+        if (name === TABLE) {
+          if (status) throw Object.assign(new Error(status === 400 ? `Invalid table ${TABLE}` : 'Access denied'), { status });
+          return [];
+        }
+        return [];
+      },
+    };
+  };
+  const gone = new RegExp(`sys_db_object/${table.sys_id}: the installed table ${TABLE} does not exist: Invalid table ${TABLE}`);
+  const mismatches = async status => (await verifyInstall({ sdk: verifyInstance(status), project: read(complete), before: new Map() })).mismatches;
+  assert.ok((await mismatches(400)).some(line => gone.test(line)));
+  assert.ok(!(await mismatches(0)).some(line => gone.test(line)));
+
+  await scenarioPackagedTableVerification(t);
 });

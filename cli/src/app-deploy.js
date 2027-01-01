@@ -40,9 +40,12 @@ import { AppError, CodeAPI, CodeUsage } from './errors.js';
 import {
   buildPackageZip, packageAppSysId, packagedDeletes, recordVerificationFields, scopeVerificationFields,
 } from './app-build-package.js';
-import { errInvalidProject } from './app-project.js';
+import { errInvalidProject, TABLE_NAME } from './app-project.js';
 import { projectRecords } from './app-install-unit.js';
-import { checkRecordsAgainstSchema, mergePackageSchema, readInstanceSchema, uncheckedRecordsError } from './app-schema.js';
+import { absent } from './discovery-core.js';
+import {
+  checkRecordsAgainstSchema, mergePackageSchema, newTableErrors, readInstanceSchema, tableProbeFailure, uncheckedRecordsError,
+} from './app-schema.js';
 import { isSuccessfulProgress, waitForCicdProgress } from './update-set-apply.js';
 import { publishFlows } from './flow-publish.js';
 import { parseUploadFormCSRF } from './sdk.js';
@@ -593,10 +596,15 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
   let verified = 0;
   const skipped = [];
   const matchedByKey = [];
+  const checkedTables = new Map();
   for (const record of projectRecords(project)) {
     const fields = recordVerificationFields(record, app);
     const columns = schema?.tables?.[record.table];
-    const read = await readInstalledRow(sdk, record, fields.map(field => field.name));
+    const fieldNames = fields.map(field => field.name);
+    // A partial sys_db_object update can omit name from the package record;
+    // ask for it so the probe uses the installed row's name, not the declaration.
+    if (record.table === 'sys_db_object' && !fieldNames.includes('name')) fieldNames.push('name');
+    const read = await readInstalledRow(sdk, record, fieldNames);
     const found = read.rows;
     if (found.length !== 1) {
       mismatches.push(`${record.table}/${record.sys_id}: expected exactly one record, the instance returned ${found.length}`
@@ -604,6 +612,40 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
       continue;
     }
     const differences = [];
+    // A matching sys_db_object row does not prove that the installer made
+    // the table. Probe the actual Table API, including empty existing tables,
+    // before either install success or Flow Designer publication is allowed.
+    if (record.table === 'sys_db_object') {
+      const name = rawText(found[0].name).trim();
+      const storedScope = read.present.has('sys_scope') ? rawText(found[0].sys_scope) : '';
+      const owned = !read.present.has('sys_scope') || storedScope === String(appSysId);
+      if (!TABLE_NAME.test(name)) {
+        differences.push(`sys_db_object/${record.sys_id}: cannot verify actual table: `
+          + (name ? `installed name ${JSON.stringify(name)} is not a valid table name` : 'the installed row has no name'));
+      } else if (owned) {
+        if (!checkedTables.has(name)) {
+          let missing = '';
+          try {
+            const result = await sdk.listStrict(name, new URLSearchParams({
+              sysparm_fields: 'sys_id',
+              sysparm_limit: '1',
+              sysparm_display_value: 'false',
+            }));
+            if (!Array.isArray(result)) {
+              const malformed = new Error(`Malformed table response for ${name}: expected a result array`);
+              malformed.code = 'malformed_response';
+              throw malformed;
+            }
+          } catch (error) {
+            if (absent(error)) missing = error.message;
+            else throw tableProbeFailure(error, `sys_db_object/${record.sys_id}: the actual table ${name} could not be verified`);
+          }
+          checkedTables.set(name, missing);
+        }
+        const missing = checkedTables.get(name);
+        if (missing) differences.push(`sys_db_object/${record.sys_id}: the installed table ${name} does not exist: ${missing}`);
+      }
+    }
     for (const field of fields) {
       // A field the payload never expected to read back, or one this table does
       // not expose at all, is not a disagreement - it is unverifiable and is
@@ -1063,6 +1105,8 @@ export async function deployAppPackage({
   // A record whose table returned no columns was never checked. Uploading it
   // would repeat the original silent-drop bug, so a deploy fails closed.
   if (outcome.unchecked.length) throw uncheckedRecordsError(outcome.unchecked);
+  const uncreated = await newTableErrors(sdk, project);
+  if (uncreated.length) throw errInvalidProject(uncreated);
   const schemaChecks = {
     checked: true,
     source: schema ? 'file' : 'instance',
