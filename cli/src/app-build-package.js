@@ -397,12 +397,12 @@ export function buildScopeXml(project) {
  * Element order is fixed by recordVerificationFields. A reserialization of the
  * same project is therefore byte-identical.
  *
- * `packageFields: false` drops the package's own write instructions (`sys_scope`
- * and `sys_update_name`) and keeps only the record's identity and content. That
- * is the shape a Metadata Snapshot payload has: the reference payload carries
- * the source row's sys_id and fields and no scope or update name, because the
- * installer stamps the application scope from the snapshot that carries it and
- * computes the update name itself.
+ * `packageFields: false` is the shape a Metadata Snapshot payload has: the
+ * record without `sys_update_name`, which the installer computes itself. The
+ * scope stays in, because the installer adds it on some tables only: on
+ * a dev instance a sys_alias shipped without one got the app's, and a flow's inputs,
+ * steps and stages landed with a blank scope. A table with no such column
+ * ignores the element.
  *
  * Nested children (issue #764) are sibling record elements inside the same
  * `<record_update>`: that is the platform's own multi-record payload shape, and
@@ -420,7 +420,7 @@ export function buildRecordXml(record, app, { packageFields = true, placement = 
   const table = record.table;
   const fields = packageFields
     ? recordVerificationFields(record, app)
-    : recordVerificationFields(record, app).filter(field => field.name !== 'sys_scope' && field.name !== 'sys_update_name');
+    : recordVerificationFields(record, app).filter(field => field.name !== 'sys_update_name');
   const list = listWrapper(record, viewNames);
   const lines = [
     '<?xml version="1.0"?>',
@@ -757,10 +757,8 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
       warns.add(record.table);
       warnings.push(defaultWrappedWarning(record.table));
     }
-    // The wrapper carries the record's identity and content only — no
-    // sys_scope/sys_update_name write instructions, which are the package's
-    // bookkeeping and not the row's fields. The installer scopes the row
-    // from the snapshot and computes the update name itself.
+    // The payload names the row's scope and leaves out sys_update_name; see
+    // buildRecordXml.
     const innerXml = buildRecordXml(record, app, { packageFields: false, viewNames });
     recordFiles.push({
       name: metadataLinkXmlPath(record),
