@@ -32,7 +32,7 @@ import { pullApplication } from '../src/app-pull.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { appCmd } from '../src/commands/app.js';
-import { deployAppPackage, fieldDifference, verifyInstall } from '../src/app-deploy.js';
+import { deployAppPackage, fieldDifference, packagedDesignerRecords, verifyInstall } from '../src/app-deploy.js';
 import { planAppPackage, planSummary } from '../src/app-plan.js';
 import { quoteShellArg } from '../src/helpers.js';
 import { createYamlWorkflowMock } from './helpers/yaml-workflow-mock.js';
@@ -1008,6 +1008,113 @@ test('jsn app build accepts the record files the help and app init show, and the
   assert.equal(fields.active, 'true');
   assert.equal(fields.access, 'package_private');
   assert.equal(fields.script, body);
+
+  // In a package, a row every upgrade reapplies travels in a snapshot; a new-install or demo row travels as itself. `unload` loads
+  // before `update` creates the app's own tables and columns, so a new-install row that needs one waits in `update` as a snapshot,
+  // after the package's table and column definitions. Ownership, escaping and archive order are checked on the parsed payloads.
+  const own = 'x_example_clerk';
+  const user = (n, install, table = 'sys_user', fields = {}) => ({
+    sys_id: String(n).repeat(32), table, install, fields: { user_name: `clerk.${n}`, ...fields },
+  });
+  const packageEntries = buildAppPackage(readAppProject(writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      [`sys_db_object/${own}`]: { sys_id: '6'.repeat(32), table: 'sys_db_object', fields: { name: own, label: 'Clerk' } },
+      'sys_dictionary/group-user-name': { sys_id: '8'.repeat(32), table: 'sys_dictionary', fields: { name: 'sys_user_group', element: 'user_name', internal_type: 'string' } },
+      'sys_dictionary/flow-user-name': { sys_id: 'f'.repeat(32), table: 'sys_dictionary', fields: { name: 'sys_hub_flow', element: 'user_name', internal_type: 'string' } },
+      'sys_dictionary/incident-user-name': { sys_id: 'e'.repeat(32), table: 'sys_dictionary', fields: { name: 'incident', element: 'user_name', internal_type: 'string' } },
+      'sys_user/always': user(1, 'always'),
+      'sys_user/new-only': user(2, 'new_only'),
+      'sys_user/demo': user(3, 'demo', 'sys_user', { first_name: 'A & <B>' }),
+      [`${own}/new-only`]: user(4, 'new_only', own, { first_name: 'Cook & <Serve>' }),
+      [`${own}/demo`]: user(5, 'demo', own),
+      'sys_user_group/new-only': user(7, 'new_only', 'sys_user_group'),
+      'sys_hub_flow/new-only': user(9, 'new_only', 'sys_hub_flow', { first_name: 'Flow & <Meta>' }),
+      'incident/new-only': { sys_id: 'a'.repeat(32), table: 'incident', install: 'new_only', fields: { short_description: 'Inc & <New>', user_name: 'clerk.8' } },
+    },
+  })), { now: NOW }).entries.map((entry, index) => ({ entry, index }));
+  const shipped = new Map();
+  for (const { entry, index } of packageEntries) {
+    if (!entry.name.endsWith('.xml') || !entry.bytes.includes('clerk.') && !entry.bytes.includes('A &amp;')) continue;
+    const xml = entry.bytes.toString('utf8');
+    const [outer] = recordRows(xml);
+    const inner = outer.table === 'sys_metadata_link' ? recordRows(outer.payload[0])[0] : outer;
+    const name = inner.user_name?.[0] ?? 'clerk.3';
+    shipped.set(name, { folder: entry.name.split('/')[1], outer, inner, xml, index });
+  }
+  const rowFor = name => {
+    const found = shipped.get(name);
+    assert.ok(found, `missing packaged row ${name}`);
+    return found;
+  };
+  assert.deepEqual([...shipped.keys()].sort(), [
+    'clerk.1', 'clerk.2', 'clerk.3', 'clerk.4', 'clerk.5', 'clerk.7', 'clerk.8', 'clerk.9',
+  ]);
+  const definitionIndex = (table, element) => packageEntries.find(({ entry }) => {
+    if (!entry.name.includes('/update/sys_dictionary_')) return false;
+    const xml = entry.bytes.toString('utf8');
+    return xml.includes(`<name>${table}</name>`) && xml.includes(`<element>${element}</element>`);
+  })?.index;
+  for (const [name, row] of [
+    ['clerk.1', ['update', 'sys_metadata_link', 'update', 'sys_user']],
+    ['clerk.2', ['unload', 'sys_user', undefined, 'sys_user']],
+    ['clerk.3', ['unload.demo', 'sys_user', undefined, 'sys_user']],
+    ['clerk.4', ['update', 'sys_metadata_link', 'unload', own]],
+    ['clerk.5', ['unload.demo', own, undefined, own]],
+    ['clerk.7', ['update', 'sys_metadata_link', 'unload', 'sys_user_group']],
+    ['clerk.8', ['update', 'sys_metadata_link', 'unload', 'incident']],
+    ['clerk.9', ['update', 'sys_metadata_link', 'unload', 'sys_hub_flow']],
+  ]) {
+    const found = rowFor(name);
+    assert.deepEqual([found.folder, found.outer.table, found.outer.directory?.[0], found.inner.table], row, name);
+    assert.deepEqual(found.outer.sys_scope, [APP_SYS_ID], `${name} names this app`);
+    assert.equal(found.inner.sys_scope?.[0], APP_SYS_ID, `${name} payload names this app`);
+    if (found.outer.table === 'sys_metadata_link') {
+      assert.equal(found.inner.sys_update_name, undefined, `${name} snapshot leaves the update name to the installer`);
+      assert.equal(found.outer.sys_update_name?.[0], `sys_metadata_link_${found.outer.sys_id}`);
+    } else {
+      assert.equal(found.inner.sys_update_name?.[0], `${found.inner.table}_${found.inner.sys_id}`);
+    }
+  }
+  assert.deepEqual(rowFor('clerk.3').xml.match(/<first_name>[^<]+/)?.[0], '<first_name>A &amp; &lt;B&gt;');
+  assert.equal(rowFor('clerk.4').outer.payload[0].includes('Cook &amp; &lt;Serve&gt;'), true);
+  assert.equal(rowFor('clerk.9').outer.payload[0].includes('Flow &amp; &lt;Meta&gt;'), true);
+  // The table's column definition is before the row on that table, even when incident sorts before sys_dictionary.
+  assert.ok(definitionIndex('incident', 'user_name') < rowFor('clerk.8').index);
+  assert.ok(definitionIndex('sys_user_group', 'user_name') < rowFor('clerk.7').index);
+  assert.ok(definitionIndex('sys_hub_flow', 'user_name') < rowFor('clerk.9').index);
+  const tableDefinitionIndex = packageEntries.find(({ entry }) => entry.name.includes('/update/sys_metadata_link_') &&
+    entry.bytes.toString('utf8').includes(`<documentkey>${'6'.repeat(32)}</documentkey>`))?.index;
+  assert.ok(tableDefinitionIndex < rowFor('clerk.4').index, 'the new table definition precedes its new_only row');
+
+  // Plan and readback skip demo rows without --demo-data and name them instead of calling them missing.
+  const demoProject = readAppProject(writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: { 'sys_user/always': user(1, 'always'), 'sys_user/demo': user(2, 'demo') },
+  }));
+  const planSdk = {
+    async listStrict(table, query) {
+      if (table === 'sys_user' && query.get('sysparm_query') === `sys_id=${'1'.repeat(32)}`) {
+        return [{
+          sys_id: '1'.repeat(32), sys_scope: APP_SYS_ID,
+          sys_update_name: `sys_user_${'1'.repeat(32)}`, user_name: 'clerk.1',
+        }];
+      }
+      return [];
+    },
+  };
+  const planSchema = { tables: { sys_user: { user_name: { type: 'string' } } }, hierarchy: {} };
+  const skippedPlan = async demoData => planAppPackage({ sdk: planSdk, project: demoProject, schema: planSchema, demoData });
+  const withoutDemo = await skippedPlan(false);
+  assert.deepEqual(withoutDemo.adds.filter(row => row.table === 'sys_user'), []);
+  assert.deepEqual(withoutDemo.skipped_records, [`sys_user/${'2'.repeat(32)} (install: demo; --demo-data not requested)`]);
+  assert.match(planSummary(withoutDemo, 'fixture'), /records skipped for demo data \(1\)/);
+  const withDemo = await skippedPlan(true);
+  assert.deepEqual(withDemo.skipped_records, []);
+  assert.deepEqual(withDemo.adds.filter(row => row.table === 'sys_user').map(row => row.sys_id), ['2'.repeat(32)]);
+  const demoFlow = [{ sys_id: '3'.repeat(32), table: 'sys_hub_flow', install: 'demo', fields: { name: 'Demo flow' } }];
+  assert.deepEqual(packagedDesignerRecords({ records: demoFlow }), []);
+  assert.deepEqual(packagedDesignerRecords({ records: demoFlow }, { demoData: true }).map(item => item.sys_id), ['3'.repeat(32)]);
 });
 
 test('an unknown backend is refused explicitly, never silently downgraded to update-set', (t) => {

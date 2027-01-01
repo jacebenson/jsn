@@ -115,7 +115,7 @@ export const APP_PROJECT_VERSION = 1;
 // Human-readable install-timing policy on a record (#1086), mapped to
 // ServiceNow's package directory names (KB0689588):
 //   always   (default, omitted) -> update      (new installs and every upgrade)
-//   new_only                    -> unload      (new installs only)
+//   new_only                    -> unload      (new installs, and every install from a file)
 //   demo                        -> unload.demo (new installs with demo data)
 export const INSTALL_DIRECTORIES = Object.freeze({
   always: 'update',

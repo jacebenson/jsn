@@ -35,7 +35,9 @@
 // does not extend `sys_metadata` is not reapplied by an upgrade, so it travels
 // as a Metadata Snapshot instead: one `sys_metadata_link` document whose payload
 // is the record's own identity and fields (app-metadata-link.js holds the
-// decision and the row's shape). Install and upgrade both apply the payload, and
+// decision and the row's shape). A `new_only` or `demo` row ships bare whatever
+// its table, except a `new_only` row on a table or column this package creates, which
+// would load before it exists. Install and upgrade both apply the payload, and
 // the readback still reads the record's own table — verification compares the
 // same recordVerificationFields either way, because the wrapped row's content is
 // unchanged.
@@ -546,6 +548,13 @@ export function buildInventory({ app, files }) {
  * on whether the row already exists — a reference to a record written later can
  * come back empty. Ordering the dependency first removes that reliance.
  *
+ * A packaged table or column is also defined before the rows that need it: a
+ * sys_dictionary row waits for the sys_db_object row naming its table, and a
+ * record on a table waits for that table's packaged sys_db_object and
+ * sys_dictionary rows. Both travel as update documents so a new_only row on a
+ * new table or column loads after its definition even when the table name sorts
+ * before sys_dictionary.
+ *
  * Only values that are the sys_id of another record in *this* package count.
  * References to records outside the package (sys_user, a platform table) cannot
  * be ordered and are left alone.
@@ -560,8 +569,44 @@ export function buildInventory({ app, files }) {
  */
 export function orderRecordsByReferences(records) {
   const position = new Map(records.map((record, index) => [record.sys_id, index]));
+  const tableDefinitions = new Map();
+  const columnDefinitions = new Map();
+  const addDefinition = (map, name, sysId) => {
+    if (!name || !sysId) return;
+    const list = map.get(name);
+    if (list) {
+      if (!list.includes(sysId)) list.push(sysId);
+    } else {
+      map.set(name, [sysId]);
+    }
+  };
+  for (const record of records) {
+    if (record.table === 'sys_db_object') addDefinition(tableDefinitions, String(record.fields?.name ?? ''), record.sys_id);
+    if (record.table === 'sys_dictionary') addDefinition(columnDefinitions, String(record.fields?.name ?? ''), record.sys_id);
+  }
+  const schemaDependencies = (record) => {
+    const found = [];
+    const add = (sysId) => {
+      if (sysId && sysId !== record.sys_id && position.has(sysId) && !found.includes(sysId)) found.push(sysId);
+    };
+    // A column row belongs to the table it describes, so the table exists first.
+    if (record.table === 'sys_dictionary') {
+      for (const sysId of tableDefinitions.get(String(record.fields?.name ?? '')) ?? []) add(sysId);
+    } else {
+      for (const source of projectRecords({ records: [record] })) {
+        if (source.table === 'sys_dictionary') {
+          for (const sysId of tableDefinitions.get(String(source.fields?.name ?? '')) ?? []) add(sysId);
+          continue;
+        }
+        for (const sysId of tableDefinitions.get(source.table) ?? []) add(sysId);
+        for (const sysId of columnDefinitions.get(source.table) ?? []) add(sysId);
+      }
+    }
+    return found.sort((left, right) => position.get(left) - position.get(right));
+  };
   const dependencies = new Map(records.map(record => [record.sys_id,
-    dependenciesOf(record, position)]));
+    [...new Set([...dependenciesOf(record, position), ...schemaDependencies(record)])]
+      .sort((left, right) => position.get(left) - position.get(right))]));
 
   // Strongly connected components (Tarjan). Edges point from a record to the
   // records it references, so a component completes only after every component
@@ -739,6 +784,8 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
     }
   }
 
+  const ownTables = new Set(ordered.filter(record => record.table === 'sys_db_object').map(record => record.fields?.name));
+  const ownColumns = new Set(projectRecords(project).filter(record => record.table === 'sys_dictionary').map(({ fields }) => `${fields?.name}.${fields?.element}`));
   const viewNames = listViewNames(projectRecords(project));
   const recordFiles = [];
   for (const record of ordered) {
@@ -747,7 +794,16 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
       continue;
     }
     const decision = decisions.get(record.sys_id);
-    if (decision.decision === METADATA) {
+    // A snapshot exists so an upgrade reapplies the row. The installer reapplies
+    // `unload` and `unload.demo` itself, and the demo load can skip a snapshot
+    // while reporting success, so those rows ship plain, as the Now SDK ships them.
+    // `unload` loads before `update` creates this package's tables and columns, and a
+    // row or value with nowhere to go is dropped unreported, so that row waits in
+    // `update` as a snapshot.
+    const beforeItsTable = record.install === 'new_only'
+      && (ownTables.has(record.table) || Object.keys({ ...record.fields, ...record.code }).some(name => ownColumns.has(`${record.table}.${name}`)));
+    // A row that needs a table or column this package creates waits in update even when its table is metadata.
+    if (!beforeItsTable && (decision.decision === METADATA || installDirectory(record.install) !== UPDATE_DIR)) {
       recordFiles.push({ name: recordXmlPath(record), bytes: Buffer.from(buildRecordXml(record, app, { viewNames }), 'utf8') });
       continue;
     }
@@ -761,7 +817,7 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
     // buildRecordXml.
     const innerXml = buildRecordXml(record, app, { packageFields: false, viewNames });
     recordFiles.push({
-      name: metadataLinkXmlPath(record),
+      name: metadataLinkXmlPath(beforeItsTable ? { ...record, install: 'always' } : record),
       bytes: Buffer.from(buildMetadataLinkXml({ record, app, appSysId, innerXml }), 'utf8'),
     });
   }
