@@ -212,10 +212,11 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
   // already refuses an unknown child table; this is the build's own refusal for
   // a project object that did not come from the reader. Naming both tables is
   // the actionable part: a new table needs an explicit placement decision.
-  for (const record of project?.records ?? []) {
+  for (const record of projectRecords(project)) {
+    const at = record.child ? `${record.file} (child ${record.table}/${record.sys_id})` : record.file;
     for (const child of record.children ?? []) {
       if (childPlacement(record.table, child.table) === null) {
-        errors.push(`${record.file}: child table "${child.table}" is not a known child of "${record.table}"`);
+        errors.push(`${at}: child table "${child.table}" is not a known child of "${record.table}"`);
       }
     }
   }
@@ -363,14 +364,10 @@ export function buildScopeXml(project) {
  *
  * Nested children (issue #764) are sibling record elements inside the same
  * `<record_update>`: that is the platform's own multi-record payload shape, and
- * the parent/child placement is already decided by app-install-unit.js.
+ * the parent/child placement is already decided by app-install-unit.js. They
+ * nest to any depth: an action's step carries its own inputs and outputs.
  * Standalone children never appear here; the builder emits them as their own
  * documents.
- *
- * No pair is `nested` today — every evidenced pair ships its child as its own
- * member — so the nested emitter has no supported input. `placement` is the
- * seam its test drives, so the branch cannot rot untested while a future
- * evidenced pair needs it; a caller that omits it gets the real table.
  *
  * @param {object} record — from readAppProject()
  * @param {object} app
@@ -388,14 +385,17 @@ export function buildRecordXml(record, app, { packageFields = true, placement = 
     ...(list ? ['<record_update>', `<${list}>`] : [`<record_update table="${escapeXmlAttribute(table)}">`]),
     ...recordElementLines(record, app, fields),
   ];
-  for (const child of record.children ?? []) {
-    if (placement(record.table, child.table) === 'nested') {
+  const addNested = (parent) => {
+    for (const child of parent.children ?? []) {
+      if (placement(parent.table, child.table) !== 'nested') continue;
       // sys_choice children of sys_dictionary are emitted as a dedicated
       // /update/sys_choice_<table>_<element>.xml <sys_choice_set> document.
-      if (record.table === 'sys_dictionary' && child.table === 'sys_choice') continue;
+      if (parent.table === 'sys_dictionary' && child.table === 'sys_choice') continue;
       lines.push(...recordElementLines(child, app));
+      addNested(child);
     }
-  }
+  };
+  addNested(record);
   if (list) lines.push('</sys_ui_list>');
   lines.push('</record_update>', '');
   return lines.join('\n');
@@ -567,7 +567,7 @@ function dependenciesOf(record, position) {
   const found = [];
   // A nested child installs with its parent, so a reference the child carries
   // is still a reference of this install unit and must be ordered the same way.
-  for (const source of [record, ...(record.children ?? [])]) {
+  for (const source of projectRecords({ records: [record] })) {
     for (const [name, value] of Object.entries(source.fields ?? {})) {
       if (name === 'sys_id') continue;
       const target = String(value);

@@ -19,13 +19,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
 import { SaxesParser } from 'saxes';
 import { readAppProject } from '../src/app-project.js';
 import {
   buildAppUpdateSet, buildUpdateSetDocument, serializeUpdateSetDocument,
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
-import { buildRecordXml } from '../src/app-build-package.js';
+import { buildAppPackage, buildRecordXml } from '../src/app-build-package.js';
 import { planFluentConversion } from '../src/app-convert.js';
 import { pullApplication } from '../src/app-pull.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
@@ -109,6 +110,24 @@ function recordRows(payload) {
   parser.on('closetag', (tag) => { if (tag.name === field) field = ''; else if (row && tag.name === row.table) row = null; });
   parser.write(payload).close();
   return rows.map(({ sys_id: [sysId], ...rest }) => ({ ...rest, sys_id: sysId }));
+}
+
+/** Entries of an archive written by zip-writer, in archive order. */
+function readZip(bytes) {
+  const entries = [];
+  let offset = 0;
+  while (offset + 30 <= bytes.length && bytes.readUInt32LE(offset) === 0x04034b50) {
+    const method = bytes.readUInt16LE(offset + 8);
+    const compressedSize = bytes.readUInt32LE(offset + 18);
+    const nameLength = bytes.readUInt16LE(offset + 26);
+    const extraLength = bytes.readUInt16LE(offset + 28);
+    const start = offset + 30 + nameLength + extraLength;
+    const name = bytes.subarray(offset + 30, offset + 30 + nameLength).toString('utf8');
+    const data = bytes.subarray(start, start + compressedSize);
+    entries.push({ name, bytes: method === 8 ? inflateRawSync(data) : Buffer.from(data) });
+    offset = start + compressedSize;
+  }
+  return entries;
 }
 
 function buildFixtureProject(t, overrides = {}) {
@@ -1635,7 +1654,7 @@ test('a member that rows the cleanup would delete still waits for its owner', (t
 // policy). The inspector counts update members, so a child that some future
 // table nests would appear in payload_operations rather than in `count`.
 
-test('children follow their install unit in the update-set envelope', (t) => {
+test('children follow their install unit in the update-set envelope, and children of any depth reach the package', (t) => {
   const POLICY_ID = 'e'.repeat(32);
   const ACTION_ID = 'f'.repeat(32);
   const ACL_ID = '1'.repeat(32);
@@ -1670,6 +1689,102 @@ test('children follow their install unit in the update-set envelope', (t) => {
   const policyMember = readEnvelope(xml).members.find(member => member.fields.name === `sys_ui_policy_${POLICY_ID}`);
   assert.equal(policyMember.fields.payload.includes('<sys_ui_policy_action'),
     false, 'the policy payload carries only the policy');
+
+  // Action > step > step input: the package carries the input inside the action's own payload, as the update set does.
+  const INPUT_ID = '3'.repeat(32), STEP_ID = '4'.repeat(32);
+  const nested = readAppProject(writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      'sys_hub_action_type_definition/action': {
+        sys_id: SYS_ID_A,
+        table: 'sys_hub_action_type_definition',
+        fields: { name: 'Demo action' },
+        children: [{
+          sys_id: STEP_ID, table: 'sys_hub_step_instance', fields: { action: SYS_ID_A },
+          children: [{ sys_id: INPUT_ID, table: 'sys_hub_step_ext_input', fields: { element: 'batch_id', model: STEP_ID } }],
+        }],
+      },
+    },
+  }));
+  const expected = ['sys_hub_action_type_definition', 'sys_hub_step_instance', 'sys_hub_step_ext_input'];
+  const tables = document => recordRows(document).map(row => row.table);
+  assert.deepEqual(tables(readEnvelope(buildAppUpdateSet(nested, { now: NOW }).xml).members[0].fields.payload), expected);
+  const action = buildAppPackage(nested, { now: NOW }).entries.filter(entry => entry.name.includes(SYS_ID_A) || entry.bytes.includes(SYS_ID_A));
+  assert.equal(action.length, 1);
+  const [link] = recordRows(action[0].bytes.toString('utf8'));
+  assert.deepEqual(tables(link.payload[0]), expected);
+
+  // The package artifact, through the real CLI: a wrapped action and an unwrapped flow each carry
+  // their grandchildren once, in order, with XML special characters escaped and readable back.
+  const FLOW_ID = '1'.repeat(32), SNAPSHOT_ID = '2'.repeat(32), INSTANCE_ID = '5'.repeat(32);
+  const fixture = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      'sys_hub_action_type_definition/action': {
+        sys_id: SYS_ID_A, table: 'sys_hub_action_type_definition', fields: { name: 'Demo action' },
+        children: [{
+          sys_id: STEP_ID, table: 'sys_hub_step_instance', fields: { action: SYS_ID_A },
+          children: [{ sys_id: INPUT_ID, table: 'sys_hub_step_ext_input', fields: { element: 'batch & <id>', model: STEP_ID, label: 'A & B' } }],
+        }],
+      },
+      'sys_hub_flow/flow': {
+        sys_id: FLOW_ID, table: 'sys_hub_flow', fields: { name: 'Demo flow' },
+        children: [{
+          sys_id: SNAPSHOT_ID, table: 'sys_hub_flow_snapshot', fields: { parent_flow: FLOW_ID },
+          children: [{ sys_id: INSTANCE_ID, table: 'sys_hub_action_instance', fields: { flow: SNAPSHOT_ID, label: 'Instance & <1>' } }],
+        }],
+      },
+    },
+  });
+  const out = path.join(fixture, 'nested.zip');
+  const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', fixture, '--backend', 'package', '--out', out, '--json'], {
+    encoding: 'utf8', timeout: 30000, env: cliEnv(fixture),
+  });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const built = JSON.parse(run.stdout).data;
+  assert.equal(built.records, 6, 'the build counts all nested grandchildren');
+  assert.equal(built.entries, 4, 'inventory, scope, wrapped action and unwrapped flow');
+  const entries = readZip(fs.readFileSync(out));
+  assert.equal(entries[0].name, '/package_inventory.csv');
+  assert.equal(entries[1].name, `/scope/sys_app_${APP_SYS_ID}.xml`);
+  assert.match(entries[2].name, /^\/update\/sys_metadata_link_[0-9a-f]{32}\.xml$/);
+  assert.equal(entries[3].name, `/update/sys_hub_flow_${FLOW_ID}.xml`);
+
+  const [wrappedLink] = recordRows(entries[2].bytes.toString('utf8'));
+  const wrappedRows = recordRows(wrappedLink.payload[0]);
+  assert.deepEqual(wrappedRows.map(row => row.table), expected);
+  assert.deepEqual(wrappedRows.map(row => row.sys_id), [SYS_ID_A, STEP_ID, INPUT_ID]);
+  assert.deepEqual(wrappedRows[2].element, ['batch & <id>']);
+  assert.deepEqual(wrappedRows[2].label, ['A & B']);
+
+  const flowRows = recordRows(entries[3].bytes.toString('utf8'));
+  assert.deepEqual(flowRows.map(row => row.table), ['sys_hub_flow', 'sys_hub_flow_snapshot', 'sys_hub_action_instance']);
+  assert.deepEqual(flowRows.map(row => row.sys_id), [FLOW_ID, SNAPSHOT_ID, INSTANCE_ID]);
+  assert.deepEqual(flowRows[2].label, ['Instance & <1>']);
+
+  // The build's own check refuses an unknown child pair at any depth, not only in the reader.
+  const malformed = {
+    app: nested.app,
+    backend: 'package',
+    records: [{
+      file: 'records/sys_hub_action_type_definition/action.json',
+      table: 'sys_hub_action_type_definition', sys_id: SYS_ID_A, fields: {}, code: {},
+      children: [{
+        file: 'records/sys_hub_action_type_definition/action.json', child: true,
+        table: 'sys_hub_step_instance', sys_id: STEP_ID, fields: {}, code: {},
+        children: [{
+          file: 'records/sys_hub_action_type_definition/action.json', child: true,
+          table: 'sys_script', sys_id: '9'.repeat(32), fields: { name: 'bad grandchild' }, code: {},
+        }],
+      }],
+    }],
+  };
+  assert.throws(() => buildAppPackage(malformed, { now: NOW }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('child table "sys_script" is not a known child of "sys_hub_step_instance"')),
+      JSON.stringify(error.errors));
+    return true;
+  });
 });
 // ── the app version ships in the app's own record ────────────────────────
 //
