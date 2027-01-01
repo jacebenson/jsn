@@ -142,6 +142,20 @@ jsn app remove sys_script/my_rule --dir ./my-app
 
 `jsn app add <table>` writes `records/<table>/<slug>.json` and contacts no instance. The file name comes from the record's name, as `jsn app pull` names it, or from `--slug`. It reads the project back the way `jsn app build` does and keeps the file only when the record builds. It does not replace an existing file without `--force`, which rewrites the fields and script and keeps the sys_id; a file that also holds grouped children, an `install` policy or other code is left for you to edit. The script stays in its own file inside the project; `-f <field>=@<file>` stores a file's text in the record instead. Field names are not checked against the table until a build with `--schema` or `--check-schema`.
 
+### A new table
+
+A new table needs its own `sys_dictionary` record, with the type `collection` and no `element`, beside its `sys_db_object` record and its columns. The platform creates the table from that record: without it the other records install and there is no table.
+
+```bash
+jsn app add sys_db_object -f name=x_1_demo_loan -f label=Loan --dir ./my-app
+jsn app add sys_dictionary -f name=x_1_demo_loan -f internal_type=collection --dir ./my-app
+jsn app add sys_dictionary -f name=x_1_demo_loan -f element=state -f column_label=State -f internal_type=string -f max_length=40 --dir ./my-app
+```
+
+`jsn app deploy`, `jsn app deploy --plan` and a package build with `--check-schema` look for the table on the instance when that record is missing, and refuse the project if the table is not there. A build that reads no instance cannot tell a new table from a change to an existing one, so it warns instead, and so does an update-set build.
+
+After an install, `jsn app deploy` checks the actual table for every `sys_db_object` row it read back, once per table name. The check uses the name on the installed row, so a partial update that omits `name` is still checked, and only for rows in the app's scope. A missing table (HTTP 400 `Invalid table`) is a readback disagreement and fails the deploy before flows and actions are published; an installed row with no valid table name or a foreign scope is reported without probing that name. Any other failure of the table read keeps its error classification, message, status and hint: authorization (403), authentication (401), transport failures and malformed responses fail the deploy instead of being reported as a missing table. The pre-install check keeps the same classification for failures before upload; it still treats a 403 as a table it cannot show, and only a missing table is refused as an invalid project.
+
 ## Four rules for clean installs
 
 1. **Scope prefix must match the target instance's company code** (`x_<company_code>_<app>`).
