@@ -41,7 +41,7 @@
 import { createHash } from 'node:crypto';
 import { inspectUpdateSetXML } from './update-set-xml.js';
 import { AppError } from './errors.js';
-import { childPlacement, projectInstallRecords, projectRecords } from './app-install-unit.js';
+import { childPlacement, nestedChoiceLists, projectInstallRecords, projectRecords } from './app-install-unit.js';
 import { cleanupAnchorTerms } from './app-cleanup.js';
 import { referencedName } from './app-named-reference.js';
 
@@ -211,10 +211,13 @@ function recordPayloadElements(record) {
   }
   parts.push(`</${table}>`);
   for (const child of record.children ?? []) {
-    if (record.table === 'sys_dictionary' && child.table === 'sys_choice') continue;
+    if (child.table === 'sys_choice') continue;
     if (childPlacement(record.table, child.table) === 'nested') {
       parts.push(recordPayloadElements(child));
     }
+  }
+  for (const { table: owner, field, rows } of nestedChoiceLists(record)) {
+    parts.push(`<sys_choice field="${escapeXmlAttribute(field)}" table="${escapeXmlAttribute(owner)}">${rows.map(recordPayloadElements).join('')}</sys_choice>`);
   }
   return parts.join('');
 }

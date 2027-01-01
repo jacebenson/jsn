@@ -1287,11 +1287,14 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
   {
     const id = character => character.repeat(32);
     const [FLOW, ACTION, STEP, GONE_STEP, KEPT, DROPPED, OTHER, INPUT, RULES] = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(id);
+    const [CHOICE, SNAPSHOT, FLOW_CHOICE] = ['12', '13', '14'].map(pair => pair.repeat(16));
     const project = writeSdkBuild(t, {
       // The flow names the parts it still has, so the clear leaves them alone.
       sys_hub_flow: [
         sdkClear('sys_hub_action_instance_v2', `flow=${FLOW}^sys_idNOT IN${KEPT}`),
         sdkRow('sys_hub_flow', FLOW, { name: 'Flow' }),
+        sdkRow('sys_hub_flow_snapshot', SNAPSHOT, { parent_flow: FLOW, name: 'Flow' }),
+        `<sys_choice field="f" table="var__m_sys_hub_flow_input_${SNAPSHOT}">${sdkRow('sys_choice', FLOW_CHOICE, { name: `var__m_sys_hub_flow_input_${SNAPSHOT}`, element: 'f', value: 'approved' })}</sys_choice>`,
         sdkClear('sys_element_mapping', `id=${KEPT}`),
         sdkClear('sys_hub_alias_mapping', `source_id=${KEPT}`),
         sdkRow('sys_hub_action_instance_v2', KEPT, { flow: FLOW, order: '1' }),
@@ -1305,6 +1308,7 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
         sdkRow('sys_hub_step_instance', GONE_STEP, {}, 'DELETE'),
         // SDK 4.15.0: an input's default, a step's extended inputs and the action's error rules.
         sdkRow('sys_hub_action_input', INPUT, { model: ACTION, element: 'd' }),
+        `<sys_choice field="d" table="var__m_sys_hub_action_input_${ACTION}">${sdkRow('sys_choice', CHOICE, { name: `var__m_sys_hub_action_input_${ACTION}`, element: 'd', value: 'approved' })}</sys_choice>`,
         sdkClear('sys_variable_value', `variable=${INPUT}`),
         sdkClear('sys_hub_step_ext_input', `model_id=${STEP}^sys_idNOT IN${KEPT}`),
         sdkClear('sys_hub_input_scripts', `instance=${STEP}^sys_idNOT IN${KEPT}`),
@@ -1348,8 +1352,39 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       ...[[DROPPED, ACTION], [OTHER, OTHER]].map(([sysId, parent]) => row('sys_hub_action_status_metadata', sysId, { action_type_id: parent })),
       ...[[DROPPED, RULES], [OTHER, OTHER]].map(([sysId, parent]) => row('sys_hub_status_condition', sysId, { action_status_metadata_id: parent })),
     ]);
-    applyEnvelope(fs.readFileSync(artifact, 'utf8'), state);
+    const envelope = fs.readFileSync(artifact, 'utf8');
+    // The platform drops the choices of an input whose action loads after them, so they travel in the action's own update.
+    assert.deepEqual([...envelope.matchAll(/<target_name>([^<]*)<\/target_name>/g)].map(match => match[1]).filter(name => /choice/.test(name)), []);
+    // A choice bare beside its input is dropped too; the platform keeps it inside the list element the SDK writes.
+    const payloads = readEnvelope(envelope).members.map(member => member.fields.payload);
+    const { records } = readAppProject(project.out);
+    const appIdentity = { scope: 'x_test_app', sys_id: APP_SYS_ID };
+    for (const [owner, table, field, choice] of [[ACTION, `var__m_sys_hub_action_input_${ACTION}`, 'd', CHOICE], [FLOW, `var__m_sys_hub_flow_input_${SNAPSHOT}`, 'f', FLOW_CHOICE]]) {
+      const list = new RegExp(`<sys_choice field="${field}" table="${table}">\\s*<sys_choice action="INSERT_OR_UPDATE"[^>]*>\\s*<sys_id>${choice}<`);
+      assert.match(payloads.find(payload => payload.includes(`<sys_id>${owner}<`)), list);
+      const ownerXml = buildRecordXml(records.find(record => record.sys_id === owner), appIdentity);
+      assert.match(ownerXml, list);
+      const listXml = ownerXml.slice(ownerXml.indexOf(`<sys_choice field="${field}"`));
+      assert.doesNotMatch(listXml, /<sys_scope|<sys_update_name/, 'a choice row is not an application file');
+    }
+    // A standalone snapshot is its own document; its choices must not repeat in the action's.
+    const STANDALONE_SNAPSHOT = 'ab'.repeat(16), STANDALONE_CHOICE = 'cd'.repeat(16);
+    const actionRecord = records.find(record => record.sys_id === ACTION);
+    const withStandaloneSnapshot = {
+      ...actionRecord,
+      children: [...(actionRecord.children ?? []), {
+        sys_id: STANDALONE_SNAPSHOT, table: 'sys_hub_action_type_snapshot', fields: { parent_action: ACTION },
+        children: [{
+          sys_id: STANDALONE_CHOICE, table: 'sys_choice',
+          fields: { name: `var__m_sys_hub_action_input_${STANDALONE_SNAPSHOT}`, element: 'd', value: 'standalone' },
+        }],
+      }],
+    };
+    assert.doesNotMatch(buildRecordXml(withStandaloneSnapshot, appIdentity), new RegExp(STANDALONE_CHOICE));
+    applyEnvelope(envelope, state);
     assert.deepEqual([...state.keys()].sort(), [
+      `sys_choice/${CHOICE}`,
+      `sys_choice/${FLOW_CHOICE}`,
       `sys_db_object/${id('89').slice(32)}`,
       `sys_db_object/${id('98').slice(32)}`,
       `sys_documentation/${id('a')}`,
@@ -1362,6 +1397,7 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       `sys_hub_action_type_definition/${ACTION}`,
       `sys_hub_alias_mapping/${id('e')}`,
       `sys_hub_flow/${FLOW}`,
+      `sys_hub_flow_snapshot/${SNAPSHOT}`,
       `sys_hub_input_scripts/${KEPT}`,
       `sys_hub_input_scripts/${OTHER}`,
       `sys_hub_status_condition/${OTHER}`,
