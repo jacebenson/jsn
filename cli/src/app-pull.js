@@ -597,7 +597,9 @@ export function splitRecordFields(table, values, types) {
     const key = `${table}.${element}`;
     if (defaults && defaults.get(key) === value) continue;
     const type = types.get(key);
-    const lift = type ? CODE_TYPES.includes(type) : isScriptColumn(table, element);
+    const lift = type
+      ? CODE_TYPES.includes(type) || isStepScript(table, element, values.variable)
+      : isScriptColumn(table, element, values.variable);
     // A blank script gets no file, so one that stands against a default stays a field.
     if (lift && !(value === '' && types.filled?.has(key))) {
       // An empty script is a value, not an absence: the column exists on the
@@ -631,6 +633,8 @@ export function recordSlug(record) {
   // A dictionary row is identified by its table (name) and column (element);
   // documentation rows add the language they describe.
   if (fields.element) parts.push(fields.element);
+  // An index has no name of its own: its table and its columns tell it apart.
+  if (record.table === 'sys_index' && fields.col_name_string) parts.push(fields.logical_table_name, fields.col_name_string);
   if (fields.language) parts.push(fields.language);
   const cleaned = parts.join('.')
     .normalize('NFKC')
@@ -1154,28 +1158,35 @@ async function annotateFlowReferenceComments(sdk, records) {
  * A slug no other record in the table has, compared without case.
  *
  * macOS and Windows are case-insensitive, so `Room` and `room` are one file
- * there. A collision is resolved from the record's own sys_id, never from the
- * order records arrived in, so the same project is produced every time.
+ * there. A single-file record `foo.js` and a folder record `foo.js/` are also
+ * one path, so a stem ending `.js` also reserves its stem without that suffix
+ * and a stem reserves `<stem>.js`. A collision is resolved from the record's own
+ * sys_id, never from the order records arrived in, so the same project is
+ * produced every time.
  */
 function allocateSlug(taken, record) {
   const base = recordSlug(record);
   const key = value => value.toLowerCase();
-  if (!taken.has(key(base))) {
-    taken.add(key(base));
-    return base;
-  }
+  const clashes = (value) => {
+    const name = key(value);
+    return taken.has(name)
+      || taken.has(`${name}.js`)
+      || (name.endsWith('.js') && taken.has(name.slice(0, -'.js'.length)));
+  };
+  const allocate = (value) => {
+    if (clashes(value)) return false;
+    taken.add(key(value));
+    return true;
+  };
+  if (allocate(base)) return base;
   const short = `${base}-${record.sys_id.slice(0, 8)}`;
-  if (!taken.has(key(short))) {
-    taken.add(key(short));
-    return short;
-  }
+  if (allocate(short)) return short;
   const full = `${base}-${record.sys_id}`;
-  if (taken.has(key(full))) {
+  if (!allocate(full)) {
     throw new AppError('duplicate_slug',
       `Two records in ${record.table} resolve to the same file name (${base}) and the same identity. `
       + 'Nothing was written.');
   }
-  taken.add(key(full));
   return full;
 }
 

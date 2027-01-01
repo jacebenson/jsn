@@ -8,6 +8,7 @@
 const SYS_ID = /^[a-f0-9]{32}$/i;
 const NAMED_REFERENCES = Object.freeze({
   sys_db_object: ['super_class', 'user_role'],
+  sys_index: ['table'],
   sys_security_acl_role: ['sys_user_role'],
   sys_ui_action_role: ['sys_user_role'],
   sys_ui_action_view: ['sys_ui_view'],

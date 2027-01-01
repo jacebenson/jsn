@@ -10,6 +10,7 @@
 //   /update/<table>_<sys_id>.xml           one record_update document per record
 //                                          (INSERT_OR_UPDATE) or tombstone
 //                                          (DELETE) — issue #763
+//   /update/sys_dictionary_<table>_null.xml  a table's own dictionary row
 //
 // Entry names carry a leading slash — that is what the reference archive
 // contains, and zip-writer writes names verbatim. The inventory lists the same
@@ -35,7 +36,9 @@
 // does not extend `sys_metadata` is not reapplied by an upgrade, so it travels
 // as a Metadata Snapshot instead: one `sys_metadata_link` document whose payload
 // is the record's own identity and fields (app-metadata-link.js holds the
-// decision and the row's shape). Install and upgrade both apply the payload, and
+// decision and the row's shape). A `new_only` or `demo` row ships bare whatever
+// its table, except a `new_only` row on a table or column this package creates, which
+// would load before it exists. Install and upgrade both apply the payload, and
 // the readback still reads the record's own table — verification compares the
 // same recordVerificationFields either way, because the wrapped row's content is
 // unchanged.
@@ -46,7 +49,7 @@ import { referencedName } from './app-named-reference.js';
 import {
   METADATA, WRAPPED, buildMetadataLinkXml, decisionFor, defaultWrappedWarning, metadataLinkXmlPath,
 } from './app-metadata-link.js';
-import { errInvalidProject, installDirectory } from './app-project.js';
+import { errInvalidProject, installDirectory, TABLE_NAME } from './app-project.js';
 import { childPlacement, nestedChoiceLists, projectInstallRecords, projectRecords } from './app-install-unit.js';
 import { writeZip } from './zip-writer.js';
 
@@ -83,9 +86,28 @@ export function scopeXmlPath(app) {
   return `${SCOPE_DIR}/sys_app_${packageAppSysId(app)}.xml`;
 }
 
+/**
+ * `<table>_<sys_id>`, except a table's own dictionary row, which takes the platform's name for it.
+ *
+ * The installer loads files by name, and creates a table when that row loads. A unique column that loads
+ * after it gets no unique index, and a list column gets a side table that an uninstall leaves broken, so
+ * the row's name must sort after every record id.
+ */
+function packageUpdateName(record) {
+  return isTableDictionaryRow(record)
+    ? `sys_dictionary_${record.fields.name}_null`
+    : `${record.table}_${record.sys_id}`;
+}
+
+/** True for the table-level sys_dictionary row whose file name comes from its table name. */
+function isTableDictionaryRow(record) {
+  const { name, element } = record.fields ?? {};
+  return record.table === 'sys_dictionary' && Boolean(name) && !element;
+}
+
 /** `update/<table>_<sys_id>.xml` — the inventory's path, no leading slash. */
 export function recordXmlPath(record) {
-  return `${installDirectory(record.install)}/${record.table}_${record.sys_id}.xml`;
+  return `${installDirectory(record.install)}/${packageUpdateName(record)}.xml`;
 }
 
 /**
@@ -115,6 +137,17 @@ function fileSegment(value) {
 /** The default artifact name: `<scope>-<version>.zip`. */
 export function packageFileName(app) {
   return `${fileSegment(app.scope)}-${fileSegment(app.version)}.zip`;
+}
+
+/** The app's own row, when the project carries it: `jsn app convert` keeps the SDK build's whole row in records/sys_app. */
+export function appRowOf(project) {
+  return (project?.records ?? []).find(record => record.table === 'sys_app' && record.sys_id === project.app?.sys_id);
+}
+
+/** Every record the package carries as a document of its own. The app's row ships as the scope document instead. */
+export function packagedRecords(project) {
+  const appRow = appRowOf(project);
+  return projectRecords(project).filter(record => record !== appRow);
 }
 
 /**
@@ -176,12 +209,33 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
       + 'a scoped package must name the application sys_id its records scope to');
   }
 
+  // The carried app row becomes the scope document, so its identity and version must agree
+  // with app.js before anything is built, including whitespace the reader trims away.
+  const appRow = appRowOf(project);
+  if (appRow) {
+    for (const key of ['name', 'scope', 'version']) {
+      const expected = String(app[key] ?? '');
+      const actual = String(appRow.fields?.[key] ?? '');
+      if (actual !== expected) {
+        errors.push(`${appRow.file}: fields.${key} "${actual}" differs from app.${key} "${expected}" in app.js; `
+          + 'a package ships the app row as its scope document, so set both to the same value');
+      }
+    }
+    const rowScope = appRow.fields && Object.prototype.hasOwnProperty.call(appRow.fields, 'sys_scope')
+      ? String(appRow.fields.sys_scope).trim() : '';
+    const appSysId = packageAppSysId(app);
+    if (rowScope && rowScope !== appSysId) {
+      errors.push(`${appRow.file}: fields.sys_scope "${rowScope}" is not this app's sys_id "${appSysId}" in app.js; `
+        + 'a package carries only its own application row');
+    }
+  }
+
   // The writer emits these from the record identity and the application, so a
   // user-supplied copy would be appended after the generated one and appear
   // twice in the payload; a readback then compares one returned value against
   // two declared ones and can never agree. Children are records too, so the
   // same names are refused inside them (a child has no code fields).
-  for (const record of projectRecords(project)) {
+  for (const record of packagedRecords(project)) {
     const at = record.child ? `${record.file} (child ${record.table}/${record.sys_id})` : record.file;
     for (const name of RESERVED_RECORD_FIELDS) {
       if (record.fields && Object.prototype.hasOwnProperty.call(record.fields, name)) {
@@ -200,12 +254,43 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
     }
   }
 
-  // The package writes the app row from app.js (scope/sys_app_<sys_id>.xml), so
-  // a converted project's sys_app record would ship a second, different one.
-  for (const record of project?.records ?? []) {
+  // A package installs one application, so only that application's row has a place in it.
+  for (const record of packagedRecords(project)) {
     if (record.table === 'sys_app') {
-      errors.push(`${record.file}: the package backend writes the app row from app.js, so a sys_app record `
-        + 'would ship it twice. Build with --backend update-set, or remove the record and set app.version in app.js');
+      errors.push(`${record.file}: a package carries one app row, and this one is not the app in app.js `
+        + `(sys_id "${sysId}"). Remove the record`);
+    }
+  }
+
+  // A table record names the table it defines; a partial update may omit the name. Keep a
+  // given name a valid table name (never a path) before a deploy probes it.
+  for (const record of packagedRecords(project)) {
+    if (record.table !== 'sys_db_object' || !Object.prototype.hasOwnProperty.call(record.fields ?? {}, 'name')) continue;
+    const at = record.child ? `${record.file} (child ${record.table}/${record.sys_id})` : record.file;
+    const name = record.fields.name;
+    if (typeof name !== 'string' || !TABLE_NAME.test(name)) {
+      errors.push(`${at}: fields.name ${JSON.stringify(name)} is not a valid table name for a sys_db_object record `
+        + '(use lowercase letters, digits and "_", starting with a letter)');
+    }
+  }
+
+  // The table's own dictionary row is named after the table in the archive.
+  // Keep that name a valid table name (never a path) and refuse two rows for one table.
+  const dictionaryTables = new Map();
+  for (const record of packagedRecords(project)) {
+    if (!isTableDictionaryRow(record)) continue;
+    const at = record.child ? `${record.file} (child ${record.table}/${record.sys_id})` : record.file;
+    const name = record.fields?.name;
+    if (typeof name !== 'string' || !TABLE_NAME.test(name)) {
+      errors.push(`${at}: fields.name ${JSON.stringify(name)} is not a valid table name for the table's own `
+        + 'sys_dictionary row (use lowercase letters, digits and "_", starting with a letter)');
+      continue;
+    }
+    if (dictionaryTables.has(name)) {
+      errors.push(`${at}: fields.name "${name}" collides with ${dictionaryTables.get(name)}; `
+        + `both are the table's own sys_dictionary row and would share the package update name sys_dictionary_${name}_null`);
+    } else {
+      dictionaryTables.set(name, at);
     }
   }
 
@@ -276,7 +361,7 @@ export function vendorFor(app) {
 export function scopeVerificationFields(project) {
   const app = project.app;
   const sysId = packageAppSysId(app);
-  return [
+  const fields = [
     { name: 'sys_id', value: String(sysId) },
     // No `sys_scope` or `sys_update_name`: `sys_app` has neither column. The
     // application's scope is its `scope` field and its identity is the sys_id.
@@ -300,6 +385,15 @@ export function scopeVerificationFields(project) {
     { name: 'trackable', value: 'true' },
     { name: 'version', value: String(app.version) },
   ];
+  // The row the project carries wins over the values above; the reader has
+  // already refused one whose name, scope or version differs from app.js.
+  for (const [name, value] of Object.entries(appRowOf(project)?.fields ?? {})) {
+    if (name === 'sys_id' || RESERVED_RECORD_FIELDS.includes(name)) continue;
+    const field = fields.find(entry => entry.name === name);
+    if (field) field.value = String(value);
+    else fields.push({ name, value: String(value) });
+  }
+  return fields;
 }
 
 /**
@@ -323,11 +417,14 @@ export function recordVerificationFields(record, app) {
     // sys_dictionary it becomes <table>_<element>), so comparing it against the
     // value the package carried reports a disagreement on every redeploy of an
     // unchanged project. It stays in the payload and out of the comparison.
-    { name: 'sys_update_name', value: `${record.table}_${record.sys_id}`, verify: false },
+    { name: 'sys_update_name', value: packageUpdateName(record), verify: false },
   ];
   for (const [name, value] of Object.entries(record.fields ?? {})) {
     if (name === 'sys_id' || RESERVED_RECORD_FIELDS.includes(name)) continue; // emitted once, from the identity
-    fields.push({ name, value: String(value), ...(referencedName(record.table, name, value) && { readAs: `${name}.name` }) });
+    // The platform rewrites an index's column list to its own dictionary sys_ids
+    // from col_name_string, which no role can read: a deploy lists that one as unverified.
+    if (record.table === 'sys_index' && name === 'index_col_name') fields.push({ name, value: String(value), verify: false });
+    else fields.push({ name, value: String(value), ...(referencedName(record.table, name, value) && { readAs: `${name}.name` }) });
   }
   // The installer drops a list that does not say which domain it is in.
   if (record.table === 'sys_ui_list' && !record.fields?.sys_domain) fields.push({ name: 'sys_domain', value: 'global' });
@@ -357,12 +454,12 @@ export function buildScopeXml(project) {
  * Element order is fixed by recordVerificationFields. A reserialization of the
  * same project is therefore byte-identical.
  *
- * `packageFields: false` drops the package's own write instructions (`sys_scope`
- * and `sys_update_name`) and keeps only the record's identity and content. That
- * is the shape a Metadata Snapshot payload has: the reference payload carries
- * the source row's sys_id and fields and no scope or update name, because the
- * installer stamps the application scope from the snapshot that carries it and
- * computes the update name itself.
+ * `packageFields: false` is the shape a Metadata Snapshot payload has: the
+ * record without `sys_update_name`, which the installer computes itself. The
+ * scope stays in, because the installer adds it on some tables only: on
+ * a dev instance a sys_alias shipped without one got the app's, and a flow's inputs,
+ * steps and stages landed with a blank scope. A table with no such column
+ * ignores the element.
  *
  * Nested children (issue #764) are sibling record elements inside the same
  * `<record_update>`: that is the platform's own multi-record payload shape, and
@@ -380,7 +477,7 @@ export function buildRecordXml(record, app, { packageFields = true, placement = 
   const table = record.table;
   const fields = packageFields
     ? recordVerificationFields(record, app)
-    : recordVerificationFields(record, app).filter(field => field.name !== 'sys_scope' && field.name !== 'sys_update_name');
+    : recordVerificationFields(record, app).filter(field => field.name !== 'sys_update_name');
   const list = listWrapper(record, viewNames);
   const lines = [
     '<?xml version="1.0"?>',
@@ -506,6 +603,13 @@ export function buildInventory({ app, files }) {
  * on whether the row already exists — a reference to a record written later can
  * come back empty. Ordering the dependency first removes that reliance.
  *
+ * A packaged table or column is also defined before the rows that need it: a
+ * sys_dictionary row waits for the sys_db_object row naming its table, and a
+ * record on a table waits for that table's packaged sys_db_object and
+ * sys_dictionary rows. Both travel as update documents so a new_only row on a
+ * new table or column loads after its definition even when the table name sorts
+ * before sys_dictionary.
+ *
  * Only values that are the sys_id of another record in *this* package count.
  * References to records outside the package (sys_user, a platform table) cannot
  * be ordered and are left alone.
@@ -520,8 +624,44 @@ export function buildInventory({ app, files }) {
  */
 export function orderRecordsByReferences(records) {
   const position = new Map(records.map((record, index) => [record.sys_id, index]));
+  const tableDefinitions = new Map();
+  const columnDefinitions = new Map();
+  const addDefinition = (map, name, sysId) => {
+    if (!name || !sysId) return;
+    const list = map.get(name);
+    if (list) {
+      if (!list.includes(sysId)) list.push(sysId);
+    } else {
+      map.set(name, [sysId]);
+    }
+  };
+  for (const record of records) {
+    if (record.table === 'sys_db_object') addDefinition(tableDefinitions, String(record.fields?.name ?? ''), record.sys_id);
+    if (record.table === 'sys_dictionary') addDefinition(columnDefinitions, String(record.fields?.name ?? ''), record.sys_id);
+  }
+  const schemaDependencies = (record) => {
+    const found = [];
+    const add = (sysId) => {
+      if (sysId && sysId !== record.sys_id && position.has(sysId) && !found.includes(sysId)) found.push(sysId);
+    };
+    // A column row belongs to the table it describes, so the table exists first.
+    if (record.table === 'sys_dictionary') {
+      for (const sysId of tableDefinitions.get(String(record.fields?.name ?? '')) ?? []) add(sysId);
+    } else {
+      for (const source of projectRecords({ records: [record] })) {
+        if (source.table === 'sys_dictionary') {
+          for (const sysId of tableDefinitions.get(String(source.fields?.name ?? '')) ?? []) add(sysId);
+          continue;
+        }
+        for (const sysId of tableDefinitions.get(source.table) ?? []) add(sysId);
+        for (const sysId of columnDefinitions.get(source.table) ?? []) add(sysId);
+      }
+    }
+    return found.sort((left, right) => position.get(left) - position.get(right));
+  };
   const dependencies = new Map(records.map(record => [record.sys_id,
-    dependenciesOf(record, position)]));
+    [...new Set([...dependenciesOf(record, position), ...schemaDependencies(record)])]
+      .sort((left, right) => position.get(left) - position.get(right))]));
 
   // Strongly connected components (Tarjan). Edges point from a record to the
   // records it references, so a component completes only after every component
@@ -646,7 +786,9 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
   const deletes = packagedDeletes(project);
   // Every record the project carries: a grouped child is a record like any
   // other for ordering, wrapping and verification.
-  const { ordered, cycles } = orderRecordsByReferences(projectInstallRecords(project));
+  const appRow = appRowOf(project);
+  const records = project.records.filter(record => record !== appRow);
+  const { ordered, cycles } = orderRecordsByReferences(projectInstallRecords({ ...project, records }));
 
   // Classify every record before emitting anything: a decision this build
   // cannot evidence must refuse the package as a whole, not half-emit it.
@@ -697,6 +839,8 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
     }
   }
 
+  const ownTables = new Set(ordered.filter(record => record.table === 'sys_db_object').map(record => record.fields?.name));
+  const ownColumns = new Set(projectRecords(project).filter(record => record.table === 'sys_dictionary').map(({ fields }) => `${fields?.name}.${fields?.element}`));
   const viewNames = listViewNames(projectRecords(project));
   const recordFiles = [];
   for (const record of ordered) {
@@ -705,7 +849,16 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
       continue;
     }
     const decision = decisions.get(record.sys_id);
-    if (decision.decision === METADATA) {
+    // A snapshot exists so an upgrade reapplies the row. The installer reapplies
+    // `unload` and `unload.demo` itself, and the demo load can skip a snapshot
+    // while reporting success, so those rows ship plain, as the Now SDK ships them.
+    // `unload` loads before `update` creates this package's tables and columns, and a
+    // row or value with nowhere to go is dropped unreported, so that row waits in
+    // `update` as a snapshot.
+    const beforeItsTable = record.install === 'new_only'
+      && (ownTables.has(record.table) || Object.keys({ ...record.fields, ...record.code }).some(name => ownColumns.has(`${record.table}.${name}`)));
+    // A row that needs a table or column this package creates waits in update even when its table is metadata.
+    if (!beforeItsTable && (decision.decision === METADATA || installDirectory(record.install) !== UPDATE_DIR)) {
       recordFiles.push({ name: recordXmlPath(record), bytes: Buffer.from(buildRecordXml(record, app, { viewNames }), 'utf8') });
       continue;
     }
@@ -715,13 +868,11 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
       warns.add(record.table);
       warnings.push(defaultWrappedWarning(record.table));
     }
-    // The wrapper carries the record's identity and content only — no
-    // sys_scope/sys_update_name write instructions, which are the package's
-    // bookkeeping and not the row's fields. The installer scopes the row
-    // from the snapshot and computes the update name itself.
+    // The payload names the row's scope and leaves out sys_update_name; see
+    // buildRecordXml.
     const innerXml = buildRecordXml(record, app, { packageFields: false, viewNames });
     recordFiles.push({
-      name: metadataLinkXmlPath(record),
+      name: metadataLinkXmlPath(beforeItsTable ? { ...record, install: 'always' } : record),
       bytes: Buffer.from(buildMetadataLinkXml({ record, app, appSysId, innerXml }), 'utf8'),
     });
   }
