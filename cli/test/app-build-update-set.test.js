@@ -1746,6 +1746,32 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
   }
 });
 
+test('convert refuses malformed or duplicate declared indexes before writing a project', (t) => {
+  const built = writeSdkBuild(t, {});
+  const dictionary = path.join(built.sdk, 'dist', 'app', 'dictionary');
+  fs.mkdirSync(dictionary);
+  const write = (body) => fs.writeFileSync(path.join(dictionary, 'x_test_app_order.xml'),
+    '<?xml version="1.0"?><database><element name="x_test_app_order" type="collection">'
+    + '<element name="sku" type="string"/><element name="code" type="string" unique="true"/>'
+    + `${body}</element></database>`);
+  const rejects = (body, pattern) => {
+    write(body);
+    assert.throws(() => planFluentConversion({ dir: built.sdk }), pattern, body);
+  };
+  // The platform fails the whole install when index_col_name is empty, so convert must not invent one.
+  rejects('<index name="empty_index" unique="false"></index>', /index "empty_index"[^\n]*no columns/);
+  // A unique flag convert does not understand must never silently become a plain index.
+  rejects('<index name="odd_unique" unique="TRUE"><element name="sku"/></index>',
+    /index "odd_unique" on x_test_app_order has an unsupported unique value "TRUE"/);
+  rejects('<index name="bad_column" unique="false"><element name="sku,name"/></index>',
+    /index "bad_column" on x_test_app_order has an invalid column name "sku,name"/);
+  rejects('<index name="same_twice" unique="false"><element name="sku"/><element name="sku"/></index>',
+    /index "same_twice" on x_test_app_order lists column "sku" twice/);
+  rejects('<index name="first" unique="false"><element name="sku"/></index>'
+    + '<index name="second" unique="true"><element name="sku"/></index>',
+  /two index declarations for x_test_app_order on \(sku\):[^\n]*sys_index has no name/);
+});
+
 test('a cleanup anchored to a top-level record runs before its nested child inserts', (t) => {
   // A Flow Designer step carries its variable values nested inside its own
   // update document. A cleanup appended after those inserts would delete the
