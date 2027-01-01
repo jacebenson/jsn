@@ -43,6 +43,7 @@ import { AppError, CodeAPI, CodeNetwork, errNetwork, errUsage } from './errors.j
 import { quoteShellArg } from './helpers.js';
 import { projectRecords } from './app-install-unit.js';
 import { PROJECT_ERROR_CODE } from './app-project.js';
+import { referencedName } from './app-named-reference.js';
 import { loadHierarchy } from './table-behavior.js';
 import { absent } from './discovery-core.js';
 
@@ -423,7 +424,7 @@ export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {
           continue;
         }
       }
-      if (column.type === 'reference' && SYS_ID.test(value) && !target) unverified += 1;
+      if (column.type === 'reference' && !target && (SYS_ID.test(value) || referencedName(table, name, value))) unverified += 1;
     }
 
     for (const name of Object.keys(record.code ?? {}).sort()) {

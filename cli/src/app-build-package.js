@@ -41,12 +41,13 @@
 // unchanged.
 
 import { createHash } from 'node:crypto';
-import { escapeXmlText, escapeXmlAttribute, derivedSysId, listWrapper, listViewNames } from './app-build-update-set.js';
+import { escapeXmlText, escapeXmlAttribute, derivedSysId, fieldElement, listWrapper, listViewNames } from './app-build-update-set.js';
+import { referencedName } from './app-named-reference.js';
 import {
   METADATA, WRAPPED, buildMetadataLinkXml, decisionFor, defaultWrappedWarning, metadataLinkXmlPath,
 } from './app-metadata-link.js';
 import { errInvalidProject, installDirectory } from './app-project.js';
-import { childPlacement, projectInstallRecords, projectRecords } from './app-install-unit.js';
+import { childPlacement, nestedChoiceLists, projectInstallRecords, projectRecords } from './app-install-unit.js';
 import { writeZip } from './zip-writer.js';
 
 /** The inventory's `#version` line: the package format, not the app version. */
@@ -222,10 +223,11 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
   // already refuses an unknown child table; this is the build's own refusal for
   // a project object that did not come from the reader. Naming both tables is
   // the actionable part: a new table needs an explicit placement decision.
-  for (const record of project?.records ?? []) {
+  for (const record of projectRecords(project)) {
+    const at = record.child ? `${record.file} (child ${record.table}/${record.sys_id})` : record.file;
     for (const child of record.children ?? []) {
       if (childPlacement(record.table, child.table) === null) {
-        errors.push(`${record.file}: child table "${child.table}" is not a known child of "${record.table}"`);
+        errors.push(`${at}: child table "${child.table}" is not a known child of "${record.table}"`);
       }
     }
   }
@@ -325,11 +327,12 @@ export function scopeVerificationFields(project) {
  *
  * Same contract as scopeVerificationFields: this is what the XML writes and
  * what a deploy compares. Code values keep their exact text, so a readback
- * comparison is byte-for-byte.
+ * comparison is byte-for-byte. `readAs` is the column that answers a reference
+ * held by name: the instance stores the sys_id it resolved.
  *
  * @param {object} record — from readAppProject()
  * @param {object} app
- * @returns {Array<{name: string, value: string, code?: boolean}>}
+ * @returns {Array<{name: string, value: string, code?: boolean, readAs?: string}>}
  */
 export function recordVerificationFields(record, app) {
   const fields = [
@@ -343,7 +346,7 @@ export function recordVerificationFields(record, app) {
   ];
   for (const [name, value] of Object.entries(record.fields ?? {})) {
     if (name === 'sys_id' || RESERVED_RECORD_FIELDS.includes(name)) continue; // emitted once, from the identity
-    fields.push({ name, value: String(value) });
+    fields.push({ name, value: String(value), ...(referencedName(record.table, name, value) && { readAs: `${name}.name` }) });
   }
   // The installer drops a list that does not say which domain it is in.
   if (record.table === 'sys_ui_list' && !record.fields?.sys_domain) fields.push({ name: 'sys_domain', value: 'global' });
@@ -382,14 +385,10 @@ export function buildScopeXml(project) {
  *
  * Nested children (issue #764) are sibling record elements inside the same
  * `<record_update>`: that is the platform's own multi-record payload shape, and
- * the parent/child placement is already decided by app-install-unit.js.
+ * the parent/child placement is already decided by app-install-unit.js. They
+ * nest to any depth: an action's step carries its own inputs and outputs.
  * Standalone children never appear here; the builder emits them as their own
  * documents.
- *
- * No pair is `nested` today — every evidenced pair ships its child as its own
- * member — so the nested emitter has no supported input. `placement` is the
- * seam its test drives, so the branch cannot rot untested while a future
- * evidenced pair needs it; a caller that omits it gets the real table.
  *
  * @param {object} record — from readAppProject()
  * @param {object} app
@@ -407,13 +406,32 @@ export function buildRecordXml(record, app, { packageFields = true, placement = 
     ...(list ? ['<record_update>', `<${list}>`] : [`<record_update table="${escapeXmlAttribute(table)}">`]),
     ...recordElementLines(record, app, fields),
   ];
-  for (const child of record.children ?? []) {
-    if (placement(record.table, child.table) === 'nested') {
+  const addNested = (parent) => {
+    for (const child of parent.children ?? []) {
+      if (placement(parent.table, child.table) !== 'nested') continue;
       // sys_choice children of sys_dictionary are emitted as a dedicated
       // /update/sys_choice_<table>_<element>.xml <sys_choice_set> document.
-      if (record.table === 'sys_dictionary' && child.table === 'sys_choice') continue;
+      if (child.table === 'sys_choice') continue;
       lines.push(...recordElementLines(child, app));
+      addNested(child);
     }
+  };
+  addNested(record);
+  // A flow's choices sit one level down, on its snapshot. Follow only nested
+  // placement: a standalone child's choices belong to its own document.
+  const collectChoiceLists = (parent) => [
+    ...nestedChoiceLists(parent),
+    ...(parent.children ?? [])
+      .filter(child => child.table !== 'sys_choice' && placement(parent.table, child.table) === 'nested')
+      .flatMap(collectChoiceLists),
+  ];
+  // A choice is not an application file; its choice set or list element names
+  // the app, so the row carries neither package field.
+  const choiceRowFields = row => recordVerificationFields(row, app)
+    .filter(field => field.name !== 'sys_scope' && field.name !== 'sys_update_name');
+  for (const { table: owner, field, rows } of collectChoiceLists(record)) {
+    lines.push(`  <sys_choice field="${escapeXmlAttribute(field)}" table="${escapeXmlAttribute(owner)}">`,
+      ...rows.flatMap(row => recordElementLines(row, app, choiceRowFields(row))), '  </sys_choice>');
   }
   if (list) lines.push('</sys_ui_list>');
   lines.push('</record_update>', '');
@@ -427,7 +445,7 @@ function recordElementLines(record, app, fields = recordVerificationFields(recor
   for (const field of fields) {
     lines.push(field.name === 'sys_scope'
       ? `    <sys_scope display_value="${escapeXmlAttribute(app.scope)}">${escapeXmlText(field.value)}</sys_scope>`
-      : `    <${field.name}>${escapeXmlText(field.value)}</${field.name}>`);
+      : `    ${fieldElement(table, field.name, field.value)}`);
   }
   lines.push(`  </${table}>`);
   return lines;
@@ -586,7 +604,7 @@ function dependenciesOf(record, position) {
   const found = [];
   // A nested child installs with its parent, so a reference the child carries
   // is still a reference of this install unit and must be ordered the same way.
-  for (const source of [record, ...(record.children ?? [])]) {
+  for (const source of projectRecords({ records: [record] })) {
     for (const [name, value] of Object.entries(source.fields ?? {})) {
       if (name === 'sys_id') continue;
       const target = String(value);

@@ -53,7 +53,7 @@ function projectRow(row, url) {
 function createFetchFixture(t) {
   const state = {
     tableMode: 'ok', installed: false, published: false, calls: [],
-    dbRows: [], dictRows: [],
+    dbRows: [], dictRows: [], vendorPrefix: '', companyKeys: '', companyKeysMode: 'ok',
   };
   const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {
     status, headers: { 'Content-Type': 'application/json', ...headers },
@@ -86,7 +86,7 @@ function createFetchFixture(t) {
       return json({ result: { status: '2', status_label: 'Successful', percent_complete: 100, status_message: 'Application installed successfully' } });
     }
     if (url.pathname === '/api/now/appcreator/app/vendorprefix') {
-      return json('');
+      return json({ result: state.vendorPrefix });
     }
     if (url.pathname === '/api/now/wfa_fluent/activate_flows' && method === 'POST') {
       state.published = true;
@@ -108,6 +108,10 @@ function createFetchFixture(t) {
       return json({ result: [] });
     }
     if (table === 'sys_user') return json({ result: [] });
+    if (table === 'sys_properties') {
+      if (state.companyKeysMode === 'malformed') return json({ result: { name: 'sn_appauthor.all_company_keys', value: '1' } });
+      return json({ result: [{ name: 'sn_appauthor.all_company_keys', value: state.companyKeys }] });
+    }
     if (table === 'sys_store_app' || table === 'sys_scope') return json({ result: [] });
     if (table === 'sys_app') return json({ result: state.installed ? [projectRow(appRow, url)] : [] });
     if (table === 'sys_db_object') {
@@ -167,6 +171,9 @@ async function deployWithFixture(t, deploy, fixture, spec = {}) {
   fixture.installed = spec.installed === true;
   fixture.published = false;
   fixture.calls.length = 0;
+  fixture.vendorPrefix = spec.vendorPrefix ?? '';
+  fixture.companyKeys = spec.companyKeys ?? '';
+  fixture.companyKeysMode = spec.companyKeysMode ?? 'ok';
   const dbRow = {
     sys_id: SYS_ID_A, name: installedName, label: fields.label ?? 'Loan', active: fields.active ?? 'true',
     sys_scope: spec.dbScope ?? APP_SYS_ID, sys_update_name: `sys_db_object_${SYS_ID_A}`,
@@ -433,6 +440,44 @@ export async function scenarioPackagedTableVerification(t) {
     assert.equal(probes.length, 1);
     assert.equal(uploadIndex(fixture.calls), -1);
     assert.equal(activateIndex(fixture.calls), -1);
+  });
+
+  await check('a listed vendor code deploys without asking to register its scope', async () => {
+    const outcome = await deployWithFixture(t, deploy, fixture, {
+      vendorPrefix: 'x_111_', companyKeys: '111,1',
+    });
+    assert.equal(outcome.exitCode, 0, outcome.stdout + outcome.stderr);
+    assert.equal(outcome.envelope.ok, true);
+    const upload = fixture.calls.find(call => call.method === 'POST' && call.path === '/sn_appclient_upload_processor.do');
+    assert.ok(upload, 'the accepted scope reaches the install upload');
+    assert.equal(upload.url.searchParams.get('sysparm_register_scope'), null);
+  });
+
+  await check('an unlisted vendor code is refused with zero writes', async () => {
+    const outcome = await deployWithFixture(t, deploy, fixture, {
+      vendorPrefix: 'x_111_', companyKeys: '111,11',
+    });
+    assert.equal(outcome.exitCode, 2, outcome.stdout + outcome.stderr);
+    assert.equal(outcome.envelope.ok, false);
+    assert.equal(outcome.envelope.code, 'usage_error');
+    assert.match(outcome.envelope.error, /uses vendor prefix "1".*"1" is not among the vendor codes read from sn_appauthor\.all_company_keys/);
+    assert.equal(uploadIndex(fixture.calls), -1);
+    assert.equal(activateIndex(fixture.calls), -1);
+    // The login handshake is auth bootstrap, not a product write.
+    assert.deepEqual(fixture.calls.filter(call => call.method !== 'GET' && call.path !== '/angular.do'), [], 'no write request is made');
+  });
+
+  await check('a malformed vendor-code property response is refused with zero writes', async () => {
+    const outcome = await deployWithFixture(t, deploy, fixture, {
+      vendorPrefix: 'x_111_', companyKeysMode: 'malformed',
+    });
+    assert.equal(outcome.exitCode, 2, outcome.stdout + outcome.stderr);
+    assert.equal(outcome.envelope.ok, false);
+    assert.equal(outcome.envelope.code, 'usage_error');
+    assert.match(outcome.envelope.error, /"1" is not among the vendor codes read from sn_appauthor\.all_company_keys/);
+    assert.equal(uploadIndex(fixture.calls), -1);
+    assert.equal(activateIndex(fixture.calls), -1);
+    assert.deepEqual(fixture.calls.filter(call => call.method !== 'GET' && call.path !== '/angular.do'), [], 'no write request is made');
   });
 
   assert.deepEqual(failures, []);

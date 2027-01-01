@@ -26,8 +26,8 @@
 
 import { appRowOf, validatePackageTarget, packageAppSysId, packagedDeletes, packagedRecords, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
-import { checkRecordsAgainstSchema, newTableErrors, readInstanceSchema } from './app-schema.js';
-import { fieldDifference, rawText, readInstalledRowStrict } from './app-deploy.js';
+import { checkRecordsAgainstSchema, readInstanceSchema, newTableErrors } from './app-schema.js';
+import { fieldDifference, rawText, readbackColumn, readInstalledRowStrict, unreadReason } from './app-deploy.js';
 import { projectRecords } from './app-install-unit.js';
 
 // One page of Table API rows. The unmanaged scan asks only for sys_id, so this
@@ -72,9 +72,9 @@ function rowDifferences(fields, row, present, table = '', schema = null) {
   const differences = [];
   const columns = schema?.tables?.[table];
   for (const field of comparedFields(fields)) {
-    if (present && !present.has(field.name)) continue;
+    if (present && !present.has(readbackColumn(field))) continue;
     const type = columns && Object.hasOwn(columns, field.name) ? columns[field.name]?.type : '';
-    const difference = fieldDifference(type ? { ...field, type } : field, row[field.name]);
+    const difference = fieldDifference(type ? { ...field, type } : field, row[readbackColumn(field)]);
     if (difference) differences.push({ field: field.name, ...difference });
   }
   return differences;
@@ -264,7 +264,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     try {
       // Strict, as the tombstone read is: an unreadable row must not present
       // itself as an absent one, which the plan would report as an add.
-      read = await readInstalledRowStrict(sdk, record, all.map(field => field.name));
+      read = await readInstalledRowStrict(sdk, record, all.map(readbackColumn));
     } catch (error) {
       const reason = oneLine(error?.message) || String(error);
       problems.push(`${record.table}/${record.sys_id}: the instance's row could not be read (${reason}), `
@@ -287,8 +287,8 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     // cannot be compared, exactly as the deploy's readback reports it: never
     // silently drop it, and never call it a change.
     for (const field of fields) {
-      if (field.verify !== false && !read.present.has(field.name)) {
-        unverified.push(`${record.table}/${record.sys_id} ${field.name}: not a column on this table`);
+      if (field.verify !== false && !read.present.has(readbackColumn(field))) {
+        unverified.push(`${record.table}/${record.sys_id} ${field.name}: ${unreadReason(field)}`);
       }
     }
     // A packaged id that already belongs to another application is not a
@@ -415,7 +415,9 @@ export function planSummary(plan, instance) {
   for (const problem of plan.problems) lines.push(`  problem: ${problem}`);
   lines.push(plan.adds.length || plan.changes.length || plan.deletes.length || plan.unmanaged.length
     ? 'Nothing was written.'
-    : 'No changes: the instance holds exactly what this package carries.');
+    : plan.unverified_fields.length
+      ? 'No changes in the fields compared; the fields above could not be compared.'
+      : 'No changes: the instance holds exactly what this package carries.');
   return lines.join('\n');
 }
 
