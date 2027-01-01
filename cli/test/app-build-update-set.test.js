@@ -598,7 +598,7 @@ test('field values are escaped and typed values stay literal', (t) => {
     'the payload parser decodes the character reference, not lose it');
 });
 
-test('a project with app.sys_id references that scope and keeps ids deterministic', (t) => {
+test('a project with app.sys_id references that scope, keeps ids deterministic, and publishes its actions in that scope', async (t) => {
   const sysId = 'c'.repeat(32);
   const spec = happyProjectSpec();
   spec.appYaml = spec.appYaml.replace(`"sys_id": "${APP_SYS_ID}"`, `"sys_id": "${sysId}"`);
@@ -614,6 +614,27 @@ test('a project with app.sys_id references that scope and keeps ids deterministi
   assert.notEqual(later.xml, first.xml);
   assert.equal(later.document.set.application, sysId);
   assert.match(first.xml, new RegExp(`<application>${sysId}</application>`));
+
+  // The platform saves a scoped action only for a call that names its app; without the scope it answers as below.
+  const { activatePackagedDesignerRecords } = await import('../src/app-deploy.js');
+  const action = { sys_id: SYS_ID_A, table: 'sys_hub_action_type_definition', fields: { name: 'Settle' } };
+  let snapshot = '';
+  const calls = [];
+  const sdk = {
+    baseURL: 'https://fixture.invalid',
+    fetchResponse: async (url, { method, body }) => {
+      const scope = new URL(url).searchParams.get('sysparm_transaction_scope');
+      calls.push({ method, path: new URL(url).pathname, scope, actions: JSON.parse(body).actions.map(item => item.sys_id) });
+      if (scope === sysId) snapshot = SYS_ID_B;
+      const item = scope === sysId ? { sys_id: SYS_ID_A, status: 'success' }
+        : { sys_id: SYS_ID_A, status: 'error', message: 'Cannot save Action Type with insufficient access level' };
+      return new Response(JSON.stringify({ result: { summary: { total: 1 }, results: [item] } }), { status: snapshot ? 200 : 422 });
+    },
+    list: async () => [{ sys_id: SYS_ID_A, name: 'Settle', state: '', master_snapshot: snapshot }],
+  };
+  const { outcomes } = await activatePackagedDesignerRecords(sdk, { ...project, records: [action] });
+  assert.deepEqual(outcomes.map(({ outcome, reason }) => ({ outcome, reason })), [{ outcome: 'published', reason: '' }]);
+  assert.deepEqual(calls, [{ method: 'POST', path: '/api/now/wfa_fluent/activate_flows', scope: sysId, actions: [SYS_ID_A] }]);
 });
 
 test('timestamps and derived ids are stable and ServiceNow-shaped, and Global is only reachable as an explicit scope (#399)', () => {

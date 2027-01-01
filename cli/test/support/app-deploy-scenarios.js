@@ -53,7 +53,7 @@ function projectRow(row, url) {
 
 function createFetchFixture(t) {
   const state = {
-    tableMode: 'ok', installed: false, published: false, calls: [],
+    tableMode: 'ok', installed: false, published: false, activationLeavesDraft: false, calls: [],
     dbRows: [], dictRows: [], vendorPrefix: '', companyKeys: '', companyKeysMode: 'ok',
     loadDemo: false,
   };
@@ -93,8 +93,20 @@ function createFetchFixture(t) {
       return json({ result: state.vendorPrefix });
     }
     if (url.pathname === '/api/now/wfa_fluent/activate_flows' && method === 'POST') {
-      state.published = true;
-      return json({ result: { summary: {}, results: [{ sys_id: FLOW_ID, status: 'published' }] } });
+      const scope = url.searchParams.get('sysparm_transaction_scope');
+      // The platform saves a scoped action only for a call that names the app that owns it.
+      if (scope !== APP_SYS_ID) {
+        state.published = false;
+        return json({ result: {
+          summary: { total: 1, succeeded: 0, failed: 1 },
+          results: [{ sys_id: FLOW_ID, status: 'error', message: 'Cannot save Action Type with insufficient access level' }],
+        } }, 422);
+      }
+      state.published = !state.activationLeavesDraft;
+      return json({ result: {
+        summary: { total: 1, succeeded: 1, failed: 0 },
+        results: [{ sys_id: FLOW_ID, status: 'success' }],
+      } });
     }
     if (!url.pathname.startsWith('/api/now/table/')) return json({ error: { message: `Unexpected fixture route ${url.pathname}` } }, 404);
     const table = url.pathname.split('/').filter(Boolean)[3];
@@ -185,6 +197,7 @@ async function deployWithFixture(t, deploy, fixture, spec = {}) {
   fixture.tableMode = spec.tableMode ?? 'ok';
   fixture.installed = spec.installed === true;
   fixture.published = false;
+  fixture.activationLeavesDraft = spec.activationLeavesDraft === true;
   fixture.calls.length = 0;
   fixture.vendorPrefix = spec.vendorPrefix ?? '';
   fixture.companyKeys = spec.companyKeys ?? '';
@@ -280,6 +293,8 @@ export async function scenarioPackagedTableVerification(t) {
     assert.equal(outcome.exitCode, 0, outcome.stdout + outcome.stderr);
     assert.equal(outcome.envelope.ok, true);
     assert.equal(outcome.envelope.data.activation.status, 'complete');
+    assert.equal(fixture.calls[activated].url.searchParams.get('sysparm_transaction_scope'), APP_SYS_ID,
+      'publication names the installed app as its transaction scope');
     assert.equal(probes.length, 2, 'one pre-upload probe and one post-install probe');
     assert.equal(probes[0].url.searchParams.get('sysparm_limit'), '1');
     assert.equal(probes[1].url.searchParams.get('sysparm_limit'), '1');
@@ -470,6 +485,21 @@ export async function scenarioPackagedTableVerification(t) {
     assert.equal(outcome.envelope.data.records.verified, 5);
     assert.equal(outcome.envelope.data.records.total, 5);
     assert.equal(fixture.calls.filter(call => call.path === '/api/now/table/sys_user').length, 1);
+  });
+
+  await check('a publisher success whose row stays draft is reported as failed, not success', async () => {
+    const outcome = await deployWithFixture(t, deploy, fixture, {
+      project: {}, activationLeavesDraft: true,
+    });
+    assert.equal(outcome.exitCode, 1, outcome.stdout + outcome.stderr);
+    assert.equal(outcome.envelope.ok, true);
+    assert.equal(outcome.envelope.data.activation.status, 'failed');
+    assert.equal(outcome.envelope.data.activation.published, 0);
+    assert.equal(outcome.envelope.data.activation.stayed_draft, 1);
+    assert.deepEqual(outcome.envelope.data.activation.outcomes.map(({ outcome: verdict, reason }) => ({ verdict, reason })),
+      [{ verdict: 'stayed_draft', reason: 'sys_hub_flow still has no published snapshot (draft)' }]);
+    const activateCall = fixture.calls.find(call => call.path === '/api/now/wfa_fluent/activate_flows');
+    assert.equal(activateCall?.url.searchParams.get('sysparm_transaction_scope'), APP_SYS_ID);
   });
 
   await check('--resume verifies the installed table name before publication', async () => {

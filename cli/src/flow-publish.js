@@ -33,9 +33,12 @@ const MISSING_ENDPOINT = 'does not represent any resource';
  * @param {object} sdk        SDKClient
  * @param {string[]} flowIDs  sys_ids of flows/subflows to publish
  * @param {string[]} actionIDs sys_ids of custom actions to publish
+ * @param {object} [options]
+ * @param {string} [options.scope] sys_id of the app that owns them. The platform refuses to save a scoped action from
+ *   another scope ("insufficient access level"), whichever scope the session has selected; the Now SDK sends it too.
  * @returns {Promise<{summary: object, results: object[], via: string}>}
  */
-export async function publishFlows(sdk, flowIDs = [], actionIDs = [], scriptOptions = {}) {
+export async function publishFlows(sdk, flowIDs = [], actionIDs = [], { scope = '', ...scriptOptions } = {}) {
   if (flowIDs.length === 0 && actionIDs.length === 0) {
     throw new Error('Nothing to publish: provide at least one flow or action sys_id.');
   }
@@ -47,7 +50,8 @@ export async function publishFlows(sdk, flowIDs = [], actionIDs = [], scriptOpti
 
   // fetchResponse rather than request(): request() throws on any non-2xx, which
   // would discard the 422 body we specifically want to report.
-  const resp = await sdk.fetchResponse(`${sdk.baseURL}${ACTIVATE_PATH}`, {
+  const query = scope ? `?${new URLSearchParams({ sysparm_transaction_scope: scope })}` : '';
+  const resp = await sdk.fetchResponse(`${sdk.baseURL}${ACTIVATE_PATH}${query}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body,
