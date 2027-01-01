@@ -45,7 +45,7 @@ import {
 import { cleanupFile, cleanupKey } from '../app-cleanup.js';
 import { projectRecordCount } from '../app-install-unit.js';
 import {
-  checkRecordsAgainstSchema, formatSchemaCheck, loadSchemaFile, readInstanceSchema, uncheckedRecordsError,
+  checkRecordsAgainstSchema, formatSchemaCheck, loadSchemaFile, newTableErrors, ownRowWarnings, readInstanceSchema, uncheckedRecordsError,
 } from '../app-schema.js';
 import { buildAppUpdateSet, shippedAppVersion } from '../app-build-update-set.js';
 import { buildPackageZip, packagedDeletes, packageFileName } from '../app-build-package.js';
@@ -542,7 +542,8 @@ export function appCmd(wrap) {
             + 'built XML is promoted with "jsn updatesets import", "preview" and "commit"; "jsn app deploy"\n'
             + 'installs only the package backend and refuses this project.\n'
             + 'Script columns are lifted into code/; sys_update_name and sys_scope are rebuilt by the build,\n'
-            + 'so they are not carried over. A column built with no max_length gets the length the SDK\n'
+            + 'so they are not carried over. A platform parent table, role or view the build names (super_class\n'
+            + '"task") is kept as that name, which each instance resolves. A column built with no max_length gets the length the SDK\n'
             + 'uses for its type (40 for most, 32 for a reference); left empty, preview refuses every\n'
             + 'column the instance already has ("Invalid new length (-1)").\n'
             + 'The build\'s sys_app row becomes records/sys_app/, so the update set carries the app\'s version\n'
@@ -829,7 +830,9 @@ export function appCmd(wrap) {
             + 'Without --schema or --check-schema a record\'s fields are not validated against its table.\n'
             + '--schema <file> validates them against an offline cache (write one with jsn app schema) and stays fully offline.\n'
             + '--check-schema performs one read-only sys_dictionary read (via sys_db_object for inheritance);\n'
-            + 'it never writes, and it says which fields it could not check. It also reads the installed\n'
+            + 'it never writes, and it says which fields it could not check. For the package backend it also\n'
+            + 'refuses a table the instance does not have when the project has no sys_dictionary record for the\n'
+            + 'table itself (internal_type collection, no element), and it reads the installed\n'
             + 'app\'s version (sys_app, else sys_store_app, by scope) and warns when the build\'s is not higher.\n'
             + formatRecordExamples()
             + 'A record can also be one .js file whose script is the code above its default export.\n'
@@ -888,12 +891,17 @@ export function appCmd(wrap) {
             );
             errors.push(...outcome.errors);
           }
+          // Only the package installer is known to leave such a table out, so an update set is warned about instead.
+          const readsTables = schemaSource?.source === 'instance' && (argv.backend || validation.project?.backend) === 'package';
           if (errors.length) throw errInvalidProject(errors);
+          const uncreated = readsTables ? await newTableErrors(app.sdk, validation.project) : [];
+          if (uncreated.length) throw errInvalidProject(uncreated);
           // The user asked for validation (--schema or --check-schema), so an
           // unchecked record is a failure, exactly as it is in deploy.
           if (outcome?.unchecked?.length) throw uncheckedRecordsError(outcome.unchecked);
 
           const project = validation.project;
+          const tableWarnings = readsTables ? [] : ownRowWarnings(project);
           const backend = argv.backend || project.backend;
           // The reader already restricted project.backend to a known
           // value, so this only catches a caller that bypassed it.
@@ -920,7 +928,7 @@ export function appCmd(wrap) {
             const { built, zip, written, deployHint } = buildPackageArtifact(project,
               { out: argv.out, dir: argv.dir });
             const appVersion = await installedVersionCheck(project.app.version);
-            const packageWarnings = [...built.warnings, ...versionWarnings(appVersion)];
+            const packageWarnings = [...built.warnings, ...tableWarnings, ...versionWarnings(appVersion)];
             const deployCommand = buildRerunCommand(argv,
               { rerun: deployRerun(argv, { deletes: built.deletes.length > 0 }) });
             app.ok({
@@ -987,6 +995,7 @@ export function appCmd(wrap) {
             ...(shipped.reason
               ? [`no app version ships, because ${shipped.reason}: committing the set leaves the installed app at the version it has`]
               : []),
+            ...tableWarnings,
             ...versionWarnings(appVersion),
           ];
           const versionLine = (shipped.version
@@ -1116,6 +1125,8 @@ export function appCmd(wrap) {
             + 'The project is read back as jsn app build reads it; a record that would not build is not kept.\n'
             + 'Field names are not checked against the table: use jsn app build --schema or --check-schema.\n'
             + '-f sys_id=<32 hex> uses that id instead of a new one.\n'
+            + 'A new table needs its own sys_dictionary record beside its sys_db_object record and columns:\n'
+            + 'Example: jsn app add sys_dictionary -f name=x_1234_my_app_loan -f internal_type=collection\n'
             + 'Example: jsn app add sys_user_role -f name=x_1234_my_app.user\n'
             + 'Example: jsn app add sys_script -f name="Set priority" -f collection=incident -f when=before '
             + '-f action_insert=true -f active=true --script-file code/set-priority.js'),
@@ -1344,7 +1355,12 @@ export function appCmd(wrap) {
             + 'target table\'s dictionary (a read-only sys_dictionary read, or --schema <file>), then uploads it\n'
             + 'through the platform app upload processor, waits for the install tracker, and reads the application\n'
             + 'row and every packaged record back. A field the table does not have rejects the deploy before the\n'
-            + 'upload request, so a typo never looks like a successful install. A readback disagreement is a\n'
+            + 'upload request, so a typo never looks like a successful install. So does a new table with no\n'
+            + 'sys_dictionary record of its own (internal_type collection, no element), which the installer\n'
+            + 'would not create. After the install, each sys_db_object row is checked against the table named\n'
+            + 'on its installed row, so a partial update that omits name is still checked; a missing or\n'
+            + 'unreadable actual table fails the deploy before flows and actions are published, and an\n'
+            + 'invalid or foreign-scoped row is reported without probing that table. A readback disagreement is a\n'
             + 'failed deploy, never a warning.\n'
             + 'A project with a tombstone (records/<table>/<slug>.deleted.json) is refused by the package\n'
             + 'backend because ServiceNow\'s app package installer ignores action="DELETE" members. Use\n'
@@ -1470,8 +1486,9 @@ export function appCmd(wrap) {
           const activation = report.activation ?? { status: 'none', attempted: false, total: 0, published: 0, stayed_draft: 0, failed: 0, outcomes: [] };
           // Every record can verify while individual fields could not be read back,
           // so "exactly what was uploaded" is only honest when nothing was skipped.
+          // A mismatch never gets this far: it fails the deploy.
           const verdict = report.records.verified !== report.records.total
-            ? 'Readback did not match what was uploaded.'
+            ? 'Not every record could be verified; the fields above could not be compared.'
             : unverified.length
               ? 'Readback matched every field the instance exposes; the fields above could not be compared.'
               : 'The instance holds exactly what was uploaded.';

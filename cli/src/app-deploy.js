@@ -40,9 +40,12 @@ import { AppError, CodeAPI, CodeUsage } from './errors.js';
 import {
   buildPackageZip, packageAppSysId, packagedDeletes, recordVerificationFields, scopeVerificationFields,
 } from './app-build-package.js';
-import { errInvalidProject } from './app-project.js';
+import { errInvalidProject, TABLE_NAME } from './app-project.js';
 import { projectRecords } from './app-install-unit.js';
-import { checkRecordsAgainstSchema, readInstanceSchema, uncheckedRecordsError } from './app-schema.js';
+import { absent } from './discovery-core.js';
+import {
+  checkRecordsAgainstSchema, mergePackageSchema, newTableErrors, readInstanceSchema, tableProbeFailure, uncheckedRecordsError,
+} from './app-schema.js';
 import { isSuccessfulProgress, waitForCicdProgress } from './update-set-apply.js';
 import { publishFlows } from './flow-publish.js';
 import { parseUploadFormCSRF } from './sdk.js';
@@ -279,6 +282,12 @@ export function rawText(value) {
   return String(value);
 }
 
+/** The column that answers this field: a reference held by name is read as its target's name. */
+export const readbackColumn = field => field.readAs ?? field.name;
+
+/** Why the instance's row did not answer for this field. */
+export const unreadReason = field => (field.readAs ? `the instance did not show ${field.readAs}` : 'not a column on this table');
+
 /**
  * How one field the package carries differs from what the instance stored.
  *
@@ -309,10 +318,19 @@ export function fieldDifference(field, actualRaw) {
       first_difference_byte: offset,
     };
   }
-  if (field.value !== actual) {
+  // The platform reads a true/false column left blank as false. Only a column
+  // whose schema establishes that type gets this reading; an unknown or string
+  // column holding the literal "false" is a real disagreement.
+  if (field.value !== actual && !(field.type === 'boolean' && field.value === '' && actual === 'false')) {
     return { code: false, package_value: field.value, instance_value: actual };
   }
   return null;
+}
+
+/** Copy a field with its dictionary type when the schema establishes one. */
+function typedField(field, columns) {
+  const type = columns && Object.hasOwn(columns, field.name) ? columns[field.name]?.type : '';
+  return type ? { ...field, type } : field;
 }
 
 /**
@@ -552,12 +570,13 @@ async function checkDeletes({ sdk, project, before }) {
  *   deletes_verified: number, deletes_total: number, deletes_already_absent: string[],
  *   deletes_unverified: string[], mismatches: string[]}>}
  */
-export async function verifyInstall({ sdk, project, before = null }) {
+export async function verifyInstall({ sdk, project, before = null, schema = null }) {
   const app = project.app;
   const appSysId = packageAppSysId(app);
   const mismatches = [];
 
   const scopeFields = scopeVerificationFields(project);
+  const appColumns = schema?.tables?.sys_app;
   const rows = await sdk.list('sys_app', new URLSearchParams({
     sysparm_query: `scope=${app.scope}`,
     sysparm_fields: scopeFields.map(field => field.name).join(','),
@@ -573,7 +592,9 @@ export async function verifyInstall({ sdk, project, before = null }) {
   } else {
     appVerified = true;
     for (const field of scopeFields.filter(entry => entry.verify !== false)) {
-      const difference = compareField({ table: 'sys_app', sysId: appSysId, field, actual: rawText(appRows[0][field.name]) });
+      const difference = compareField({
+        table: 'sys_app', sysId: appSysId, field: typedField(field, appColumns), actual: rawText(appRows[0][field.name]),
+      });
       if (difference) mismatches.push(difference);
     }
   }
@@ -581,9 +602,15 @@ export async function verifyInstall({ sdk, project, before = null }) {
   let verified = 0;
   const skipped = [];
   const matchedByKey = [];
+  const checkedTables = new Map();
   for (const record of projectRecords(project)) {
     const fields = recordVerificationFields(record, app);
-    const read = await readInstalledRow(sdk, record, fields.map(field => field.name));
+    const columns = schema?.tables?.[record.table];
+    const fieldNames = fields.map(readbackColumn);
+    // A partial sys_db_object update can omit name from the package record;
+    // ask for it so the probe uses the installed row's name, not the declaration.
+    if (record.table === 'sys_db_object' && !fieldNames.includes('name')) fieldNames.push('name');
+    const read = await readInstalledRow(sdk, record, fieldNames);
     const found = read.rows;
     if (found.length !== 1) {
       mismatches.push(`${record.table}/${record.sys_id}: expected exactly one record, the instance returned ${found.length}`
@@ -591,6 +618,41 @@ export async function verifyInstall({ sdk, project, before = null }) {
       continue;
     }
     const differences = [];
+    let unread = false;
+    // A matching sys_db_object row does not prove that the installer made
+    // the table. Probe the actual Table API, including empty existing tables,
+    // before either install success or Flow Designer publication is allowed.
+    if (record.table === 'sys_db_object') {
+      const name = rawText(found[0].name).trim();
+      const storedScope = read.present.has('sys_scope') ? rawText(found[0].sys_scope) : '';
+      const owned = !read.present.has('sys_scope') || storedScope === String(appSysId);
+      if (!TABLE_NAME.test(name)) {
+        differences.push(`sys_db_object/${record.sys_id}: cannot verify actual table: `
+          + (name ? `installed name ${JSON.stringify(name)} is not a valid table name` : 'the installed row has no name'));
+      } else if (owned) {
+        if (!checkedTables.has(name)) {
+          let missing = '';
+          try {
+            const result = await sdk.listStrict(name, new URLSearchParams({
+              sysparm_fields: 'sys_id',
+              sysparm_limit: '1',
+              sysparm_display_value: 'false',
+            }));
+            if (!Array.isArray(result)) {
+              const malformed = new Error(`Malformed table response for ${name}: expected a result array`);
+              malformed.code = 'malformed_response';
+              throw malformed;
+            }
+          } catch (error) {
+            if (absent(error)) missing = error.message;
+            else throw tableProbeFailure(error, `sys_db_object/${record.sys_id}: the actual table ${name} could not be verified`);
+          }
+          checkedTables.set(name, missing);
+        }
+        const missing = checkedTables.get(name);
+        if (missing) differences.push(`sys_db_object/${record.sys_id}: the installed table ${name} does not exist: ${missing}`);
+      }
+    }
     for (const field of fields) {
       // A field the payload never expected to read back, or one this table does
       // not expose at all, is not a disagreement - it is unverifiable and is
@@ -598,17 +660,19 @@ export async function verifyInstall({ sdk, project, before = null }) {
       if (field.verify === false) continue;
       // Found by its key, the row carries the platform's sys_id, not the package's.
       if (read.key && field.name === 'sys_id') continue;
-      if (!read.present.has(field.name)) {
-        skipped.push(`${record.table}/${record.sys_id} ${field.name}: not a column on this table`);
+      if (!read.present.has(readbackColumn(field))) {
+        skipped.push(`${record.table}/${record.sys_id} ${field.name}: ${unreadReason(field)}`);
+        // The column is there and what it refers to was not shown, so this record is not verified.
+        if (field.readAs) unread = true;
         continue;
       }
       const difference = compareField({
-        table: record.table, sysId: record.sys_id, field, actual: rawText(found[0][field.name]),
+        table: record.table, sysId: record.sys_id, field: typedField(field, columns), actual: rawText(found[0][readbackColumn(field)]),
       });
       if (difference) differences.push(difference);
     }
     if (differences.length) mismatches.push(...differences);
-    else {
+    else if (!unread) {
       verified += 1;
       if (read.key) matchedByKey.push(`${record.table}/${record.sys_id} is ${record.table}/${read.sysId} (${read.key})`);
     }
@@ -872,7 +936,7 @@ export async function activatePackagedDesignerRecords(sdk, project, options = {}
  * @param {{sdk: object, project: object, schema: object|null}} input
  * @returns {Promise<object>} a versioned schema document
  */
-async function loadDeploySchema({ sdk, project, schema }) {
+async function loadDeploySchema({ sdk, project, schema, resuming = false }) {
   if (schema) return schema;
   // Children install too, so their tables must be in the dictionary read: a
   // child table missing here would fail the check as "not in the schema"
@@ -884,10 +948,16 @@ async function loadDeploySchema({ sdk, project, schema }) {
     const detail = String(error?.message || error).split('\n')[0].trim();
     throw new AppError(
       CodeAPI,
-      `The table dictionary could not be read, so the package was not uploaded: ${detail}`,
-      'jsn app deploy validates every record field against sys_dictionary before it uploads anything. '
-      + 'Grant the account read access to sys_dictionary (and sys_db_object for table inheritance), '
-      + 'or pass --schema <file> with an offline dictionary cache, then re-run.',
+      resuming
+        ? `The table dictionary could not be read, so the installed package could not be verified: ${detail}`
+        : `The table dictionary could not be read, so the package was not uploaded: ${detail}`,
+      resuming
+        ? 'jsn app deploy --resume verifies every installed record field against sys_dictionary. '
+          + 'Grant the account read access to sys_dictionary (and sys_db_object for table inheritance), '
+          + 'or pass --schema <file> with an offline dictionary cache, then re-run.'
+        : 'jsn app deploy validates every record field against sys_dictionary before it uploads anything. '
+          + 'Grant the account read access to sys_dictionary (and sys_db_object for table inheritance), '
+          + 'or pass --schema <file> with an offline dictionary cache, then re-run.',
       Number(error?.status) || 0,
       error,
     );
@@ -978,7 +1048,9 @@ export async function deployAppPackage({
 
   if (resume) {
     const progress = await awaitInstall(sdk, resume, trackerOpts);
-    const verification = await verifyInstall({ sdk, project, before: new Map() });
+    const dictionary = await loadDeploySchema({ sdk, project, schema, resuming: true });
+    const verificationSchema = mergePackageSchema(project, dictionary);
+    const verification = await verifyInstall({ sdk, project, before: new Map(), schema: verificationSchema });
     if (verification.mismatches.length) {
       const listed = verification.mismatches.map(line => `  - ${line}`).join('\n');
       const error = new AppError(
@@ -1017,7 +1089,7 @@ export async function deployAppPackage({
         app_verified: verification.app_verified,
       },
       matched_by_key: verification.matched_by_key,
-      unverified_fields: verification.unverified_fields,
+      unverified_fields: verification.skipped,
       deletes: { verified: 0, total: 0, already_absent: 0, unverified: [] },
       schema: { checked: false, source: 'resumed' },
       warnings: [],
@@ -1042,6 +1114,8 @@ export async function deployAppPackage({
   // A record whose table returned no columns was never checked. Uploading it
   // would repeat the original silent-drop bug, so a deploy fails closed.
   if (outcome.unchecked.length) throw uncheckedRecordsError(outcome.unchecked);
+  const uncreated = await newTableErrors(sdk, project);
+  if (uncreated.length) throw errInvalidProject(uncreated);
   const schemaChecks = {
     checked: true,
     source: schema ? 'file' : 'instance',
@@ -1067,7 +1141,7 @@ export async function deployAppPackage({
   const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData });
   const progress = await awaitInstall(sdk, tracker, trackerOpts);
 
-  const verification = await verifyInstall({ sdk, project, before: beforeDeletes });
+  const verification = await verifyInstall({ sdk, project, before: beforeDeletes, schema: outcome.schema });
   if (verification.mismatches.length) {
     const listed = verification.mismatches.map(line => `  - ${line}`).join('\n');
     const deleteCount = verification.deletes_total
