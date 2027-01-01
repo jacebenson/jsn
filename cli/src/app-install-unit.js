@@ -520,13 +520,6 @@ export function childPlacement(parentTable, childTable) {
 }
 
 /**
- * One line explaining a pair's placement, for diagnostics and review.
- *
- * @param {string} parentTable
- * @param {string} childTable
- * @returns {string | null}
- */
-/**
  * A flow or action record's nested choices, one list per variable. The platform
  * drops a choice row that loads bare beside its input; it keeps the rows inside
  * a `<sys_choice field table>` element, the form the Now SDK writes.
@@ -544,6 +537,13 @@ export function nestedChoiceLists(record) {
   return [...lists.values()];
 }
 
+/**
+ * One line explaining a pair's placement, for diagnostics and review.
+ *
+ * @param {string} parentTable
+ * @param {string} childTable
+ * @returns {string | null}
+ */
 export function childPlacementReason(parentTable, childTable) {
   return INSTALL_UNIT_DECISIONS[parentTable]?.[childTable]?.reason ?? null;
 }

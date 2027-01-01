@@ -393,7 +393,8 @@ export function buildRecordXml(record, app, { packageFields = true, placement = 
       lines.push(...recordElementLines(child, app));
     }
   }
-  for (const { table: owner, field, rows } of nestedChoiceLists(record)) {
+  // A flow's choices sit one level down, on its snapshot.
+  for (const { table: owner, field, rows } of projectRecords({ records: [record] }).flatMap(nestedChoiceLists)) {
     lines.push(`  <sys_choice field="${escapeXmlAttribute(field)}" table="${escapeXmlAttribute(owner)}">`,
       ...rows.flatMap(row => recordElementLines(row, app)), '  </sys_choice>');
   }

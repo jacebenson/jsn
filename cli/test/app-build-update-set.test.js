@@ -919,12 +919,14 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
   {
     const id = character => character.repeat(32);
     const [FLOW, ACTION, STEP, GONE_STEP, KEPT, DROPPED, OTHER, INPUT, RULES] = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(id);
-    const CHOICE = '12'.repeat(16);
+    const [CHOICE, SNAPSHOT, FLOW_CHOICE] = ['12', '13', '14'].map(pair => pair.repeat(16));
     const project = writeSdkBuild(t, {
       // The flow names the parts it still has, so the clear leaves them alone.
       sys_hub_flow: [
         sdkClear('sys_hub_action_instance_v2', `flow=${FLOW}^sys_idNOT IN${KEPT}`),
         sdkRow('sys_hub_flow', FLOW, { name: 'Flow' }),
+        sdkRow('sys_hub_flow_snapshot', SNAPSHOT, { parent_flow: FLOW, name: 'Flow' }),
+        `<sys_choice field="f" table="var__m_sys_hub_flow_input_${SNAPSHOT}">${sdkRow('sys_choice', FLOW_CHOICE, { name: `var__m_sys_hub_flow_input_${SNAPSHOT}`, element: 'f', value: 'approved' })}</sys_choice>`,
         sdkClear('sys_element_mapping', `id=${KEPT}`),
         sdkClear('sys_hub_alias_mapping', `source_id=${KEPT}`),
         sdkRow('sys_hub_action_instance_v2', KEPT, { flow: FLOW, order: '1' }),
@@ -976,12 +978,17 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
     // The platform drops the choices of an input whose action loads after them, so they travel in the action's own update.
     assert.deepEqual([...envelope.matchAll(/<target_name>([^<]*)<\/target_name>/g)].map(match => match[1]).filter(name => /choice/.test(name)), []);
     // A choice bare beside its input is dropped too; the platform keeps it inside the list element the SDK writes.
-    const list = new RegExp(`<sys_choice field="d" table="var__m_sys_hub_action_input_${ACTION}">\\s*<sys_choice action="INSERT_OR_UPDATE"[^>]*>\\s*<sys_id>${CHOICE}<`);
-    assert.match(readEnvelope(envelope).members.map(member => member.fields.payload).find(payload => payload.includes(`<sys_id>${ACTION}<`)), list);
-    assert.match(buildRecordXml(readAppProject(project.out).records.find(record => record.sys_id === ACTION), { scope: 'x_test_app', sys_id: APP_SYS_ID }), list);
+    const payloads = readEnvelope(envelope).members.map(member => member.fields.payload);
+    const { records } = readAppProject(project.out);
+    for (const [owner, table, field, choice] of [[ACTION, `var__m_sys_hub_action_input_${ACTION}`, 'd', CHOICE], [FLOW, `var__m_sys_hub_flow_input_${SNAPSHOT}`, 'f', FLOW_CHOICE]]) {
+      const list = new RegExp(`<sys_choice field="${field}" table="${table}">\\s*<sys_choice action="INSERT_OR_UPDATE"[^>]*>\\s*<sys_id>${choice}<`);
+      assert.match(payloads.find(payload => payload.includes(`<sys_id>${owner}<`)), list);
+      assert.match(buildRecordXml(records.find(record => record.sys_id === owner), { scope: 'x_test_app', sys_id: APP_SYS_ID }), list);
+    }
     applyEnvelope(envelope, state);
     assert.deepEqual([...state.keys()].sort(), [
       `sys_choice/${CHOICE}`,
+      `sys_choice/${FLOW_CHOICE}`,
       `sys_documentation/${id('a')}`,
       `sys_element_mapping/${id('c')}`,
       `sys_hub_action_instance_v2/${KEPT}`,
@@ -992,6 +999,7 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
       `sys_hub_action_type_definition/${ACTION}`,
       `sys_hub_alias_mapping/${id('e')}`,
       `sys_hub_flow/${FLOW}`,
+      `sys_hub_flow_snapshot/${SNAPSHOT}`,
       `sys_hub_input_scripts/${KEPT}`,
       `sys_hub_input_scripts/${OTHER}`,
       `sys_hub_status_condition/${OTHER}`,
