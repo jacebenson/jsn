@@ -398,10 +398,21 @@ export function buildRecordXml(record, app, { packageFields = true, placement = 
     }
   };
   addNested(record);
-  // A flow's choices sit one level down, on its snapshot.
-  for (const { table: owner, field, rows } of projectRecords({ records: [record] }).flatMap(nestedChoiceLists)) {
+  // A flow's choices sit one level down, on its snapshot. Follow only nested
+  // placement: a standalone child's choices belong to its own document.
+  const collectChoiceLists = (parent) => [
+    ...nestedChoiceLists(parent),
+    ...(parent.children ?? [])
+      .filter(child => child.table !== 'sys_choice' && placement(parent.table, child.table) === 'nested')
+      .flatMap(collectChoiceLists),
+  ];
+  // A choice is not an application file; its choice set or list element names
+  // the app, so the row carries neither package field.
+  const choiceRowFields = row => recordVerificationFields(row, app)
+    .filter(field => field.name !== 'sys_scope' && field.name !== 'sys_update_name');
+  for (const { table: owner, field, rows } of collectChoiceLists(record)) {
     lines.push(`  <sys_choice field="${escapeXmlAttribute(field)}" table="${escapeXmlAttribute(owner)}">`,
-      ...rows.flatMap(row => recordElementLines(row, app)), '  </sys_choice>');
+      ...rows.flatMap(row => recordElementLines(row, app, choiceRowFields(row))), '  </sys_choice>');
   }
   if (list) lines.push('</sys_ui_list>');
   lines.push('</record_update>', '');
