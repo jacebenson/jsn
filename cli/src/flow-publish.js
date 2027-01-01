@@ -282,14 +282,15 @@ export async function flowStatus(sdk, sysID, { flow: read, trigger } = {}) {
   // version selects which generation of instance tables the publisher reads.
   // At 1 it looks in the (empty) v1 tables and publish fails with the very
   // misleading "No Trigger instance found in the flow definition".
-  // That stops a flow being published, not one that already is: flows built on
-  // the older engine have no version and their published copies still run.
+  // Flows built on the older engine have no version, and their published copies
+  // still run.
   const version = str(flow, 'version');
+  const older = !version && Boolean(snapshot);
   checks.push({
     name: 'Engine version',
-    ok: version === '2' || Boolean(snapshot),
+    ok: version === '2' || older,
     detail: version === '2' ? 'version 2'
-      : `version ${version || 'unset'} -- ${snapshot ? 'built on an older engine; its published version still runs' : 'publish will fail misleadingly; expected 2'}`,
+      : `version ${version || 'unset'} -- ${older ? 'built on an older engine, which does not stop its published version running' : 'publish will fail misleadingly; expected 2'}`,
   });
 
   // The flow record is the liveness gate, NOT the trigger registration row --
@@ -402,6 +403,15 @@ export async function readFlowTrigger(sdk, flowSysID) {
         for (const input of inputs) {
           if (input && input.name) values[input.name] = input.value == null ? '' : String(input.value);
         }
+      } else if (tbl === 'sys_hub_trigger_instance') {
+        // The older engine keeps each input as a variable value instead.
+        const stored = await sdk.listStrict('sys_variable_value', qs({
+          sysparm_query: `document=${tbl}^document_key=${str(row, 'sys_id')}`,
+          sysparm_fields: 'variable.element,value',
+          sysparm_display_value: 'false',
+          sysparm_limit: '100',
+        }));
+        for (const input of stored) values[str(input, 'variable.element')] = str(input, 'value');
       }
       return {
         table: values.table || null,

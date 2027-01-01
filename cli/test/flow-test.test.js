@@ -8,7 +8,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { flowStatus } from '../src/flow-publish.js';
 import { testFlow } from '../src/flow-test.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
@@ -41,6 +40,7 @@ async function readBody(req) {
 async function fixture({
   definitionScope = SCOPE,
   savedFlow = {},
+  tables = {},
   contextRecord = { sys_id: CONTEXT, state: 'Complete', error_message: '', run_time: '1535', outputs: '{}' },
 } = {}) {
   const requests = [];
@@ -53,6 +53,7 @@ async function fixture({
     res.setHeader('Content-Type', 'application/json');
     const payload = (() => {
       if (url.pathname === '/angular.do') return { result: {} };
+      if (url.pathname === `/api/now/table/sys_hub_flow/${FLOW}`) return { result: { sys_id: FLOW, name: 'Scoped fixture flow', type: 'flow', ...savedFlow } };
       if (url.pathname === '/api/now/table/sys_hub_flow') {
         const fields = (url.searchParams.get('sysparm_fields') || '').split(',').filter(Boolean);
         const row = { sys_id: FLOW, name: 'Scoped fixture flow', type: 'flow', ...savedFlow };
@@ -64,6 +65,8 @@ async function fixture({
         if (fields.includes('scope')) row.scope = savedFlow.scope ?? '';
         return { result: [row] };
       }
+      const rows = tables[url.pathname.split('/').pop()];
+      if (rows) return { result: rows };
       if (url.pathname === '/api/now/table/incident') return { result: [{ sys_id: RECORD }] };
       if (url.pathname === `/api/now/table/sys_flow_context/${CONTEXT}`) return { result: contextRecord };
       if (url.pathname === '/api/now/table/sys_flow_context') return { result: [{ ...contextRecord, flow: FLOW, sys_created_on: '2026-12-01 00:00:00' }] };
@@ -112,7 +115,9 @@ async function fixture({
 const posts = requests => requests.filter(request => request.method === 'POST' && request.path !== '/angular.do');
 
 test('flows test dispatches the flow definition with the raw saved sys_scope, and every command gives the run time in seconds too', async () => {
-  const { requests, run, close } = await fixture();
+  const savedFlow = {};
+  const tables = {};
+  const { requests, run, close } = await fixture({ savedFlow, tables });
   try {
     const result = await run(['flows', 'test', FLOW, '--record', RECORD, '--force']);
     assert.equal(result.code, 0, result.stdout + result.stderr);
@@ -133,17 +138,6 @@ test('flows test dispatches the flow definition with the raw saved sys_scope, an
       assert.deepEqual({ run_time, run_time_seconds }, { run_time: '1535', run_time_seconds: 1.535 }, args.join(' '));
     }
 
-    // A published flow built on the older engine has no version and still runs; one never published is stopped by it.
-    for (const [master_snapshot, version, ok, detail] of [
-      [CONTEXT, '', true, 'version unset -- built on an older engine; its published version still runs'],
-      [CONTEXT, '2', true, 'version 2'],
-      ['', '', false, 'version unset -- publish will fail misleadingly; expected 2'],
-      ['', '1', false, 'version 1 -- publish will fail misleadingly; expected 2'],
-    ]) {
-      const status = await flowStatus({}, FLOW, { flow: { name: 'Older flow', type: 'subflow', active: 'true', master_snapshot, version } });
-      assert.deepEqual([status.ok, status.checks[1]], [ok, { name: 'Engine version', ok, detail }]);
-    }
-
     const flowRead = requests.find(request => request.path === '/api/now/table/sys_hub_flow');
     assert.ok(flowRead.query.includes('sys_scope'), 'the saved read must request sys_scope');
     const definitionRead = requests.find(request => request.path === `/api/now/processflow/flow/${FLOW}`);
@@ -157,6 +151,35 @@ test('flows test dispatches the flow definition with the raw saved sys_scope, an
     assert.equal(dispatch[0].body.runOnThread, true);
     assert.equal(dispatch[0].body.tracingEnabled, false);
     assert.ok(!JSON.stringify(dispatch[0].body).includes('x_fixture_app'), 'the display label must not be dispatched as the scope');
+
+    // A flow built on the older engine has no version, and its trigger's table and condition are variable values. Published, it still runs.
+    Object.assign(tables, {
+      sys_hub_trigger_instance_v2: [],
+      sys_hub_trigger_instance: [{ sys_id: OTHER_CONTEXT, trigger_type: 'record_create' }],
+      sys_variable_value: [{ 'variable.element': 'table', value: 'incident' }, { 'variable.element': 'condition', value: 'active=true' }],
+      sys_flow_record_trigger: [],
+    });
+    const unset = 'version unset -- built on an older engine, which does not stop its published version running';
+    for (const [master_snapshot, version, ok, detail] of [
+      [CONTEXT, '', true, unset],
+      [CONTEXT, '2', true, 'version 2'],
+      [CONTEXT, '1', false, 'version 1 -- publish will fail misleadingly; expected 2'],
+      ['', '', false, 'version unset -- publish will fail misleadingly; expected 2'],
+    ]) {
+      Object.assign(savedFlow, { active: 'true', master_snapshot, version });
+      const { data } = JSON.parse((await run(['flows', 'status', FLOW])).stdout);
+      assert.deepEqual([data.ok, data.flow.table, data.checks.find(check => check.name === 'Engine version')], [ok, 'incident', { name: 'Engine version', ok, detail }]);
+    }
+    const values = new URLSearchParams(requests.find(request => request.path.endsWith('/sys_variable_value')).query);
+    assert.equal(values.get('sysparm_query'), `document=sys_hub_trigger_instance^document_key=${OTHER_CONTEXT}`);
+    Object.assign(savedFlow, { master_snapshot: CONTEXT, version: '' });
+    const why = JSON.parse((await run(['flows', 'why', FLOW, '--record', `incident:${RECORD}`])).stdout).data;
+    assert.deepEqual([why.verdict, why.trigger.table, why.trigger.condition], ['eligible_now', 'incident', 'active=true']);
+    // Values that cannot be read are an error, not a trigger with no table.
+    delete tables.sys_variable_value;
+    const unread = await run(['flows', 'status', FLOW]);
+    assert.notEqual(unread.code, 0);
+    assert.doesNotMatch(unread.stdout + unread.stderr, /has no table set/);
   } finally { await close(); }
 });
 
