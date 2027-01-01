@@ -694,6 +694,8 @@ test('flows update accepts what flows export prints, writes nothing when it is u
     const good = await publish(published.id);
     assert.deepEqual([good.data?.active, good.data?.snapshot.data.status, good.writes], [true, 'published', [endpoint, 'create_version']], good.text);
   }
+  const styled = await run('publish', flow.id, '--yes', '--styled');
+  assert.ok(styled.stdout.includes(`Published ${flow.id}; active=true; version=${state.versions.at(-1).sys_id}\n`), styled.stdout + styled.stderr);
   const versions = state.versions.length;
   // The flow is still active from the publish before, so only its status and the reply say this one did nothing.
   flow.status = 'draft';
