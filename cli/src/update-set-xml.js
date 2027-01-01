@@ -64,29 +64,65 @@ export function inspectUpdateSetXML(xml) {
     // A cleanup instruction (`delete_multiple`) may precede the member's primary
     // record so it runs before that record's nested child inserts; it is an
     // instruction, not the payload's primary table, so it never sets `table`.
-    const payload = new SaxesParser(); let table = '', depth = 0, primary = '', wrapped = false;
+    const payload = new SaxesParser();
+    let table = '', depth = 0, primary = '', wrapped = false;
+    let wrapperTable = '', wrapperPrimarySeen = false, wrapperPrimaryOpen = false, capturingName = false, listName = '';
     payload.on('doctype', () => { throw errUsage('DOCTYPE is not allowed in update payloads'); });
     payload.on('opentag', tag => {
       depth++;
       if (depth === 1 && tag.name !== 'record_update') throw errUsage('Expected a record_update payload');
       if (depth === 1) table = tag.attributes.table || '';
-      // A list's rows sit inside an element that names the list and has no action of its own.
-      if (depth === 2) wrapped = !tag.attributes.action;
-      if (depth === 3 && wrapped && tag.attributes.action) count(tag.name, tag.attributes.action);
       if (depth === 2) {
-        const action = tag.attributes.action || 'platform_default';
-        if (!primary && action !== 'delete_multiple') {
+        // The SDK wraps a list in its target-table identity with no action of
+        // its own; the inner sys_ui_list and its column rows are the operations.
+        wrapped = !tag.attributes.action && !table && tag.name === 'sys_ui_list';
+        if (wrapped) {
+          wrapperTable = tag.attributes.table || '';
+          if (!/^[a-z][a-z0-9_]*$/i.test(wrapperTable)) throw errUsage('Wrapped list payload requires a valid table attribute');
           primary = tag.name;
-          if (table && table !== primary) throw errUsage('Payload table does not match its primary record');
           table = primary;
-          if (tag.attributes.action && tag.attributes.action !== update.action) throw errUsage('Payload action does not match the update member action');
+        } else {
+          const action = tag.attributes.action || 'platform_default';
+          if (!primary && action !== 'delete_multiple') {
+            primary = tag.name;
+            if (table && table !== primary) throw errUsage('Payload table does not match its primary record');
+            table = primary;
+            if (tag.attributes.action && tag.attributes.action !== update.action) throw errUsage('Payload action does not match the update member action');
+          }
+          count(tag.name, action);
         }
-        count(tag.name, action);
+      }
+      if (depth === 3 && wrapped) {
+        if (tag.name === 'sys_ui_list') {
+          if (wrapperPrimarySeen) throw errUsage('Wrapped list payload has more than one primary record');
+          if (!tag.attributes.action || tag.attributes.action !== update.action) throw errUsage('Payload action does not match the update member action');
+          wrapperPrimarySeen = true;
+          wrapperPrimaryOpen = true;
+          count(tag.name, tag.attributes.action);
+        } else if (tag.name === 'sys_ui_list_element') {
+          count(tag.name, tag.attributes.action || 'platform_default');
+        } else {
+          throw errUsage('Payload record table does not match its wrapped list');
+        }
+      }
+      if (depth === 4 && wrapped && wrapperPrimaryOpen && tag.name === 'name') {
+        capturingName = true;
+        listName = '';
       }
     });
-    payload.on('closetag', () => { depth--; });
+    const appendName = value => { if (capturingName) listName += value; };
+    payload.on('text', appendName); payload.on('cdata', appendName);
+    payload.on('closetag', tag => {
+      if (depth === 4 && capturingName && tag.name === 'name') capturingName = false;
+      if (depth === 3 && wrapped && wrapperPrimaryOpen && tag.name === 'sys_ui_list') {
+        wrapperPrimaryOpen = false;
+        if (listName.trim() !== wrapperTable) throw errUsage('Wrapped list payload table does not match the list name');
+      }
+      depth--;
+    });
     try { payload.write(update.payload).close(); } catch (error) { throw errUsage(`Invalid update payload: ${error.message}`); }
     if (!primary || !/^[a-z][a-z0-9_]*$/i.test(table)) throw errUsage(`Missing or invalid payload table for ${update.name}`);
+    if (wrapped && !wrapperPrimarySeen) throw errUsage(`Wrapped list payload has no primary record for ${update.name}`);
     const key = `${table}:${update.action}`;
     const row = summary.get(key) || { table, action: update.action, count: 0 };
     row.count++; summary.set(key, row);

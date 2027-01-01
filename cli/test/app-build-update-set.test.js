@@ -32,6 +32,7 @@ import { fieldDifference } from '../src/app-deploy.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { appCmd } from '../src/commands/app.js';
+import { createYamlWorkflowMock } from './helpers/yaml-workflow-mock.js';
 import {
   writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SIMPLE_RULE, SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_JS,
   singleFileRecord, singleFileMetadata, sym, tombstoneMetadata,
@@ -233,13 +234,20 @@ test('the payload describes the record, its fields, and its script as escaped te
   assert.ok(xml.includes('&amp;#13;'), 'CR survives as a reference inside the escaped payload');
 
   // A list is loaded by the table named on its wrapper, and dropped without a domain.
-  const list = { sys_id: SYS_ID_A, table: 'sys_ui_list', fields: { name: 'x_1_demo_loan', view: 'Default view' } };
-  const wrapper = '<sys_ui_list table="x_1_demo_loan" parent="" relationship="" sys_domain="global" view="">';
+  // A named view's wrapper carries the view's coalesced name; the inner <view> still carries its sys_id.
+  const NAMED_VIEW = '9'.repeat(32), NAMED_VIEW_NAME = 'x_1_demo_loan_detailed';
+  const viewNames = new Map([[NAMED_VIEW, NAMED_VIEW_NAME]]);
   const inline = document => document.replace(/^<\?xml[^>]*>/, '').replace(/>\s+</g, '><').trim();
-  for (const document of [buildRecordPayload(list), inline(buildRecordXml(list, project.app))]) {
-    assert.ok(document.startsWith(`<record_update>${wrapper}<sys_ui_list action="INSERT_OR_UPDATE" apply_defaults="true">`), document);
-    assert.ok(document.endsWith('<sys_domain>global</sys_domain></sys_ui_list></sys_ui_list></record_update>'), document);
+  for (const [view, expected] of [['Default view', ''], [NAMED_VIEW, NAMED_VIEW_NAME], ['named_string_view', 'named_string_view']]) {
+    const list = { sys_id: SYS_ID_A, table: 'sys_ui_list', fields: { name: 'x_1_demo_loan', view } };
+    const wrapper = `<sys_ui_list table="x_1_demo_loan" parent="" relationship="" sys_domain="global" view="${expected}">`;
+    for (const document of [buildRecordPayload(list, [], viewNames), inline(buildRecordXml(list, project.app, { viewNames }))]) {
+      assert.ok(document.startsWith(`<record_update>${wrapper}<sys_ui_list action="INSERT_OR_UPDATE" apply_defaults="true">`), document);
+      assert.ok(document.includes(`<view>${view}</view>`), document);
+      assert.ok(document.endsWith('<sys_domain>global</sys_domain></sys_ui_list></sys_ui_list></record_update>'), document);
+    }
   }
+  assert.throws(() => buildRecordPayload({ sys_id: SYS_ID_A, table: 'sys_ui_list', fields: { name: 'x_1_demo_loan', view: '8'.repeat(32) } }, []), /sys_ui_view|view name/i);
 
   // So a column left blank on purpose stays in the record: this one's default is `create`.
   const sdk = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-sdk-blank-'));
@@ -255,19 +263,21 @@ test('the payload describes the record, its fields, and its script as escaped te
   }
   assert.deepEqual(planFluentConversion({ dir: sdk }).records.map(record => record.fields),
     [{ choice_action: '', source_field: 'u_name' }, { comments: '', name: 'Laptop' }, { comments: '', name: 'Laptop' }]);
-  // A pull keeps one too, whether the default is the table's own, a parent table's or a layout row's. Any other blank is left out.
-  const [ENTRY, JOB, SECTION, ELEMENT] = ['1', '2', '3', '4'].map(digit => digit.repeat(32));
+  // A pull keeps one too, whether the default is the table's own, a parent table's, a layout row's or an override's. Any other blank is left out.
+  const [ENTRY, JOB, SECTION, ELEMENT, ASSET] = ['1', '2', '3', '4', '5'].map(digit => digit.repeat(32));
   const rows = {
     sys_app: [{ sys_id: APP_SYS_ID, name: 'Demo App', scope: 'x_1_demo', version: '1.0.0' }],
-    sys_metadata: [['sys_transform_entry', ENTRY], ['sysauto_script', JOB], ['sys_ui_section', SECTION]]
+    sys_metadata: [['sys_transform_entry', ENTRY], ['sysauto_script', JOB], ['sys_ui_section', SECTION], ['x_1_demo_asset', ASSET]]
       .map(([table, sysId]) => ({ sys_id: sysId, sys_scope: APP_SYS_ID, sys_class_name: table, sys_update_name: `${table}_${sysId}` })),
     sys_transform_entry: [{ sys_id: ENTRY, choice_action: '', source_script: '', target_field: 'name' }],
     sysauto_script: [{ sys_id: JOB, name: 'Nightly', run_as: '', run_dayofmonth: '' }],
     sys_ui_section: [{ sys_id: SECTION, name: 'x_1_demo_loan' }],
     sys_ui_element: [{ sys_id: ELEMENT, sys_ui_section: SECTION, element: 'due', type: '', position: '0' }],
+    x_1_demo_asset: [{ sys_id: ASSET, storage_location: '' }],
     sys_db_object: [{ name: 'sysauto_script', 'super_class.name': 'sysauto' }],
     sys_dictionary: [['sys_transform_entry', 'choice_action', 'create'], ['sysauto', 'run_as', 'javascript:gs.getUserID()'], ['sys_ui_element', 'type', 'element']]
       .map(([name, element, value]) => ({ name, element, internal_type: 'string', default_value: value })),
+    sys_dictionary_override: [{ name: 'x_1_demo_asset', element: 'storage_location', base_table: 'x_1_demo_parent', default_value: 'Serial Cabinet', default_value_override: 'true' }],
   };
   const matches = query => row => query.split('^').every((term) => {
     const [, field, operator, wanted] = term.match(/^(\w+?)(=|IN)(.*)$/) ?? [];
@@ -281,9 +291,156 @@ test('the payload describes the record, its fields, and its script as escaped te
   assert.deepEqual(pulled(ENTRY), { choice_action: '', target_field: 'name' });
   assert.deepEqual(pulled(JOB), { name: 'Nightly', run_as: '' });
   assert.equal(pulled(ELEMENT).type, '');
-  // The platform reads a switch left blank as false, which is no change; a blank it filled in is one.
-  assert.equal(fieldDifference({ name: 'active', value: '' }, 'false'), null);
-  assert.deepEqual(fieldDifference({ name: 'active', value: '' }, 'true'), { code: false, package_value: '', instance_value: 'true' });
+  assert.deepEqual(pulled(ASSET), { storage_location: '' });
+
+  // The platform reads a switch left blank as false, which is no change; only a schema-established boolean column gets that reading.
+  assert.deepEqual(fieldDifference({ name: 'u_note', value: '' }, 'false'), { code: false, package_value: '', instance_value: 'false' });
+  assert.deepEqual(fieldDifference({ name: 'active', value: '' }, 'false'), { code: false, package_value: '', instance_value: 'false' });
+  assert.equal(fieldDifference({ name: 'active', value: '', type: 'boolean' }, 'false'), null);
+  assert.deepEqual(fieldDifference({ name: 'active', value: '', type: 'boolean' }, 'true'), { code: false, package_value: '', instance_value: 'true' });
+
+  // The deploy command's read-only plan and post-install readback both receive the schema type: the string column differs, the boolean does not.
+  const ITEM_STRING = '6'.repeat(32), ITEM_BOOL = '7'.repeat(32);
+  const schemaPath = path.join(sdk, 'deploy-schema.json');
+  fs.writeFileSync(schemaPath, JSON.stringify({
+    version: 1, source: 'sys_dictionary',
+    tables: { x_1_demo_item: { name: { type: 'string' }, u_note: { type: 'string' }, active: { type: 'boolean' } } },
+    hierarchy: { x_1_demo_item: ['x_1_demo_item'] },
+  }));
+  const packageAppYaml = `export default ${JSON.stringify({
+    version: 1,
+    app: { name: 'Demo App', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.0.0' },
+    backend: 'package',
+  }, null, 2)};\n`;
+  const packageProject = writeAppProject(t, {
+    appYaml: packageAppYaml,
+    records: {
+      'x_1_demo_item/string': { sys_id: ITEM_STRING, table: 'x_1_demo_item', fields: { name: 'String', u_note: '' } },
+      'x_1_demo_item/boolean': { sys_id: ITEM_BOOL, table: 'x_1_demo_item', fields: { name: 'Bool', active: '' } },
+    },
+  });
+  const itemRows = () => [
+    { sys_id: ITEM_STRING, sys_scope: APP_SYS_ID, name: 'String', u_note: 'false' },
+    { sys_id: ITEM_BOOL, sys_scope: APP_SYS_ID, name: 'Bool', active: 'false' },
+  ];
+  const mock = await createYamlWorkflowMock(t, {
+    tables: {
+      sys_app: [{
+        sys_id: APP_SYS_ID, active: 'true', js_level: 'es_latest', licensable: 'true', vendor_prefix: '1',
+        name: 'Demo App', private: 'false', scope: 'x_1_demo', source: 'x_1_demo', trackable: 'true', version: '1.0.0',
+      }],
+      x_1_demo_item: itemRows(),
+    },
+  });
+  const planRun = await mock.run(['app', 'deploy', '--dir', packageProject, '--plan', '--schema', schemaPath]);
+  assert.equal(planRun.exit, 0, planRun.stdout);
+  const stringChange = planRun.data.changes.find(change => change.table === 'x_1_demo_item' && change.sys_id === ITEM_STRING);
+  assert.ok(stringChange, planRun.stdout);
+  assert.deepEqual(stringChange.fields.filter(field => field.field === 'u_note'), [
+    { field: 'u_note', code: false, package_value: '', instance_value: 'false' },
+  ]);
+  assert.equal(planRun.data.changes.find(change => change.table === 'x_1_demo_item' && change.sys_id === ITEM_BOOL), undefined);
+
+  // The same comparison runs in the deploy readback: a resumed install reports the string mismatch and not the boolean.
+  const trackerId = '8'.repeat(32);
+  const NEW_TABLE = 'x_1_demo_new', NEW_TABLE_SYS = 'a'.repeat(32), NEW_COLUMN_SYS = 'b'.repeat(32), NEW_RECORD = 'c'.repeat(32);
+  let readRows = itemRows();
+  let newTableRows = [{ sys_id: NEW_RECORD, sys_scope: APP_SYS_ID, active: 'false' }];
+  const fixtureSdk = {
+    baseURL: 'https://fixture.invalid',
+    async _warmSession() { return 'session=test'; },
+    async list(table, params) {
+      const query = String(params.get('sysparm_query') || '');
+      if (table === 'sys_app' && query === 'scope=x_1_demo') {
+        return [{ ...mock.table('sys_app')[0] }];
+      }
+      if (table === 'x_1_demo_item') {
+        const id = query.match(/^sys_id=([0-9a-f]{32})$/)?.[1];
+        if (id) return readRows.filter(row => row.sys_id === id);
+      }
+      if (table === NEW_TABLE) {
+        const id = query.match(/^sys_id=([0-9a-f]{32})$/)?.[1];
+        if (id) return newTableRows.filter(row => row.sys_id === id);
+      }
+      if (table === 'sys_db_object' && (query === `sys_id=${NEW_TABLE_SYS}` || query === `name=${NEW_TABLE}`)) {
+        return [{ sys_id: NEW_TABLE_SYS, sys_scope: APP_SYS_ID, name: NEW_TABLE }];
+      }
+      if (table === 'sys_dictionary' && query === `sys_id=${NEW_COLUMN_SYS}`) {
+        return [{
+          sys_id: NEW_COLUMN_SYS, sys_scope: APP_SYS_ID, name: NEW_TABLE, element: 'active', internal_type: 'boolean',
+        }];
+      }
+      return [];
+    },
+    async listStrict(table, params) {
+      const query = String(params.get('sysparm_query') || '');
+      if (table === 'sys_db_object' && query === 'name=x_1_demo_item') return [{ name: 'x_1_demo_item', super_class: '' }];
+      if (table === 'sys_dictionary' && query.includes('nameINx_1_demo_item')) {
+        return [
+          { name: 'x_1_demo_item', element: 'name', internal_type: 'string' },
+          { name: 'x_1_demo_item', element: 'u_note', internal_type: 'string' },
+          { name: 'x_1_demo_item', element: 'active', internal_type: 'boolean' },
+        ];
+      }
+      return [];
+    },
+    async rawRequest(endpoint, options = {}) {
+      if (endpoint.includes('/api/now/appcreator/app/vendorprefix')) return JSON.stringify({ result: '' });
+      if (endpoint.includes('/upload.do') && options.method === 'GET') {
+        return '<form action="/sys_upload.do"><input name="sysparm_ck" value="csrf"><input name="attachFile" type="file"></form>';
+      }
+      if (endpoint.includes('/sn_appclient_upload_processor.do')) return JSON.stringify({ result: { executionTracker: trackerId } });
+      throw new Error(`unexpected request ${endpoint}`);
+    },
+    async request() {
+      return { result: { status: '2', status_label: 'Successful', percent_complete: 100 } };
+    },
+  };
+  const deployApp = {
+    sdk: fixtureSdk,
+    _deployOptions: { tracker: { pollMs: 0, wait: async () => {} } },
+  };
+  const deployArgs = { dir: packageProject, resume: trackerId, yes: true, schema: schemaPath };
+  await assert.rejects(appSubcommand('deploy').run(deployArgs, deployApp), (error) => {
+    assert.equal(error.report?.mismatches?.some(line => line.includes(`${ITEM_STRING}`) && line.includes('u_note')), true, error.message);
+    assert.equal(error.report?.mismatches?.some(line => line.includes(`${ITEM_BOOL}`)), false, error.message);
+    return true;
+  });
+  readRows = [
+    { sys_id: ITEM_STRING, sys_scope: APP_SYS_ID, name: 'String', u_note: '' },
+    { sys_id: ITEM_BOOL, sys_scope: APP_SYS_ID, name: 'Bool', active: 'false' },
+  ];
+  const deployed = await appSubcommand('deploy').run(deployArgs, deployApp);
+  assert.deepEqual([deployed.data.records.verified, deployed.data.records.total], [2, 2]);
+
+  // A resumed install without --schema reads the dictionary, so a blank switch is still read as false.
+  const resumed = await appSubcommand('deploy').run({ dir: packageProject, resume: trackerId, yes: true }, deployApp);
+  assert.deepEqual([resumed.data.records.verified, resumed.data.records.total], [2, 2]);
+
+  // A table the package creates has no instance dictionary row yet: the merged package schema supplies its boolean type for normal deploy readback.
+  const createdSchemaPath = path.join(sdk, 'created-table-schema.json');
+  fs.writeFileSync(createdSchemaPath, JSON.stringify({
+    version: 1, source: 'sys_dictionary',
+    tables: {
+      sys_db_object: { name: { type: 'table_name' } },
+      sys_dictionary: { name: { type: 'table_name' }, element: { type: 'string' }, internal_type: { type: 'string' } },
+    },
+    hierarchy: { sys_db_object: ['sys_db_object'], sys_dictionary: ['sys_dictionary'] },
+  }));
+  const createdProject = writeAppProject(t, {
+    appYaml: packageAppYaml,
+    records: {
+      'sys_db_object/new': { sys_id: NEW_TABLE_SYS, table: 'sys_db_object', fields: { name: NEW_TABLE } },
+      'sys_dictionary/active': {
+        sys_id: NEW_COLUMN_SYS, table: 'sys_dictionary', fields: { name: NEW_TABLE, element: 'active', internal_type: 'boolean' },
+      },
+      [`${NEW_TABLE}/record`]: { sys_id: NEW_RECORD, table: NEW_TABLE, fields: { active: '' } },
+    },
+  });
+  const createdDeployed = await appSubcommand('deploy').run({
+    dir: createdProject, yes: true, schema: createdSchemaPath,
+  }, deployApp);
+  assert.deepEqual([createdDeployed.data.records.verified, createdDeployed.data.records.total], [3, 3]);
 });
 
 test('a re-serialized envelope is byte-identical and still inspects, and script text round-trips through the parsed payload', (t) => {
@@ -519,9 +676,14 @@ function appSubcommand(name) {
   definition.builder(options);
   return {
     help,
-    async run(argv) {
+    async run(argv, app = {}) {
       let result;
-      await definition.handler(argv, { ok: (data, extra = {}) => { result = { data, ...extra }; } });
+      await definition.handler(argv, {
+        ok: (data, extra = {}) => { result = { data, ...extra }; },
+        requireInstance() {},
+        getEffectiveInstance() { return 'https://fixture.invalid'; },
+        ...app,
+      });
       return result;
     },
   };
@@ -576,6 +738,62 @@ test('jsn app build --out - --json emits the envelope and never takes a network 
   assert.equal(raw.stdout.includes('written to any instance'), false);
   assert.equal(raw.stderr, 'Warning: no app version ships, because the project has no sys_app record for the app: committing the set leaves the installed app at the version it has\n', 'the warning reaches a pipe on stderr');
   assert.equal(inspectUpdateSetXML(raw.stdout).count, 2);
+
+  // A list layout as the SDK converter writes it: element children grouped
+  // inside the sys_ui_list record, with the default-list fields the SDK emits.
+  const DEFAULT_LIST = '1'.repeat(32), NAMED_LIST = '2'.repeat(32), NAMED_VIEW = '3'.repeat(32);
+  const ELEMENT_A = '4'.repeat(32), ELEMENT_B = '5'.repeat(32), ELEMENT_C = '6'.repeat(32);
+  const listRoot = writeAppProject(t, {
+    raw: {
+      'records/sys_ui_list/x_1_demo_loan.js': `const defaults = { sys_ui_list_element: { average_value: "false", max_value: "false", min_value: "false", sum: "false" } };
+export default {
+  sys_id: "${DEFAULT_LIST}",
+  table: "sys_ui_list",
+  fields: { name: "x_1_demo_loan", sys_domain: "global", sys_name: "x_1_demo_loan", view: "Default view" },
+  children: { sys_ui_list_element: [
+    { fields: { ...defaults.sys_ui_list_element, element: "number", position: "0" }, sys_id: "${ELEMENT_A}" },
+    { fields: { ...defaults.sys_ui_list_element, element: "asset", position: "1" }, sys_id: "${ELEMENT_B}" },
+  ] },
+};
+`,
+      'records/sys_ui_list/x_1_demo_loan-named.js': `export default {
+  sys_id: "${NAMED_LIST}",
+  table: "sys_ui_list",
+  fields: { name: "x_1_demo_loan", sys_domain: "global", view: "${NAMED_VIEW}" },
+  children: { sys_ui_list_element: [
+    { fields: { average_value: "false", max_value: "false", min_value: "false", sum: "false", element: "number", position: "0" }, sys_id: "${ELEMENT_C}" },
+  ] },
+};
+`,
+      'records/sys_ui_view/detailed.js': `export default {
+  sys_id: "${NAMED_VIEW}",
+  table: "sys_ui_view",
+  fields: { name: "x_1_demo_loan_detailed", title: "Detailed View" },
+};
+`,
+    },
+  });
+  const listRun = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', listRoot, '--out', '-', '--json'], {
+    encoding: 'utf8', timeout: 30000, env: cliEnv(listRoot),
+  });
+  assert.equal(listRun.status, 0, listRun.stderr);
+  const listXml = JSON.parse(listRun.stdout).data.xml;
+  const listInspection = inspectUpdateSetXML(listXml);
+  assert.equal(listInspection.count, 3);
+  assert.deepEqual(listInspection.summary.find(row => row.table === 'sys_ui_list'), { table: 'sys_ui_list', action: 'INSERT_OR_UPDATE', count: 2 });
+  assert.deepEqual(listInspection.summary.find(row => row.table === 'sys_ui_view'), { table: 'sys_ui_view', action: 'INSERT_OR_UPDATE', count: 1 });
+  assert.equal(listInspection.payload_operations.some(operation => operation.action === 'platform_default'), false,
+    'the list wrapper is not counted as a second operation');
+  const listPayload = sysId => readEnvelope(listXml).members.find(member => member.fields.name === `sys_ui_list_${sysId}`).fields.payload;
+  const defaultPayload = listPayload(DEFAULT_LIST);
+  assert.ok(defaultPayload.startsWith('<record_update><sys_ui_list table="x_1_demo_loan" parent="" relationship="" sys_domain="global" view=""><sys_ui_list action="INSERT_OR_UPDATE" apply_defaults="true">'), defaultPayload);
+  assert.ok(defaultPayload.includes('<view>Default view</view>'));
+  assert.ok(defaultPayload.includes(`<sys_ui_list_element action="INSERT_OR_UPDATE" apply_defaults="true"><sys_id>${ELEMENT_A}</sys_id>`));
+  assert.ok(defaultPayload.endsWith('</sys_ui_list_element></sys_ui_list></record_update>'), defaultPayload);
+  const namedPayload = listPayload(NAMED_LIST);
+  assert.ok(namedPayload.startsWith('<record_update><sys_ui_list table="x_1_demo_loan" parent="" relationship="" sys_domain="global" view="x_1_demo_loan_detailed"><sys_ui_list action="INSERT_OR_UPDATE" apply_defaults="true">'), namedPayload);
+  assert.ok(namedPayload.includes(`<view>${NAMED_VIEW}</view>`));
+  assert.ok(namedPayload.endsWith('</sys_ui_list_element></sys_ui_list></record_update>'), namedPayload);
 });
 
 test('jsn app build writes the artifact, names the promotion commands, and says nothing reached an instance', (t) => {

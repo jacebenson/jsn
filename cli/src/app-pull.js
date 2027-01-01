@@ -434,12 +434,22 @@ export async function readFilledColumns(sdk, tables) {
   }
   const owners = [...new Set([...chains.values()].flat())].sort();
   const columns = new Map(owners.map(owner => [owner, []]));
+  const overrideColumns = new Map(owners.map(owner => [owner, []]));
   for (let index = 0; index < owners.length; index += 20) {
-    for (const row of await read('sys_dictionary', `nameIN${owners.slice(index, index + 20).join(',')}^elementISNOTEMPTY^default_valueISNOTEMPTY`, 'name,element,internal_type,default_value', 10000)) {
+    const chunk = owners.slice(index, index + 20);
+    for (const row of await read('sys_dictionary', `nameIN${chunk.join(',')}^elementISNOTEMPTY^default_valueISNOTEMPTY`, 'name,element,internal_type,default_value', 10000)) {
       if (text(row.default_value) && text(row.internal_type) !== 'boolean') columns.get(text(row.name))?.push(text(row.element));
     }
+    // A dictionary override on this table or an ancestor also gives a blank an
+    // install would fill in; it is not a sys_dictionary default row.
+    for (const row of await read('sys_dictionary_override', `nameIN${chunk.join(',')}^elementISNOTEMPTY^default_value_override=true^default_valueISNOTEMPTY`, 'name,element,default_value', 10000)) {
+      if (text(row.element) && text(row.default_value)) overrideColumns.get(text(row.name))?.push(text(row.element));
+    }
   }
-  return new Set([...chains].flatMap(([table, chain]) => chain.flatMap(owner => columns.get(owner).map(element => `${table}.${element}`))));
+  return new Set([...chains].flatMap(([table, chain]) => chain.flatMap(owner => [
+    ...columns.get(owner),
+    ...overrideColumns.get(owner),
+  ].map(element => `${table}.${element}`))));
 }
 
 /**

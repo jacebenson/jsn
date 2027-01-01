@@ -41,7 +41,7 @@
 import { createHash } from 'node:crypto';
 import { inspectUpdateSetXML } from './update-set-xml.js';
 import { AppError } from './errors.js';
-import { childPlacement, projectInstallRecords } from './app-install-unit.js';
+import { childPlacement, projectInstallRecords, projectRecords } from './app-install-unit.js';
 import { cleanupAnchorTerms } from './app-cleanup.js';
 
 // Element order is part of the output format: a document serializes the same
@@ -115,13 +115,25 @@ export function escapeXmlAttribute(value) {
  * `payload` is escaped once more when it is placed in the envelope: the
  * inspector reads it as text, never as nested envelope elements.
  */
-export function buildRecordPayload(record, cleanups = []) {
+export function buildRecordPayload(record, cleanups = [], viewNames = null) {
   // Instructions first: a record's own payload may nest children of the table
   // the cleanup clears, and the platform applies the document in order.
   const body = cleanups.map(buildCleanupElement).join('') + recordPayloadElements(record);
-  const list = listWrapper(record);
+  const list = listWrapper(record, viewNames);
   if (list) return `<record_update><${list}>${body}</sys_ui_list></record_update>`;
   return `<record_update table="${escapeXmlAttribute(record.table)}">${body}</record_update>`;
+}
+
+/** Coalesced view names by sys_ui_view sys_id from the project's own records. */
+export function listViewNames(records) {
+  const names = new Map();
+  for (const record of records ?? []) {
+    if (record?.table !== 'sys_ui_view') continue;
+    const id = String(record.sys_id ?? '').trim().toLowerCase();
+    const name = String(record.fields?.name ?? '');
+    if (id && name) names.set(id, name);
+  }
+  return names;
 }
 
 /**
@@ -129,13 +141,34 @@ export function buildRecordPayload(record, cleanups = []) {
  *
  * A list is loaded by the table named on this element, not by its row: without
  * it a commit writes the columns, drops the list they belong to and still
- * reports success. The view is read from the row, so it stays blank here.
+ * reports success. As the SDK's list plugin writes it, `view` carries the
+ * view's coalesced name (its sys_ui_view record name) for a named view and is
+ * blank only for the Default view (or NULL); the inner <view> field still
+ * carries the view sys_id.
  */
-export function listWrapper(record) {
+export function listWrapper(record, viewNames = null) {
   if (record.table !== 'sys_ui_list') return null;
   const attribute = name => `${name}="${escapeXmlAttribute(record.fields?.[name] ?? '')}"`;
+  const view = String(record.fields?.view ?? '');
+  let wrapperView = '';
+  if (!['', 'Default view', 'default_view', 'NULL'].includes(view)) {
+    const resolved = viewNames?.get(view.toLowerCase());
+    if (resolved !== undefined) {
+      wrapperView = resolved;
+    } else if (!/^[0-9a-f]{32}$/i.test(view)) {
+      wrapperView = view;
+    } else if (String(record.fields?.view_name ?? '') !== '') {
+      wrapperView = String(record.fields.view_name);
+    } else {
+      throw new AppError('invalid_project',
+        `List layout for table "${record.fields?.name ?? ''}" references sys_ui_view ${view}, `
+        + 'but the project carries no sys_ui_view record for it, so its coalesced view name cannot be written.',
+        'Add the sys_ui_view record with its name to records/sys_ui_view/, or set fields.view to the view name.');
+    }
+  }
   return `sys_ui_list table="${escapeXmlAttribute(record.fields?.name ?? '')}" ${attribute('parent')} `
-    + `${attribute('relationship')} sys_domain="${escapeXmlAttribute(record.fields?.sys_domain || 'global')}" view=""`;
+    + `${attribute('relationship')} sys_domain="${escapeXmlAttribute(record.fields?.sys_domain || 'global')}" `
+    + `view="${escapeXmlAttribute(wrapperView)}"`;
 }
 
 /**
@@ -568,9 +601,10 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
   // records so a nested child insert cannot be deleted by a cleanup in the same
   // payload.
   const { records: orderedRecords, cleanupsByOwner } = orderForCleanups(installRecords, cleanups, project.grouping, tombstones);
+  const viewNames = listViewNames(projectRecords(project));
   const members = [
     ...orderedRecords.map(record => memberOf(record, 'INSERT_OR_UPDATE',
-      buildRecordPayload(record, cleanupsByOwner.get(recordIdentity(record)) ?? []))),
+      buildRecordPayload(record, cleanupsByOwner.get(recordIdentity(record)) ?? [], viewNames))),
     ...choiceSetMembers,
     ...tombstones.map(tombstone => memberOf(tombstone, 'DELETE',
       buildDeletePayload(tombstone, cleanupsByOwner.get(recordIdentity(tombstone)) ?? []))),
