@@ -117,7 +117,7 @@ export function packageFileName(app) {
 }
 
 /** The app's own row, when the project carries it: `jsn app convert` keeps the SDK build's whole row in records/sys_app. */
-function appRowOf(project) {
+export function appRowOf(project) {
   return (project?.records ?? []).find(record => record.table === 'sys_app' && record.sys_id === project.app?.sys_id);
 }
 

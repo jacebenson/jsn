@@ -26,6 +26,7 @@ import {
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
 import { buildAppPackage } from '../src/app-build-package.js';
+import { planAppPackage } from '../src/app-plan.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { planFluentConversion } from '../src/app-convert.js';
@@ -1404,7 +1405,7 @@ function versionedAppJs(version) {
   return DEFAULT_APP_JS.replace(`"sys_id": "${APP_SYS_ID}"`, `"sys_id": "${APP_SYS_ID}",\n    "version": ${JSON.stringify(version)}`);
 }
 
-test('jsn app build ships the sys_app record whole in a set or a package, names the version it carries, and puts every other record in the app', (t) => {
+test('jsn app build ships the sys_app record whole in a set or a package, names the version it carries, and puts every other record in the app', async (t) => {
   const root = writeAppProject(t, happyProjectSpec({ appYaml: versionedAppJs('1.1.0'), records: { 'sys_app/demo-app': APP_ROW } }));
   const out = path.join(root, 'app.xml');
   const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', out, '--styled'], {
@@ -1425,6 +1426,15 @@ test('jsn app build ships the sys_app record whole in a set or a package, names 
   const packaged = buildAppPackage(readAppProject(root), { now: NOW }).entries.filter(entry => entry.bytes.includes('<sys_app '));
   assert.deepEqual(packaged.map(entry => path.basename(entry.name)), [`sys_app_${APP_SYS_ID}.xml`]);
   assert.deepEqual(payloadFields(packaged[0].bytes.toString('utf8')), { sys_id: APP_SYS_ID, vendor_prefix: '1', trackable: 'true', private: 'false', licensable: 'true', ...APP_ROW.fields });
+  // A preview compares that row as the app, never again as a record of its own.
+  const held = { sys_id: APP_SYS_ID, vendor_prefix: '1', trackable: 'true', private: 'false', licensable: 'true', ...APP_ROW.fields, active: 'false' };
+  const project = readAppProject(root);
+  const plan = await planAppPackage({
+    sdk: { listStrict: async table => (table === 'sys_app' ? [held] : []) }, project,
+    schema: { tables: Object.fromEntries(project.records.map(record => [record.table, Object.fromEntries(Object.keys({ ...record.fields, ...record.code }).map(name => [name, { type: 'string' }]))])) },
+  });
+  assert.deepEqual(plan.changes, [{ table: 'sys_app', sys_id: APP_SYS_ID, file: 'records/sys_app/demo-app.json', fields: plan.changes[0].fields }]);
+  assert.deepEqual(plan.adds.map(row => row.table), project.records.filter(record => record.table !== 'sys_app').map(record => record.table));
   const other = readAppProject(root);
   other.records.push({ ...other.records.find(record => record.table === 'sys_app'), sys_id: SYS_ID_A, file: 'records/sys_app/other.json' });
   assert.throws(() => buildAppPackage(other, { now: NOW }), /records\/sys_app\/other\.json: a package carries one app row/);

@@ -24,7 +24,7 @@
 // a change. A scope already owned by a different application sys_id is a
 // problem, because the installer refuses to register a pre-created scope.
 
-import { validatePackageTarget, packageAppSysId, packagedDeletes, packagedRecords, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
+import { appRowOf, validatePackageTarget, packageAppSysId, packagedDeletes, packagedRecords, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
 import { checkRecordsAgainstSchema, readInstanceSchema } from './app-schema.js';
 import { fieldDifference, rawText, readInstalledRowStrict } from './app-deploy.js';
@@ -207,6 +207,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
   const appRead = await readAppRows(sdk, project, scopeFields);
   const appRows = appRead.rows ?? [];
   let appRecord = 'unreadable';
+  const appFile = appRowOf(project)?.file ?? 'app.js';
 
   // The deploy refuses a field the target table does not have, so the preview
   // checks it too. A plan that says "ready" followed by a deploy that says
@@ -220,7 +221,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
       + 'whether the scope already exists or would be added.');
   } else if (appRows.length === 0) {
     appRecord = 'add';
-    adds.push({ table: 'sys_app', sys_id: appSysId, file: 'app.js' });
+    adds.push({ table: 'sys_app', sys_id: appSysId, file: appFile });
   } else if (appRows.length > 1) {
     appRecord = 'conflict';
     problems.push(`sys_app: the instance returned ${appRows.length} rows for scope ${app.scope}; an install requires exactly one`);
@@ -233,7 +234,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     const differences = rowDifferences(scopeFields, appRows[0], null);
     if (differences.length) {
       appRecord = 'change';
-      changes.push({ table: 'sys_app', sys_id: appSysId, file: 'app.js', fields: differences });
+      changes.push({ table: 'sys_app', sys_id: appSysId, file: appFile, fields: differences });
     } else {
       appRecord = 'unchanged';
       unchanged += 1;
