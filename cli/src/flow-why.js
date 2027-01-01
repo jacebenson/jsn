@@ -163,7 +163,7 @@ export async function flowWhy(sdk, { flowIdentifier, recordTable, recordIdentifi
 }
 
 function mark(check) {
-  return check.skipped ? '➖' : check.ok ? '✅' : '❌';
+  return check.skipped ? '➖' : check.warning ? '⚠️' : check.ok ? '✅' : '❌';
 }
 
 function conditionLine(condition) {
