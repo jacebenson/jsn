@@ -151,7 +151,9 @@ jsn app add sys_dictionary -f name=x_1_demo_loan -f internal_type=collection --d
 jsn app add sys_dictionary -f name=x_1_demo_loan -f element=state -f column_label=State -f internal_type=string -f max_length=40 --dir ./my-app
 ```
 
-`jsn app deploy`, `jsn app deploy --plan` and a package build with `--check-schema` look for the table on the instance when that record is missing, and refuse the project if the table is not there. A build that reads no instance cannot tell a new table from a change to an existing one, so it warns instead, and so does an update-set build. After an install, `jsn app deploy` also checks that the instance has each table the project carries.
+`jsn app deploy`, `jsn app deploy --plan` and a package build with `--check-schema` look for the table on the instance when that record is missing, and refuse the project if the table is not there. A build that reads no instance cannot tell a new table from a change to an existing one, so it warns instead, and so does an update-set build.
+
+After an install, `jsn app deploy` checks the actual table for every `sys_db_object` row it read back, once per table name. The check uses the name on the installed row, so a partial update that omits `name` is still checked, and only for rows in the app's scope. A missing table (HTTP 400 `Invalid table`) is a readback disagreement and fails the deploy before flows and actions are published; an installed row with no valid table name or a foreign scope is reported without probing that name. Any other failure of the table read keeps its error classification, message, status and hint: authorization (403), authentication (401), transport failures and malformed responses fail the deploy instead of being reported as a missing table. The pre-install check keeps the same classification for failures before upload; it still treats a 403 as a table it cannot show, and only a missing table is refused as an invalid project.
 
 ## Four rules for clean installs
 

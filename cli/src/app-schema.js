@@ -39,7 +39,7 @@
 // inheritance) and sys_dictionary.
 
 import fs from 'node:fs';
-import { AppError, CodeAPI, errUsage } from './errors.js';
+import { AppError, CodeAPI, CodeNetwork, errNetwork, errUsage } from './errors.js';
 import { quoteShellArg } from './helpers.js';
 import { projectRecords } from './app-install-unit.js';
 import { PROJECT_ERROR_CODE } from './app-project.js';
@@ -478,7 +478,41 @@ const ownRowCommand = (project, table) => `jsn app add sys_dictionary --dir ${qu
 export const ownRowWarnings = project => tablesWithoutOwnRow(project).map(({ file, table }) => `${file}: no sys_dictionary record for the table ${table} itself. `
   + `If ${table} is new on the target, it may not be created without one: ${ownRowCommand(project, table)}`);
 
-/** Of these tables, the ones the instance does not have. A table it refuses to show is there: an unknown name is answered first. */
+const TABLE_PROBE_TRANSPORT_CODES = new Set([
+  'ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN',
+]);
+
+/**
+ * Keep the table context and the SDK error contract for a failed table probe.
+ *
+ * A missing table is evidence about the table, but every other failure to read
+ * it (ACL, authentication, transport, malformed reply) is that error, not
+ * evidence about the table's contents. Keep its code, status, hint and cause,
+ * and add which table could not be checked.
+ *
+ * @param {unknown} error
+ * @param {string} context
+ * @returns {Error}
+ */
+export function tableProbeFailure(error, context) {
+  const detail = String(error?.message || error);
+  const message = `${context}: ${detail}`;
+  const transportCode = error?.cause?.code || error?.code;
+  const network = error instanceof AppError
+    ? error.code === CodeNetwork
+    : TABLE_PROBE_TRANSPORT_CODES.has(transportCode) || /^fetch failed$/i.test(detail);
+  if (error instanceof AppError || (typeof error?.code === 'string' && error.code && !network)) {
+    error.message = message;
+    return error;
+  }
+  if (network) {
+    const hint = errNetwork(error).hint;
+    return new AppError(CodeNetwork, message, hint, 0, error);
+  }
+  return new AppError(CodeAPI, message, '', Number(error?.status) || 0, error);
+}
+
+/** Of these tables, the ones the instance does not have. A table it refuses to show is there: an unknown name is answered first; any other read failure keeps its classification. */
 export async function absentTables(sdk, tables) {
   const missing = [];
   for (const table of new Set(tables)) {
@@ -486,7 +520,7 @@ export async function absentTables(sdk, tables) {
       await sdk.listStrict(table, new URLSearchParams({ sysparm_fields: 'sys_id', sysparm_limit: '1' }));
     } catch (error) {
       if (absent(error)) missing.push(table);
-      else if (error?.status !== 403) throw new AppError(CodeAPI, `Could not tell whether the instance has the table ${table}: ${String(error?.message || error).split('\n')[0].trim()}`, '', Number(error?.status) || 0, error);
+      else if (error?.status !== 403) throw tableProbeFailure(error, `Could not tell whether the instance has the table ${table}`);
     }
   }
   return missing;

@@ -35,6 +35,7 @@ import {
   writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SIMPLE_RULE, SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_JS,
   singleFileRecord, singleFileMetadata, sym, tombstoneMetadata,
 } from './support/app-project-fixtures.js';
+import { scenarioPackagedTableVerification } from './support/app-deploy-scenarios.js';
 
 const CLI = path.resolve('bin/jsn.js');
 const NOW = new Date('2026-11-26T12:34:56Z');
@@ -1566,9 +1567,30 @@ test('an app.js version that differs from the sys_app record, and a new table wi
     if (backend === 'update-set') assert.deepEqual(about(await check(dir, instance(400))), [warning], 'checked update set');
   }
 
-  // After the install the table is asked for by name, whatever its record says.
-  const gone = `sys_db_object ${TABLE}: its record is there, but the instance has no table of that name`;
-  const mismatches = async status => (await verifyInstall({ sdk: instance(status), project: read(complete), before: new Map() })).mismatches;
-  assert.ok((await mismatches(400)).includes(gone));
-  assert.ok(!(await mismatches(0)).includes(gone));
+  // After the install the table is probed by the name on the installed row.
+  const verifyInstance = status => {
+    const loaded = read(complete);
+    return {
+      async list(name, params) {
+        if (name === 'sys_app') return [];
+        const query = params.get('sysparm_query') || '';
+        const sysId = query.startsWith('sys_id=') ? query.slice('sys_id='.length) : '';
+        const record = loaded.records.find(entry => entry.table === name && entry.sys_id === sysId);
+        return record ? [{ sys_id: sysId, sys_scope: APP_SYS_ID, ...record.fields }] : [];
+      },
+      async listStrict(name) {
+        if (name === TABLE) {
+          if (status) throw Object.assign(new Error(status === 400 ? `Invalid table ${TABLE}` : 'Access denied'), { status });
+          return [];
+        }
+        return [];
+      },
+    };
+  };
+  const gone = new RegExp(`sys_db_object/${table.sys_id}: the installed table ${TABLE} does not exist: Invalid table ${TABLE}`);
+  const mismatches = async status => (await verifyInstall({ sdk: verifyInstance(status), project: read(complete), before: new Map() })).mismatches;
+  assert.ok((await mismatches(400)).some(line => gone.test(line)));
+  assert.ok(!(await mismatches(0)).some(line => gone.test(line)));
+
+  await scenarioPackagedTableVerification(t);
 });
