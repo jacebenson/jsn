@@ -19,24 +19,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
 import { SaxesParser } from 'saxes';
 import { readAppProject } from '../src/app-project.js';
 import {
   buildAppUpdateSet, buildUpdateSetDocument, serializeUpdateSetDocument,
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
-import { buildRecordXml } from '../src/app-build-package.js';
+import { buildAppPackage, buildRecordXml } from '../src/app-build-package.js';
 import { planFluentConversion } from '../src/app-convert.js';
 import { pullApplication } from '../src/app-pull.js';
-import { fieldDifference } from '../src/app-deploy.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
 import { appCmd } from '../src/commands/app.js';
+import { deployAppPackage, fieldDifference, verifyInstall } from '../src/app-deploy.js';
+import { planAppPackage } from '../src/app-plan.js';
+import { quoteShellArg } from '../src/helpers.js';
 import { createYamlWorkflowMock } from './helpers/yaml-workflow-mock.js';
 import {
   writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SIMPLE_RULE, SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_JS,
   singleFileRecord, singleFileMetadata, sym, tombstoneMetadata,
 } from './support/app-project-fixtures.js';
+import { scenarioPackagedTableVerification } from './support/app-deploy-scenarios.js';
 
 const CLI = path.resolve('bin/jsn.js');
 const NOW = new Date('2026-11-26T12:34:56Z');
@@ -106,6 +110,24 @@ function recordRows(payload) {
   parser.on('closetag', (tag) => { if (tag.name === field) field = ''; else if (row && tag.name === row.table) row = null; });
   parser.write(payload).close();
   return rows.map(({ sys_id: [sysId], ...rest }) => ({ ...rest, sys_id: sysId }));
+}
+
+/** Entries of an archive written by zip-writer, in archive order. */
+function readZip(bytes) {
+  const entries = [];
+  let offset = 0;
+  while (offset + 30 <= bytes.length && bytes.readUInt32LE(offset) === 0x04034b50) {
+    const method = bytes.readUInt16LE(offset + 8);
+    const compressedSize = bytes.readUInt32LE(offset + 18);
+    const nameLength = bytes.readUInt16LE(offset + 26);
+    const extraLength = bytes.readUInt16LE(offset + 28);
+    const start = offset + 30 + nameLength + extraLength;
+    const name = bytes.subarray(offset + 30, offset + 30 + nameLength).toString('utf8');
+    const data = bytes.subarray(start, start + compressedSize);
+    entries.push({ name, bytes: method === 8 ? inflateRawSync(data) : Buffer.from(data) });
+    offset = start + compressedSize;
+  }
+  return entries;
 }
 
 function buildFixtureProject(t, overrides = {}) {
@@ -1650,7 +1672,7 @@ test('a member that rows the cleanup would delete still waits for its owner', (t
 // policy). The inspector counts update members, so a child that some future
 // table nests would appear in payload_operations rather than in `count`.
 
-test('children follow their install unit in the update-set envelope', (t) => {
+test('children follow their install unit in the update-set envelope, and children of any depth reach the package', (t) => {
   const POLICY_ID = 'e'.repeat(32);
   const ACTION_ID = 'f'.repeat(32);
   const ACL_ID = '1'.repeat(32);
@@ -1685,6 +1707,102 @@ test('children follow their install unit in the update-set envelope', (t) => {
   const policyMember = readEnvelope(xml).members.find(member => member.fields.name === `sys_ui_policy_${POLICY_ID}`);
   assert.equal(policyMember.fields.payload.includes('<sys_ui_policy_action'),
     false, 'the policy payload carries only the policy');
+
+  // Action > step > step input: the package carries the input inside the action's own payload, as the update set does.
+  const INPUT_ID = '3'.repeat(32), STEP_ID = '4'.repeat(32);
+  const nested = readAppProject(writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      'sys_hub_action_type_definition/action': {
+        sys_id: SYS_ID_A,
+        table: 'sys_hub_action_type_definition',
+        fields: { name: 'Demo action' },
+        children: [{
+          sys_id: STEP_ID, table: 'sys_hub_step_instance', fields: { action: SYS_ID_A },
+          children: [{ sys_id: INPUT_ID, table: 'sys_hub_step_ext_input', fields: { element: 'batch_id', model: STEP_ID } }],
+        }],
+      },
+    },
+  }));
+  const expected = ['sys_hub_action_type_definition', 'sys_hub_step_instance', 'sys_hub_step_ext_input'];
+  const tables = document => recordRows(document).map(row => row.table);
+  assert.deepEqual(tables(readEnvelope(buildAppUpdateSet(nested, { now: NOW }).xml).members[0].fields.payload), expected);
+  const action = buildAppPackage(nested, { now: NOW }).entries.filter(entry => entry.name.includes(SYS_ID_A) || entry.bytes.includes(SYS_ID_A));
+  assert.equal(action.length, 1);
+  const [link] = recordRows(action[0].bytes.toString('utf8'));
+  assert.deepEqual(tables(link.payload[0]), expected);
+
+  // The package artifact, through the real CLI: a wrapped action and an unwrapped flow each carry
+  // their grandchildren once, in order, with XML special characters escaped and readable back.
+  const FLOW_ID = '1'.repeat(32), SNAPSHOT_ID = '2'.repeat(32), INSTANCE_ID = '5'.repeat(32);
+  const fixture = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      'sys_hub_action_type_definition/action': {
+        sys_id: SYS_ID_A, table: 'sys_hub_action_type_definition', fields: { name: 'Demo action' },
+        children: [{
+          sys_id: STEP_ID, table: 'sys_hub_step_instance', fields: { action: SYS_ID_A },
+          children: [{ sys_id: INPUT_ID, table: 'sys_hub_step_ext_input', fields: { element: 'batch & <id>', model: STEP_ID, label: 'A & B' } }],
+        }],
+      },
+      'sys_hub_flow/flow': {
+        sys_id: FLOW_ID, table: 'sys_hub_flow', fields: { name: 'Demo flow' },
+        children: [{
+          sys_id: SNAPSHOT_ID, table: 'sys_hub_flow_snapshot', fields: { parent_flow: FLOW_ID },
+          children: [{ sys_id: INSTANCE_ID, table: 'sys_hub_action_instance', fields: { flow: SNAPSHOT_ID, label: 'Instance & <1>' } }],
+        }],
+      },
+    },
+  });
+  const out = path.join(fixture, 'nested.zip');
+  const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', fixture, '--backend', 'package', '--out', out, '--json'], {
+    encoding: 'utf8', timeout: 30000, env: cliEnv(fixture),
+  });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const built = JSON.parse(run.stdout).data;
+  assert.equal(built.records, 6, 'the build counts all nested grandchildren');
+  assert.equal(built.entries, 4, 'inventory, scope, wrapped action and unwrapped flow');
+  const entries = readZip(fs.readFileSync(out));
+  assert.equal(entries[0].name, '/package_inventory.csv');
+  assert.equal(entries[1].name, `/scope/sys_app_${APP_SYS_ID}.xml`);
+  assert.match(entries[2].name, /^\/update\/sys_metadata_link_[0-9a-f]{32}\.xml$/);
+  assert.equal(entries[3].name, `/update/sys_hub_flow_${FLOW_ID}.xml`);
+
+  const [wrappedLink] = recordRows(entries[2].bytes.toString('utf8'));
+  const wrappedRows = recordRows(wrappedLink.payload[0]);
+  assert.deepEqual(wrappedRows.map(row => row.table), expected);
+  assert.deepEqual(wrappedRows.map(row => row.sys_id), [SYS_ID_A, STEP_ID, INPUT_ID]);
+  assert.deepEqual(wrappedRows[2].element, ['batch & <id>']);
+  assert.deepEqual(wrappedRows[2].label, ['A & B']);
+
+  const flowRows = recordRows(entries[3].bytes.toString('utf8'));
+  assert.deepEqual(flowRows.map(row => row.table), ['sys_hub_flow', 'sys_hub_flow_snapshot', 'sys_hub_action_instance']);
+  assert.deepEqual(flowRows.map(row => row.sys_id), [FLOW_ID, SNAPSHOT_ID, INSTANCE_ID]);
+  assert.deepEqual(flowRows[2].label, ['Instance & <1>']);
+
+  // The build's own check refuses an unknown child pair at any depth, not only in the reader.
+  const malformed = {
+    app: nested.app,
+    backend: 'package',
+    records: [{
+      file: 'records/sys_hub_action_type_definition/action.json',
+      table: 'sys_hub_action_type_definition', sys_id: SYS_ID_A, fields: {}, code: {},
+      children: [{
+        file: 'records/sys_hub_action_type_definition/action.json', child: true,
+        table: 'sys_hub_step_instance', sys_id: STEP_ID, fields: {}, code: {},
+        children: [{
+          file: 'records/sys_hub_action_type_definition/action.json', child: true,
+          table: 'sys_script', sys_id: '9'.repeat(32), fields: { name: 'bad grandchild' }, code: {},
+        }],
+      }],
+    }],
+  };
+  assert.throws(() => buildAppPackage(malformed, { now: NOW }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('child table "sys_script" is not a known child of "sys_hub_step_instance"')),
+      JSON.stringify(error.errors));
+    return true;
+  });
 });
 // ── the app version ships in the app's own record ────────────────────────
 //
@@ -1778,7 +1896,7 @@ test('jsn app build ships the sys_app record whole, names the version it carries
   assert.deepEqual(global.filter(row => row.sys_package || row.sys_scope), []);
 });
 
-test('an app.js version that differs from the sys_app record is refused before anything is written', (t) => {
+test('an app.js version that differs from the sys_app record, and a new table with no dictionary row of its own, are refused before anything is written', async (t) => {
   const root = writeAppProject(t, happyProjectSpec({ appYaml: versionedAppJs('1.2.0'), records: { 'sys_app/demo-app': APP_ROW } }));
   const out = path.join(root, 'app.xml');
   const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', out, '--json'], {
@@ -1787,4 +1905,110 @@ test('an app.js version that differs from the sys_app record is refused before a
   assert.equal(run.status, 1, run.stdout);
   assert.match(run.stdout + run.stderr, /records\/sys_app\/demo-app\.json: fields\.version \\"1\.1\.0\\" differs from app\.version \\"1\.2\.0\\" in app\.js/);
   assert.equal(fs.existsSync(out), false, 'no artifact');
+
+  // The installer makes a new table from the table's own sys_dictionary row. Without one the
+  // sys_db_object record and the columns land, every record verifies, and there is no table.
+  const TABLE = 'x_1_demo_loan';
+  const table = { sys_id: '1'.repeat(32), table: 'sys_db_object', fields: { name: TABLE, label: 'Loan' } };
+  const column = { sys_id: '2'.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, element: 'state', internal_type: 'string' } };
+  const own = { sys_id: '3'.repeat(32), table: 'sys_dictionary', fields: { name: TABLE, internal_type: 'collection' } };
+  const project = (records, backend = 'package') => writeAppProject(t, {
+    appYaml: versionedAppJs('1.1.0').replace(/"backend": "[^"]+"/, `"backend": "${backend}"`), records, code: {},
+  });
+  const without = { 'sys_db_object/loan': table, 'sys_dictionary/state': column };
+  const complete = { ...without, 'sys_dictionary/loan': own };
+  const columns = { name: {}, label: {}, element: {}, internal_type: {} };
+  const schema = { tables: { sys_db_object: columns, sys_dictionary: columns }, hierarchy: {} };
+  // An instance that answers a read of the table as `status` says, and records anything past the checks.
+  const instance = (status) => {
+    const calls = [];
+    const limits = [];
+    return {
+      calls,
+      limits,
+      baseURL: 'https://demo.example',
+      async listStrict(name, params) {
+        calls.push(name);
+        if (name === 'sys_db_object' && params.get('sysparm_query')?.startsWith('name=')) return [{ name: params.get('sysparm_query').slice(5), sys_id: '9'.repeat(32) }];
+        if (name === 'sys_dictionary' && params.get('sysparm_query')?.startsWith('nameIN')) return Object.keys(columns).map(element => ({ name: params.get('sysparm_query').split(/nameIN|\^/)[1], element, internal_type: 'string' }));
+        if (name === TABLE) limits.push(params.get('sysparm_limit'));
+        if (name === TABLE && status) throw Object.assign(new Error(status === 400 ? `Invalid table ${TABLE}` : 'Access denied'), { status });
+        return [];
+      },
+      async list(name) { calls.push(name); return []; },
+      async rawRequest(url) { calls.push(`raw ${url}`); throw Object.assign(new Error('past the checks'), { status: 404 }); },
+      async _warmSession() { calls.push('session'); throw new Error('past the checks'); },
+    };
+  };
+  const refusal = ({ root: dir }) => `records/sys_db_object/loan.json: the instance has no table ${TABLE}, and the project has no sys_dictionary record for the table itself, `
+    + `so installing it would not create the table. Add one: jsn app add sys_dictionary --dir ${quoteShellArg(dir)} -f name=${TABLE} -f internal_type=collection`;
+  const read = records => readAppProject(project(records));
+  const deploy = (sdk, records, loaded = read(records)) => deployAppPackage({ sdk, project: loaded, schema });
+  const bare = read(without);
+
+  const missing = instance(400);
+  await assert.rejects(deploy(missing, null, bare), error => error.code === 'invalid_project' && assert.deepEqual(error.errors, [refusal(bare)]) === undefined);
+  assert.deepEqual([missing.calls, missing.limits], [[TABLE], ['1']], 'one bounded read, and no upload');
+  await assert.rejects(deploy(instance(400), { ...without, 'sys_dictionary/loan': { ...own, fields: { ...own.fields, internal_type: 'string' } } }), { code: 'invalid_project' });
+  assert.deepEqual((await planAppPackage({ sdk: instance(400), project: bare, schema })).problems, [refusal(bare)]);
+  const checked = path.join(root, 'checked.zip');
+  const app = sdk => ({ sdk, requireInstance() {}, getEffectiveInstance: () => 'https://demo.example' });
+  const check = (dir, sdk) => appSubcommand('build').run({ dir, out: checked, checkSchema: true, 'check-schema': true }, app(sdk));
+  await assert.rejects(check(bare.root, instance(400)), error => assert.deepEqual(error.errors, [refusal(bare)]) === undefined);
+  assert.equal(fs.existsSync(checked), false, 'no artifact');
+
+  // The table's own row, a table the instance has, and one it has but will not show all go on to the upload.
+  for (const [status, records] of [[400, complete], [0, without], [403, without]]) {
+    await assert.rejects(deploy(instance(status), records), /past the checks/);
+  }
+  // A read that failed for another reason is neither.
+  const down = instance(500);
+  const unread = `Could not tell whether the instance has the table ${TABLE}: Access denied`;
+  await assert.rejects(deploy(down, without), { status: 500, message: unread });
+  assert.deepEqual(down.calls, [TABLE]);
+  const typo = read({ ...without, 'sys_dictionary/state': { ...column, fields: { ...column.fields, colour: 'red' } } });
+  const { problems } = await planAppPackage({ sdk: instance(500), project: typo, schema });
+  assert.equal(problems.length, 2);
+  assert.match(problems[0], /colour/);
+  assert.equal(problems[1], unread, 'the field problem is kept');
+
+  // Without an instance a build cannot tell a new table from a change to an old one, so it says what to add.
+  // An update set is only ever warned about.
+  for (const backend of ['package', 'update-set']) {
+    const about = result => (result.data.warnings ?? []).filter(line => line.includes(TABLE));
+    const build = dir => appSubcommand('build').run({ dir, out: path.join(root, `app-${backend}`) });
+    const dir = project(without, backend);
+    const warning = `records/sys_db_object/loan.json: no sys_dictionary record for the table ${TABLE} itself. `
+      + `If ${TABLE} is new on the target, it may not be created without one: jsn app add sys_dictionary --dir ${quoteShellArg(dir)} -f name=${TABLE} -f internal_type=collection`;
+    assert.deepEqual(about(await build(dir)), [warning], backend);
+    assert.deepEqual(about(await build(project(complete, backend))), [], backend);
+    if (backend === 'update-set') assert.deepEqual(about(await check(dir, instance(400))), [warning], 'checked update set');
+  }
+
+  // After the install the table is probed by the name on the installed row.
+  const verifyInstance = status => {
+    const loaded = read(complete);
+    return {
+      async list(name, params) {
+        if (name === 'sys_app') return [];
+        const query = params.get('sysparm_query') || '';
+        const sysId = query.startsWith('sys_id=') ? query.slice('sys_id='.length) : '';
+        const record = loaded.records.find(entry => entry.table === name && entry.sys_id === sysId);
+        return record ? [{ sys_id: sysId, sys_scope: APP_SYS_ID, ...record.fields }] : [];
+      },
+      async listStrict(name) {
+        if (name === TABLE) {
+          if (status) throw Object.assign(new Error(status === 400 ? `Invalid table ${TABLE}` : 'Access denied'), { status });
+          return [];
+        }
+        return [];
+      },
+    };
+  };
+  const gone = new RegExp(`sys_db_object/${table.sys_id}: the installed table ${TABLE} does not exist: Invalid table ${TABLE}`);
+  const mismatches = async status => (await verifyInstall({ sdk: verifyInstance(status), project: read(complete), before: new Map() })).mismatches;
+  assert.ok((await mismatches(400)).some(line => gone.test(line)));
+  assert.ok(!(await mismatches(0)).some(line => gone.test(line)));
+
+  await scenarioPackagedTableVerification(t);
 });
