@@ -474,12 +474,26 @@ function readbackBatchError(item) {
   return new AppError(code, detail.message || `Readback batch request failed${status ? ` (HTTP ${status})` : ''}`, '', status);
 }
 
+function readbackMalformed(item, detail) {
+  const id = item && typeof item === 'object' && typeof item.id === 'string' ? ` ${item.id}` : '';
+  return new AppError('malformed_response', `Invalid readback batch response${id}: ${detail}`, '', 0);
+}
+
 function readbackRowsFromBatch(item, fieldsParam) {
-  if (!item || item.serviced === false || item.serviced === null || !item.ok) throw readbackBatchError(item);
+  if (!item || typeof item !== 'object') throw readbackMalformed(item, 'missing item result');
+  if (item.serviced === false || item.serviced === null) throw readbackBatchError(item);
+  if (item.serviced !== true) throw readbackMalformed(item, 'expected serviced true');
+  if (item.ok === false) throw readbackBatchError(item);
+  if (item.ok !== true) throw readbackMalformed(item, 'expected ok true');
+  if (!Number.isInteger(item.status) || item.status < 200 || item.status >= 300) {
+    throw readbackMalformed(item, 'expected an explicit 2xx status');
+  }
   const data = item.data;
-  if (typeof data === 'string') throw errNotJSON(Number(item.status) || 200, data);
-  const found = data && typeof data === 'object' ? data.result : undefined;
-  const rows = Array.isArray(found) ? found : [];
+  if (typeof data === 'string') throw errNotJSON(item.status, data);
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.result)) {
+    throw readbackMalformed(item, 'expected a JSON envelope with a result array');
+  }
+  const rows = data.result;
   if (rows.length && !/\buser_password\b/.test(fieldsParam)) {
     for (const row of rows) if (row && typeof row === 'object') delete row.user_password;
   }
