@@ -251,6 +251,92 @@ function groupListElementRecords(project) {
 }
 
 /**
+ * Explicit `sys_index` records that name an index the platform makes itself.
+ *
+ * A single unique column gets a unique index with the column, and a single
+ * reference column gets a plain index with the column. The platform never
+ * writes a `sys_index` record for either, so shipping one makes a deploy report
+ * the authored row missing after install. `jsn app convert` already drops and
+ * lists those declarations from SDK builds; a hand-authored project must choose
+ * one declaration instead of shipping both. Refuse here rather than hiding the
+ * absent record or weakening verification.
+ *
+ * Only an exact single-column match for the platform-made index counts: a
+ * canonical `unique_index=true` on a canonical `unique=true` column, or a
+ * canonical `unique_index=false` on an `internal_type=reference` column. A
+ * different index on that column (a plain index on a unique column, or a unique
+ * index on a reference column), a composite index, and a record whose table,
+ * column or flags are missing or not canonical booleans are not proven to be
+ * platform-made and stay packageable.
+ *
+ * @param {object} project
+ * @returns {string[]}
+ */
+function platformMadeIndexConflicts(project) {
+  const errors = [];
+  const canonicalBoolean = (value) => {
+    if (value === true || value === 'true') return true;
+    if (value === false || value === 'false') return false;
+    return null;
+  };
+  const columns = new Map();
+  for (const record of projectRecords(project)) {
+    if (record?.table !== 'sys_dictionary') continue;
+    const table = typeof record.fields?.name === 'string' ? record.fields.name : '';
+    const element = typeof record.fields?.element === 'string' ? record.fields.element : '';
+    if (!table || !element) continue;
+    const unique = canonicalBoolean(record.fields?.unique) === true;
+    const reference = record.fields?.internal_type === 'reference';
+    if (!unique && !reference) continue;
+    const key = `${table}\0${element}`;
+    const list = columns.get(key) ?? [];
+    list.push({ record, table, element, unique, reference });
+    columns.set(key, list);
+  }
+  if (columns.size === 0) return errors;
+
+  for (const record of projectRecords(project)) {
+    if (record?.table !== 'sys_index') continue;
+    const table = typeof record.fields?.logical_table_name === 'string' ? record.fields.logical_table_name : '';
+    if (!table) continue;
+    const columnList = record.fields?.col_name_string;
+    if (typeof columnList !== 'string') continue;
+    const elements = columnList.split(',').map(name => name.trim());
+    if (elements.length !== 1 || !elements[0]) continue;
+    const matches = columns.get(`${table}\0${elements[0]}`) ?? [];
+    if (matches.length === 0) continue;
+    const indexUnique = canonicalBoolean(record.fields?.unique_index);
+    let source;
+    let kind;
+    if (indexUnique === true) {
+      source = matches.find(item => item.unique);
+      kind = 'unique';
+    } else if (indexUnique === false) {
+      source = matches.find(item => item.reference);
+      kind = 'reference';
+    } else {
+      continue;
+    }
+    if (!source) continue;
+    const at = record.file ?? `${record.table}/${record.sys_id}`;
+    const sourceAt = source.record.file ?? `${source.record.table}/${source.record.sys_id}`;
+    const key = `${source.table}.${source.element}`;
+    if (kind === 'unique') {
+      errors.push(`${at}: sys_index declares unique_index=true on ${key}, but ${sourceAt} sets that column unique=true `
+        + 'and the platform makes the unique index with the column, skipping this sys_index record; a deploy would '
+        + 'report it missing. Keep the column declaration and remove this record, or set the column unique=false '
+        + 'to install the explicit sys_index record.');
+    } else {
+      errors.push(`${at}: sys_index declares unique_index=false on ${key}, but ${sourceAt} declares that single `
+        + 'reference column; the platform makes the plain index with the column and skips this sys_index record, '
+        + 'so a deploy would report it missing. Remove the record; set the column unique=true if the index must be '
+        + 'unique.');
+    }
+  }
+  return errors;
+}
+
+/**
  * Why this project cannot be packaged, in one ordered list.
  *
  * `readAppProject` already rejects a scoped project without an application
@@ -411,6 +497,12 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
   // an element with no packaged owner, a foreign owner or a duplicate identity
   // cannot be made upgrade-safe without guessing.
   errors.push(...groupListElementRecords(project).errors);
+
+  // A single unique or reference column makes its index on install, so an
+  // explicit sys_index for that same platform-made index is skipped and can
+  // never be verified. Refuse the duplicate instead of emitting a failing
+  // package, while keeping both supported declarations available on their own.
+  errors.push(...platformMadeIndexConflicts(project));
 
   // ServiceNow's app package installer ignores action="DELETE" members in
   // /update/*.xml (#791). Refuse tombstones at package build time rather than
