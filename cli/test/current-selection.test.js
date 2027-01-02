@@ -176,6 +176,43 @@ test('find reaches updatesets current after auth status --context, and offers pa
   }
 });
 
+test('find keeps visible option tokens and aliases in binding order when hidden or later options claim them', async () => {
+  const cli = yargs()
+    .option('shared', { type: 'string', alias: 's', describe: 'Global shared' })
+    .command({
+      command: 'probe [mode]',
+      describe: 'Probe visible options',
+      builder: y => y
+        .option('visible', { type: 'string', alias: ['v', 'shared'], describe: 'Visible option alpha' })
+        .option('secret', { type: 'string', hidden: true, alias: 'v', describe: 'Secret option' })
+        .option('other', { type: 'string', alias: ['o', 'x'], describe: 'Other option beta' }),
+    })
+    .command({
+      command: 'required-probe',
+      describe: 'Hidden required probe',
+      builder: y => y.option('token', { type: 'string', hidden: true, demandOption: true, describe: 'Required hidden token' }),
+    });
+  const registry = cli.commandRegistry({ details: true });
+  const [probe, required] = ['probe', 'required-probe'].map(name => registry.entries.find(entry => entry.path[0] === name));
+  assert.deepEqual(probe.options.map(({ name, token, alias }) => [name, token, alias]), [
+    ['visible', 'visible', ['shared']],
+    ['shared', 's', ['s']],
+    ['other', 'other', ['o', 'x']],
+  ]);
+  assert.equal(probe.hiddenRequired, false);
+  assert.deepEqual(required.options.map(({ name, token, alias }) => [name, token, alias]), [['shared', 'shared', ['s']]]);
+  assert.equal(required.hiddenRequired, true);
+
+  const find = async query => {
+    let output;
+    await discoverCmd(fn => fn, () => registry).handler({ query: query.split(' '), table: undefined }, { ok: (data, options) => { output = { ...data, ...options }; } });
+    return output;
+  };
+  assert.equal((await find('alpha')).results[0]?.invocation, 'jsn probe --visible <visible>');
+  assert.equal((await find('beta')).results[0]?.invocation, 'jsn probe --other <other>');
+  assert.equal((await find('Hidden required probe')).results.some(row => row.args?.[0] === 'required-probe'), false);
+});
+
 test('real CLI: updatesets current runs on a read-only profile, prints JSON and text, and rejects extra arguments', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jsn-current-'));
   const requests = [];

@@ -447,14 +447,27 @@ export class LocalCLI {
         // A node that takes its own positionals (eval, docs) runs itself: it is an action, and
         // its options are its own job's, so its children do not advertise them.
         const bindings = this._optionConfig(nodes.filter(value => value === node || !value.definition.defaultPositionals));
-        const allOptions = [...new Set(bindings.values())];
-        const options = allOptions.filter(spec => !spec.hidden).map(spec => {
+        // Group binding tokens by spec once instead of rescanning every binding
+        // for each inherited option, keeping the map's insertion order.
+        const tokensBySpec = new Map();
+        for (const [name, bound] of bindings) {
+          const tokens = tokensBySpec.get(bound);
+          if (tokens) tokens.push(name);
+          else tokensBySpec.set(bound, [name]);
+        }
+        let hiddenRequired = false;
+        const options = [];
+        for (const spec of tokensBySpec.keys()) {
+          if (spec.hidden) {
+            if (spec.demandOption) hiddenRequired = true;
+            continue;
+          }
           // An inherited alias can now belong to a different, hidden option.
           // Advertise only tokens that still resolve to this visible spec.
-          const tokens = [...bindings].filter(([_name, bound]) => bound === spec).map(([name]) => name);
-          return { ...spec, token: tokens.includes(spec.name) ? spec.name : tokens[0],
-            alias: tokens.filter(name => name !== spec.name) };
-        });
+          const tokens = tokensBySpec.get(spec);
+          options.push({ ...spec, token: tokens.includes(spec.name) ? spec.name : tokens[0],
+            alias: tokens.filter(name => name !== spec.name) });
+        }
         const positions = positionSpec(node.definition.command || '').map(position => ({
           ...position, ...node.positionals.get(position.name), name: position.name,
         }));
@@ -466,7 +479,7 @@ export class LocalCLI {
           help: `jsn ${path.join(' ')} --help`,
           parent: !node.definition.defaultPositionals && node.children.some(visible),
           options, positions,
-          hiddenRequired: allOptions.some(spec => spec.hidden && spec.demandOption),
+          hiddenRequired,
           tasks: node.definition.discoveryTasks || [],
           examples: node.definition.examples || [],
         });
