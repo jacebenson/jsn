@@ -193,7 +193,7 @@ envelope, exact HTTP/SDK calls) rather than internal helpers.
 
 ## App loss regression inventory (#1345)
 
-Issue #1345 tracks the three app loss outcomes reported in
+This slice of issue #1345 covers three app loss outcomes reported in
 [#1349](https://github.com/jacebenson/jsn/issues/1349). Each existing test below
 was checked in isolation at the affected parent and at the fix (`6.0.1` on both
 revisions), with the fix's test changes applied to the parent: the test fails on
@@ -215,6 +215,10 @@ verification rules). #1393: 1 pass/4 fail → 5 pass; #1397: 7 pass/7 fail →
 14 pass. Historical live evidence cited in the issue and PRs is not new proof
 for these revisions.
 Diagnostics acceptance remains separate in #1325 and is not duplicated here.
+
+The limitations above describe the cited fixes and their recorded evidence,
+not newly reproduced failures on every later main revision. The broader
+recurring-workflow failure inventory in #1345 remains open.
 
 ## Live YAML acceptance
 
