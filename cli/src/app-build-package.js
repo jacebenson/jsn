@@ -153,6 +153,103 @@ export function packagedRecords(project) {
   return projectRecords(project).filter(record => record !== appRow);
 }
 
+const LIST_TABLE = 'sys_ui_list';
+const LIST_ELEMENT_TABLE = 'sys_ui_list_element';
+
+/**
+ * Put separately authored list columns back inside their owning list.
+ *
+ * A `sys_ui_list_element` is not application metadata and the platform
+ * reapplies list columns by loading the owning `sys_ui_list` document, which
+ * must contain its columns. A project may still author each column as its own
+ * top-level record file; source layout does not change what the package
+ * installs. Match only an exact `fields.list_id` to a packaged `sys_ui_list`
+ * sys_id, never by table name, view or domain. A missing or foreign owner is
+ * refused rather than merged into a lookalike list, and duplicate identities
+ * are refused rather than emitted twice.
+ *
+ * Existing children and their order stay untouched; separate columns follow
+ * them in reader order, with their fields and identities unchanged.
+ *
+ * @param {object} project
+ * @returns {{records: object[], errors: string[]}}
+ */
+function groupListElementRecords(project) {
+  const errors = [];
+  const records = project?.records ?? [];
+  const ownersById = new Map();
+  for (const record of records) {
+    if (record?.table !== LIST_TABLE) continue;
+    const sysId = String(record.sys_id ?? '');
+    const owners = ownersById.get(sysId) ?? [];
+    owners.push(record);
+    ownersById.set(sysId, owners);
+  }
+  for (const [sysId, owners] of ownersById) {
+    if (owners.length < 2) continue;
+    const labels = owners.map(owner => owner.file ?? `${LIST_TABLE}/${sysId}`).join(', ');
+    errors.push(`duplicate sys_ui_list sys_id ${sysId} (${labels}) makes list_id ownership ambiguous; `
+      + 'keep one list owner for each set of columns');
+  }
+
+  const elementIds = new Map();
+  for (const record of projectRecords(project)) {
+    if (record?.table !== LIST_ELEMENT_TABLE) continue;
+    const sysId = String(record.sys_id ?? '');
+    const first = elementIds.get(sysId);
+    if (first) {
+      const at = record.file ?? `${LIST_ELEMENT_TABLE}/${sysId}`;
+      const owner = first.file ?? `${LIST_ELEMENT_TABLE}/${sysId}`;
+      errors.push(`${at}: duplicate sys_ui_list_element sys_id ${sysId} (already used by ${owner}); `
+        + 'a list column can appear only once');
+      continue;
+    }
+    elementIds.set(sysId, record);
+  }
+
+  const additions = new Map();
+  const grouped = new Set();
+  for (const record of records) {
+    if (record?.table !== LIST_ELEMENT_TABLE) continue;
+    const at = record.file ?? `records/${LIST_ELEMENT_TABLE}/${record.sys_id}.json`;
+    const rawListId = record.fields?.list_id;
+    const listId = rawListId === undefined || rawListId === null ? '' : String(rawListId);
+    if (!listId) {
+      errors.push(`${at}: sys_ui_list_element has no list_id naming a packaged sys_ui_list; `
+        + 'a separate list column needs its owning list in the same package');
+      continue;
+    }
+    const owners = ownersById.get(listId) ?? [];
+    if (owners.length === 0) {
+      errors.push(`${at}: sys_ui_list_element list_id "${listId}" does not name a sys_ui_list in this package; `
+        + 'refusing to attach it to a different list');
+      continue;
+    }
+    if (owners.length > 1) continue; // the duplicate owner is already reported
+    const owner = owners[0];
+    const elementDirectory = installDirectory(record.install);
+    const ownerDirectory = installDirectory(owner.install);
+    if (elementDirectory !== ownerDirectory) {
+      errors.push(`${at}: sys_ui_list_element install directory "${elementDirectory}" differs from owning `
+        + `sys_ui_list ${owner.sys_id} directory "${ownerDirectory}"; a list column cannot change directory `
+        + 'by moving inside its owner document');
+      continue;
+    }
+    const elements = additions.get(owner) ?? [];
+    elements.push(record);
+    additions.set(owner, elements);
+    grouped.add(record);
+  }
+
+  if (errors.length || additions.size === 0) return { records, errors };
+  const normalized = records
+    .filter(record => !grouped.has(record))
+    .map(record => additions.has(record)
+      ? { ...record, children: [...(record.children ?? []), ...additions.get(record)] }
+      : record);
+  return { records: normalized, errors };
+}
+
 /**
  * Why this project cannot be packaged, in one ordered list.
  *
@@ -309,6 +406,11 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
       }
     }
   }
+
+  // Separate sys_ui_list_element files are grouped into their owner list below;
+  // an element with no packaged owner, a foreign owner or a duplicate identity
+  // cannot be made upgrade-safe without guessing.
+  errors.push(...groupListElementRecords(project).errors);
 
   // ServiceNow's app package installer ignores action="DELETE" members in
   // /update/*.xml (#791). Refuse tombstones at package build time rather than
@@ -800,7 +902,11 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
   // other for ordering, wrapping and verification.
   const appRow = appRowOf(project);
   const records = project.records.filter(record => record !== appRow);
-  const { ordered, cycles } = orderRecordsByReferences(projectInstallRecords({ ...project, records }));
+  const listGrouping = groupListElementRecords({ ...project, records });
+  if (listGrouping.errors.length) throw errInvalidProject(listGrouping.errors);
+  const { ordered, cycles } = orderRecordsByReferences(
+    projectInstallRecords({ ...project, records: listGrouping.records }),
+  );
 
   // Classify every record before emitting anything: a decision this build
   // cannot evidence must refuse the package as a whole, not half-emit it.

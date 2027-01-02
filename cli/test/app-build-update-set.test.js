@@ -2653,6 +2653,181 @@ test('children follow their install unit in the update-set envelope, and childre
   assert.match(refused.stdout + refused.stderr, /fields\.sys_scope is written by the package backend/);
   assert.equal(fs.existsSync(refusedOut), false, 'the refused build writes no artifact');
 });
+
+test('package build groups separate list element files into their exact owning lists, and refuses bad or duplicate owners', (t) => {
+  const DEFAULT_LIST = '1'.repeat(32);
+  const NAMED_LIST = '2'.repeat(32);
+  const NUMBER_ELEMENT = '3'.repeat(32);
+  const ASSET_ELEMENT = '4'.repeat(32);
+  const CUSTOMER_ELEMENT = '5'.repeat(32);
+  const FOREIGN_LIST = 'f'.repeat(32);
+  const list = (sysId, view) => ({
+    sys_id: sysId,
+    table: 'sys_ui_list',
+    fields: { name: 'x_1_demo_loan', view, sys_domain: 'global', sys_name: 'x_1_demo_loan' },
+  });
+  const element = (sysId, listId, name, position) => ({
+    sys_id: sysId,
+    table: 'sys_ui_list_element',
+    fields: {
+      average_value: 'false', max_value: 'false', min_value: 'false', sum: 'false',
+      list_id: listId, element: name, position: String(position),
+    },
+  });
+  const defaultElement = element(NUMBER_ELEMENT, DEFAULT_LIST, 'number', 0);
+  const assetElement = element(ASSET_ELEMENT, DEFAULT_LIST, 'asset', 1);
+  const customerElement = element(CUSTOMER_ELEMENT, NAMED_LIST, 'customer', 0);
+  const build = (name, records) => {
+    const root = writeAppProject(t, { appYaml: versionedAppJs('1.0.0'), records });
+    const out = path.join(root, `${name}.zip`);
+    const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--backend', 'package', '--out', out, '--json'], {
+      encoding: 'utf8', timeout: 30000, env: cliEnv(root),
+    });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    const envelope = JSON.parse(run.stdout);
+    return { entries: readZip(fs.readFileSync(out)), records: envelope.data.records, warnings: envelope.data.warnings };
+  };
+
+  // Two lists for the same table and two authored layouts (children nested vs.
+  // separate top-level element files) describe the same package install unit.
+  const separate = build('separate', {
+    'sys_ui_list/loan-default': list(DEFAULT_LIST, 'Default view'),
+    'sys_ui_list/loan-detailed': list(NAMED_LIST, 'Detailed'),
+    'sys_ui_list_element/01-number': defaultElement,
+    'sys_ui_list_element/02-asset': assetElement,
+    'sys_ui_list_element/03-customer': customerElement,
+  });
+  const grouped = build('grouped', {
+    'sys_ui_list/loan-default': {
+      ...list(DEFAULT_LIST, 'Default view'),
+      children: { sys_ui_list_element: [defaultElement, assetElement] },
+    },
+    'sys_ui_list/loan-detailed': {
+      ...list(NAMED_LIST, 'Detailed'),
+      children: { sys_ui_list_element: [customerElement] },
+    },
+  });
+
+  assert.equal(separate.records, 5);
+  assert.equal(grouped.records, 5);
+  assert.equal(separate.entries.some(entry => entry.name.includes('sys_metadata_link')), false,
+    'list columns must not become standalone metadata links');
+  assert.deepEqual(separate.warnings ?? [], [], 'a grouped list column needs no default-wrapping warning');
+  assert.deepEqual(grouped.warnings ?? [], []);
+  assert.equal(separate.entries.some(entry => entry.name.includes('/update/sys_ui_list_element_')), false,
+    'list columns must not get their own update document');
+  assert.deepEqual(separate.entries.map(entry => entry.name), grouped.entries.map(entry => entry.name));
+  for (const entry of separate.entries.filter(item => item.name.startsWith('/update/'))) {
+    const counterpart = grouped.entries.find(item => item.name === entry.name);
+    assert.ok(counterpart, `grouped layout has ${entry.name}`);
+    assert.deepEqual(
+      recordRows(entry.bytes.toString('utf8')),
+      recordRows(counterpart.bytes.toString('utf8')),
+      `${entry.name}: same packaged records, identities and fields`,
+    );
+  }
+  const defaultRows = separate.entries.find(entry => entry.name === `/update/sys_ui_list_${DEFAULT_LIST}.xml`).bytes.toString('utf8');
+  const namedRows = separate.entries.find(entry => entry.name === `/update/sys_ui_list_${NAMED_LIST}.xml`).bytes.toString('utf8');
+  assert.match(defaultRows, /<sys_ui_list table="x_1_demo_loan" [^>]*view="">/);
+  assert.match(namedRows, /<sys_ui_list table="x_1_demo_loan" [^>]*view="Detailed">/);
+  assert.deepEqual(recordRows(defaultRows).map(row => [row.table, row.sys_id, row.list_id?.[0], row.element?.[0], row.position?.[0]]), [
+    ['sys_ui_list', DEFAULT_LIST, undefined, undefined, undefined],
+    ['sys_ui_list_element', NUMBER_ELEMENT, DEFAULT_LIST, 'number', '0'],
+    ['sys_ui_list_element', ASSET_ELEMENT, DEFAULT_LIST, 'asset', '1'],
+  ]);
+  assert.deepEqual(recordRows(namedRows).map(row => [row.table, row.sys_id, row.list_id?.[0], row.element?.[0], row.position?.[0]]), [
+    ['sys_ui_list', NAMED_LIST, undefined, undefined, undefined],
+    ['sys_ui_list_element', CUSTOMER_ELEMENT, NAMED_LIST, 'customer', '0'],
+  ], 'only the element whose list_id is this exact list joins it');
+
+  // A separate element must name a packaged list; a lookalike table/view must not receive it.
+  const foreignRoot = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      'sys_ui_list/loan-default': list(DEFAULT_LIST, 'Default view'),
+      'sys_ui_list_element/foreign': element(NUMBER_ELEMENT, FOREIGN_LIST, 'number', 0),
+    },
+  });
+  assert.throws(() => buildAppPackage(readAppProject(foreignRoot), { now: NOW }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('sys_ui_list_element/foreign') && line.includes(FOREIGN_LIST) && line.includes('sys_ui_list')),
+      JSON.stringify(error.errors));
+    return true;
+  });
+  const missingRoot = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      'sys_ui_list/loan-default': list(DEFAULT_LIST, 'Default view'),
+      'sys_ui_list_element/no-owner': {
+        sys_id: NUMBER_ELEMENT,
+        table: 'sys_ui_list_element',
+        fields: { element: 'number', position: '0' },
+      },
+    },
+  });
+  const installMismatchRoot = writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      'sys_ui_list/loan-default': {
+        ...list(DEFAULT_LIST, 'Default view'),
+        install: 'demo',
+      },
+      'sys_ui_list_element/always': defaultElement,
+    },
+  });
+  assert.throws(() => buildAppPackage(readAppProject(installMismatchRoot), { now: NOW }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('sys_ui_list_element/always') && line.includes('install directory')),
+      JSON.stringify(error.errors));
+    return true;
+  });
+  assert.throws(() => buildAppPackage(readAppProject(missingRoot), { now: NOW }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('sys_ui_list_element/no-owner') && line.includes('list_id')),
+      JSON.stringify(error.errors));
+    return true;
+  });
+
+  // Duplicate element identity, whether from two owners or a grouped and separate copy, is refused.
+  const valid = readAppProject(writeAppProject(t, {
+    appYaml: versionedAppJs('1.0.0'),
+    records: {
+      'sys_ui_list/loan-default': {
+        ...list(DEFAULT_LIST, 'Default view'),
+        children: { sys_ui_list_element: [defaultElement] },
+      },
+    },
+  }));
+  const duplicateElement = {
+    ...valid,
+    records: [...valid.records, {
+      file: 'records/sys_ui_list_element/duplicate.json',
+      table: 'sys_ui_list_element',
+      sys_id: NUMBER_ELEMENT,
+      fields: { ...defaultElement.fields },
+      code: {},
+    }],
+  };
+  assert.throws(() => buildAppPackage(duplicateElement, { now: NOW }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('duplicate sys_ui_list_element') && line.includes(NUMBER_ELEMENT)),
+      JSON.stringify(error.errors));
+    return true;
+  });
+  const ambiguousOwner = {
+    ...valid,
+    records: [...valid.records, {
+      ...list(DEFAULT_LIST, 'Default view'),
+      file: 'records/sys_ui_list/loan-default-duplicate.json',
+    }],
+  };
+  assert.throws(() => buildAppPackage(ambiguousOwner, { now: NOW }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.ok(error.errors.some(line => line.includes('duplicate sys_ui_list') && line.includes(DEFAULT_LIST)),
+      JSON.stringify(error.errors));
+    return true;
+  });
+});
 // ── the app version ships in the app's own record ────────────────────────
 //
 // A committed sys_app update replaces the whole row: on dev485581 a row with
