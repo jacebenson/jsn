@@ -12,8 +12,11 @@ fetches the exact tag and complete main history, including when its starting
 repository is shallow. Annotated and lightweight tags are supported. Tag-push
 runs also compare the fetched tag with the event SHA. Publication checks out
 only the verified immutable commit, checks HEAD and version again before
-`npm ci`, and retains tests, lint, the prod environment and npm OIDC publishing.
-Moving a tag after verification cannot change the selected source commit.
+`npm ci`, and retains the prod environment and npm OIDC publishing. It relies
+on the required all-platform `validation` job for the offline tests, lint and
+`npm pack --dry-run` on that same immutable SHA instead of rerunning tests or
+lint before publishing. Moving a tag after verification cannot change the
+selected source commit.
 Main ancestry means reachable history, not only the current main tip.
 
 ## Release pull requests

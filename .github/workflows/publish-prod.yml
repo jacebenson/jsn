@@ -100,14 +100,10 @@ jobs:
       - name: Update npm for trusted publishing
         run: npm install --global npm@latest
 
+      # Full offline tests, lint and npm pack --dry-run already ran in the
+      # required validation job for this exact immutable SHA.
       - name: Install dependencies
         run: npm ci
-
-      - name: Run tests
-        run: npm test
-
-      - name: Run lint
-        run: npm run lint
 
       - name: Publish production package
         run: npm publish --access public --provenance --tag latest
