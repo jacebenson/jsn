@@ -1921,6 +1921,29 @@ function formatRecordWithGroupedChildren(document) {
   return `${outline}${prefix}export default {\n${topEntries.join('\n')}\n};\n`;
 }
 
+/**
+ * The scripts a module and another record both hold: `table/sys_id.field` → the module's identity.
+ *
+ * A Now SDK build sends each `src/server` file twice, as a sys_module and inside the script include,
+ * business rule or other record made from it. One file for both keeps an edit from reaching only one.
+ * Any other two records with equal text are two scripts, and a text two modules hold names neither.
+ * A grouped parent that already has a place for its script keeps it: that is authored layout.
+ */
+function moduleScripts(records, parents) {
+  const modules = Map.groupBy(records.filter(record => record.table === 'sys_module' && record.code.content), record => record.code.content);
+  const shared = new Map();
+  for (const record of records) {
+    if (record.table === 'sys_module') continue;
+    const authored = authoredCodePaths(parents.get(recordIdentity(record)));
+    for (const [element, value] of Object.entries(record.code)) {
+      const owners = modules.get(value);
+      if (owners?.length !== 1 || authored[element]) continue;
+      shared.set(`${recordIdentity(record)}.${element}`, recordIdentity(owners[0]));
+    }
+  }
+  return shared;
+}
+
 export function planProjectFiles(model, {
   backend = 'update-set', tombstones = new Map(), cleanups = new Map(), grouping = null, format = 'js', customGrouping = null,
 } = {}) {
@@ -1983,15 +2006,27 @@ export function planProjectFiles(model, {
   // another record already points at (the later write would win, silently).
   const authoredPaths = grouping?.codePaths instanceof Map ? grouping.codePaths : new Map();
 
-  for (const record of ordered) {
+  // A grouped child is written into its parent's file below, never as a file
+  // of its own and never consuming a slug in its table.
+  const topLevel = ordered.filter(record => !layout.grouped.has(recordIdentity(record)) && !auto.grouped.has(recordIdentity(record)));
+  // Every slug is known before a file is written: a record may name a module's file ahead of the module.
+  const slugs = new Map(topLevel.map((record) => {
     const identity = recordIdentity(record);
-    // A grouped child is written into its parent's file below, never as a file
-    // of its own and never consuming a slug in its table.
-    if (layout.grouped.has(identity) || auto.grouped.has(identity)) continue;
     const taken = used.get(record.table) ?? new Set();
     used.set(record.table, taken);
+    return [identity, layout.parents.get(identity)?.stem ?? allocateSlug(taken, record)];
+  }));
+  const shared = format === 'js' ? moduleScripts(topLevel, layout.parents) : new Map();
+  const sharedModules = new Set(shared.values());
+  const sharedPath = (identity, element) => {
+    const owner = shared.get(`${identity}.${element}`);
+    return owner && `records/sys_module/${slugs.get(owner)}/content.js`;
+  };
+
+  for (const record of topLevel) {
+    const identity = recordIdentity(record);
     const parent = layout.parents.get(identity) ?? null;
-    const slug = parent ? parent.stem : allocateSlug(taken, record);
+    const slug = slugs.get(identity);
 
     const autoNode = auto.nodes.get(identity);
     const children = parent
@@ -2003,14 +2038,17 @@ export function planProjectFiles(model, {
       : (autoNode?.children.length ? autoNode.children.map(serializeChildTree) : []);
 
     // Fresh records in default `.js` format: single `.js` file when there are
-    // 0 code files or 1 script with a top-level declaration, and a folder
+    // 0 code files of its own or 1 script with a top-level declaration, and a folder
     // (`records/<table>/<slug>/index.js` + sibling files) when there are
     // multiple code/asset files or a script without a top-level declaration.
     if (!parent && format === 'js') {
       const fields = { ...record.fields };
       const assets = [];
+      const code = {};
       for (const element of Object.keys(record.code).sort()) {
-        if (record.code[element] !== '') {
+        const location = sharedPath(identity, element);
+        if (location) code[element] = location;
+        else if (record.code[element] !== '') {
           assets.push({ field: element, ext: '.js', text: record.code[element] });
         }
       }
@@ -2028,6 +2066,7 @@ export function planProjectFiles(model, {
           table: record.table,
           ...(record.install ? { install: record.install } : {}),
           fields: sortedObject(fields),
+          ...(Object.keys(code).length ? { code } : {}),
           ...(children.length ? { children } : {}),
         };
         const formatted = children.length
@@ -2042,7 +2081,7 @@ export function planProjectFiles(model, {
         continue;
       }
 
-      if (assets.length === 1 && assets[0].ext === '.js') {
+      if (assets.length === 1 && assets[0].ext === '.js' && !Object.keys(code).length && !sharedModules.has(identity)) {
         const decls = topLevelDeclarations(assets[0].text);
         if (decls.length > 0) {
           const claim = { field: assets[0].field, name: decls[0] };
@@ -2064,7 +2103,6 @@ export function planProjectFiles(model, {
       }
 
       const folder = `records/${record.table}/${slug}`;
-      const code = {};
       for (const asset of assets) {
         const fileName = `${asset.field}${asset.ext}`;
         files.set(`${folder}/${fileName}`, asset.text);
@@ -2107,11 +2145,15 @@ export function planProjectFiles(model, {
       // A code path the project already names is layout too: keeping it is what
       // makes a grouped parent's file byte-identical after a pull.
       const authored = authoredCode[element];
+      const location = sharedPath(identity, element);
+      if (location) {
+        code[element] = location;
+        continue;
+      }
       // The first pull writes no file for an empty script; neither does the next.
       if (!authored && record.code[element] === '') continue;
-      const location = authored ?? allocateCodePath(record, slug, element, files, authoredPaths);
-      files.set(location, record.code[element]);
-      code[element] = location;
+      code[element] = authored ?? allocateCodePath(record, slug, element, files, authoredPaths);
+      files.set(code[element], record.code[element]);
     }
 
     const document = {
