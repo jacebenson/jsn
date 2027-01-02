@@ -1,0 +1,9 @@
+{
+  "name": "jsn1349-bootstrap-writer-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@servicenow/sdk": "4.15.0"
+  }
+}
