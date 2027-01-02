@@ -393,6 +393,191 @@ test('descriptor field preservation keeps explicit max_length, input order, choi
   assert.equal(fs.existsSync(duplicateChoiceOut), false);
 });
 
+test('package build refuses a sys_index record for an index a unique or reference column already makes', async (t) => {
+  const TABLEI = 'x_1_demo_indexed';
+  const index = (uniqueIndex) => ({
+    'sys_index/state': {
+      sys_id: '8'.repeat(32), table: 'sys_index',
+      fields: {
+        logical_table_name: TABLEI, table: TABLEI, col_name_string: 'state',
+        index_col_name: 'state', unique_index: uniqueIndex,
+      },
+    },
+  });
+  const column = fields => ({
+    'sys_dictionary/state': {
+      sys_id: '3'.repeat(32), table: 'sys_dictionary',
+      fields: { name: TABLEI, element: 'state', max_length: '40', ...fields },
+    },
+  });
+  const cases = [
+    {
+      label: 'equivalent unique index',
+      records: baseTableRecords({ ...column({ internal_type: 'string', unique: 'true' }), ...index('true') }, { table: TABLEI }),
+      pattern: /records\/sys_index\/state\.json:[\s\S]*unique_index=true[\s\S]*records\/sys_dictionary\/state\.json[\s\S]*unique=true[\s\S]*platform makes/,
+    },
+    {
+      label: 'canonical boolean unique index',
+      records: baseTableRecords({
+        ...column({ internal_type: 'string', unique: true }),
+        ...index(true),
+      }, { table: TABLEI }),
+      pattern: /records\/sys_index\/state\.json:[\s\S]*unique_index=true[\s\S]*records\/sys_dictionary\/state\.json[\s\S]*unique=true[\s\S]*platform makes/,
+    },
+    {
+      label: 'equivalent non-unique index on a reference column',
+      records: baseTableRecords({ ...column({ internal_type: 'reference', reference: 'sys_user', unique: 'false' }), ...index('false') }, { table: TABLEI }),
+      pattern: /records\/sys_index\/state\.json:[\s\S]*unique_index=false[\s\S]*records\/sys_dictionary\/state\.json[\s\S]*reference column[\s\S]*platform makes/,
+    },
+  ];
+  for (const scenario of cases) {
+    const root = writeAppProject(t, { appYaml: APP_VERSION_YAML, records: scenario.records });
+    const out = path.join(root, 'collision.zip');
+    await assert.rejects(appSubcommand('build').run({ dir: root, out, backend: 'package' }), (error) => {
+      assert.equal(error.code, 'invalid_project', scenario.label);
+      assert.ok(error.errors.some(line => scenario.pattern.test(line)),
+        `${scenario.label}: ${JSON.stringify(error.errors)}`);
+      return true;
+    });
+    assert.equal(fs.existsSync(out), false, `${scenario.label}: no artifact`);
+  }
+});
+
+test('package build keeps unique enforcement through either a unique column or an explicit sys_index record', async (t) => {
+  const TABLEI = 'x_1_demo_indexed';
+  const build = async (records) => {
+    const root = writeAppProject(t, { appYaml: APP_VERSION_YAML, records });
+    const out = path.join(root, 'artifact.zip');
+    await appSubcommand('build').run({ dir: root, out, backend: 'package' });
+    return readZip(fs.readFileSync(out));
+  };
+  const collection = {
+    'sys_dictionary/collection': {
+      sys_id: '2'.repeat(32), table: 'sys_dictionary',
+      fields: { name: TABLEI, element: '', internal_type: 'collection' },
+    },
+  };
+  const column = fields => ({
+    ...collection,
+    'sys_dictionary/state': {
+      sys_id: '3'.repeat(32), table: 'sys_dictionary',
+      fields: { name: TABLEI, element: 'state', internal_type: 'string', max_length: '40', ...fields },
+    },
+  });
+  const index = (columns, { uniqueIndex = 'true', indexColumns = 'f'.repeat(32) } = {}) => ({
+    'sys_index/state': {
+      sys_id: '8'.repeat(32), table: 'sys_index',
+      fields: {
+        logical_table_name: TABLEI, table: TABLEI, col_name_string: columns,
+        index_col_name: indexColumns, unique_index: uniqueIndex,
+      },
+    },
+  });
+
+  const byUniqueColumn = await build(baseTableRecords(column({ unique: 'true' }), { table: TABLEI }));
+  const descriptor = byUniqueColumn.find(entry => entry.name === `/dictionary/${TABLEI}.xml`).bytes.toString('utf8');
+  assert.match(descriptor, /<element name="state"[^>]* unique="true"/);
+  assert.equal(byUniqueColumn.some(entry => entry.name.startsWith('/update/sys_index_')), false);
+
+  const byExplicitIndex = await build(baseTableRecords(
+    { ...column({ unique: 'false' }), ...index('state') }, { table: TABLEI },
+  ));
+  const explicitDescriptor = byExplicitIndex.find(entry => entry.name === `/dictionary/${TABLEI}.xml`).bytes.toString('utf8');
+  assert.match(explicitDescriptor, /<element name="state"[^>]* unique="false"/);
+  const explicitIndex = byExplicitIndex.find(entry => entry.name.startsWith('/update/sys_index_'));
+  assert.ok(explicitIndex);
+  assert.match(explicitIndex.bytes.toString('utf8'), /<unique_index>true<\/unique_index>/);
+
+  const composite = await build(baseTableRecords(
+    {
+      ...column({ unique: 'true' }),
+      ...index('state, code', { indexColumns: `${'f'.repeat(32)},${'e'.repeat(32)}` }),
+    },
+    { table: TABLEI },
+  ));
+  const compositeIndex = composite.find(entry => entry.name.startsWith('/update/sys_index_'));
+  assert.ok(compositeIndex, 'a distinct composite index on a unique column stays packaged');
+  assert.match(compositeIndex.bytes.toString('utf8'), /<col_name_string>state, code<\/col_name_string>/);
+});
+
+test('package build allows explicit indexes that are not the platform-made single-column index', async (t) => {
+  const TABLEI = 'x_1_demo_indexed';
+  const column = (slug, sysId, fields) => ({
+    [`sys_dictionary/${slug}`]: {
+      sys_id: sysId, table: 'sys_dictionary',
+      fields: { name: TABLEI, element: slug, max_length: '40', ...fields },
+    },
+  });
+  const index = (slug, sysId, fields = {}) => ({
+    [`sys_index/${slug}`]: {
+      sys_id: sysId, table: 'sys_index',
+      fields: {
+        logical_table_name: TABLEI, table: TABLEI, col_name_string: slug,
+        index_col_name: 'f'.repeat(32), ...fields,
+      },
+    },
+  });
+  const records = baseTableRecords({
+    ...column('state', '3'.repeat(32), { internal_type: 'string', unique: 'true' }),
+    ...index('state', '8'.repeat(32), { unique_index: 'false' }),
+    ...column('owner', '4'.repeat(32), { internal_type: 'reference', reference: 'sys_user', unique: 'false' }),
+    ...index('owner', '9'.repeat(32), { unique_index: 'true' }),
+    ...column('code', '5'.repeat(32), { internal_type: 'string', unique: 'true' }),
+    ...index('code', 'a'.repeat(32)),
+    ...column('flag', '6'.repeat(32), { internal_type: 'string', unique: 'TRUE' }),
+    ...index('flag', 'b'.repeat(32), { unique_index: 'TRUE' }),
+  }, { table: TABLEI });
+  const root = writeAppProject(t, { appYaml: APP_VERSION_YAML, records });
+  const out = path.join(root, 'artifact.zip');
+  await appSubcommand('build').run({ dir: root, out, backend: 'package' });
+  const entries = readZip(fs.readFileSync(out));
+  const indexXml = Object.fromEntries(entries
+    .filter(entry => entry.name.startsWith('/update/sys_index_'))
+    .map(entry => [entry.name, entry.bytes.toString('utf8')]));
+  assert.equal(Object.keys(indexXml).length, 4, 'all four distinct explicit indexes stay packaged');
+  assert.match(indexXml[`/update/sys_index_${'8'.repeat(32)}.xml`], /<unique_index>false<\/unique_index>/);
+  assert.match(indexXml[`/update/sys_index_${'9'.repeat(32)}.xml`], /<unique_index>true<\/unique_index>/);
+  assert.doesNotMatch(indexXml[`/update/sys_index_${'a'.repeat(32)}.xml`], /<unique_index>/,
+    'a missing unique_index stays missing');
+  assert.match(indexXml[`/update/sys_index_${'b'.repeat(32)}.xml`], /<unique_index>TRUE<\/unique_index>/,
+    'a noncanonical boolean is preserved, not treated as a proven unique flag');
+});
+
+test('package deploy and plan refuse a platform-made sys_index conflict before upload', async (t) => {
+  const records = baseTableRecords({
+    'sys_dictionary/state': {
+      sys_id: '3'.repeat(32), table: 'sys_dictionary',
+      fields: { name: TARGET_TABLE, element: 'state', internal_type: 'string', max_length: '40', unique: 'true' },
+    },
+    'sys_index/state': {
+      sys_id: '8'.repeat(32), table: 'sys_index',
+      fields: {
+        logical_table_name: TARGET_TABLE, table: TARGET_TABLE, col_name_string: 'state',
+        index_col_name: 'state', unique_index: 'true',
+      },
+    },
+  }, { table: TARGET_TABLE });
+  const root = writeAppProject(t, {
+    appYaml: APP_VERSION_YAML,
+    records,
+    raw: { 'schema.json': `${JSON.stringify(targetSchema(), null, 2)}\n` },
+  });
+  const schema = path.join(root, 'schema.json');
+  const mock = await targetMock(t);
+  const pattern = /records\/sys_index\/state\.json:[\s\S]*unique_index=true[\s\S]*records\/sys_dictionary\/state\.json[\s\S]*platform makes/;
+
+  const plan = await mock.run(['app', 'deploy', '--dir', root, '--plan', '--schema', schema]);
+  assert.equal(plan.exit, 1, plan.stdout + plan.stderr);
+  assert.match(plan.envelope?.error ?? plan.stdout + plan.stderr, pattern);
+
+  const deployed = await mock.run(['app', 'deploy', '--dir', root, '--schema', schema, '--yes'], { setupApp: fastDeploy });
+  assert.equal(deployed.exit, 1, deployed.stdout + deployed.stderr);
+  assert.match(deployed.envelope?.error ?? deployed.stdout + deployed.stderr, pattern);
+  assert.equal(mock.requests.some(req => req.pathname.includes('upload')), false, 'no upload request');
+  assert.deepEqual(mock.writes(), [], 'no writes');
+  assert.equal(fs.readdirSync(root).filter(name => name.endsWith('.zip')).length, 0, 'no artifact');
+});
+
 test('external parent and malformed descriptor inputs preserve build compatibility only where safe', async (t) => {
   const external = baseTableRecords({
     'sys_db_object/plain': {
