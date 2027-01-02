@@ -1,4 +1,5 @@
 import { buildProfileCommand } from '../record-profiles.js';
+import '../command-families.js';
 import { inheritedTableList } from '../inherited-table-list.js';
 import { assertSafeExactMatch, getStringField, quoteShellArg } from '../helpers.js';
 import { businessRuleWarnings } from '../business-rule-warnings.js';
@@ -65,8 +66,6 @@ async function fetchExtensionChain(sdk, record) {
   return chain;
 }
 
-export { actionsCmd } from './actions.js';
-
 function includeGuidance(argv, app) {
   return currentTestingGuidance({ argv, config: app?.config, context: 'includes' });
 }
@@ -100,11 +99,10 @@ export const clientScriptsCmd = (wrap) => buildProfileCommand('clientscripts', w
 export const uiActionsCmd = (wrap) => buildProfileCommand('uiactions', wrap, inheritedTableList('uiactions', 'sys_ui_action', 'table'));
 
 // NOTE: uipolicies has exactly ONE definition — the rich one in
-// ./uipolicies.js (re-exported below at the bottom of this file). A plain
-// buildDevCmd('uipolicies', ...) factory used to live here, but yargs keeps
-// the LAST registration of a duplicate command name, and cli.js registers
-// this module's uiPoliciesCmd before uipoliciesCmd — so the factory version
-// was dead code shadowing nothing. Deleted; the re-export is the behavior.
+// ./uipolicies.js, registered through command-families.js. A plain
+// buildDevCmd('uipolicies', ...) factory used to live here and was deleted:
+// yargs keeps the LAST registration of a duplicate command name, so the
+// factory version was dead code shadowing nothing.
 
 export const tablesCmd = (wrap) => withTableAudit(withTableBehavior(buildProfileCommand('tables', wrap, {
   ...tableCreateHooks,
@@ -123,10 +121,7 @@ export const tablesCmd = (wrap) => withTableAudit(withTableBehavior(buildProfile
   ],
 }), wrap), wrap);
 
-export { columnsCmd } from './columns.js';
-
 // Read-only commands (Go only has list/show)
-export { importCmd } from './import.js';
 export const spPagesCmd = (wrap) => withSubcommands(withPageTree(withPageCreate(buildProfileCommand('sppages', wrap, {
   extraSubcommands: [{ name: 'create', description: 'Create a page that shows one widget, with its container, row and column' },
     { name: 'tree', description: 'Show a page\'s layout as a tree, with each widget instance and its options' },
@@ -172,7 +167,6 @@ export const privilegesCmd = (wrap) => withPrivilegeRequests(buildProfileCommand
   extraSubcommands: [{ name: 'requests', description: 'Restricted Caller Access requests: requested, denied, invalidated or allowed, and where each came from' }, { name: 'allow', description: 'Allow one Restricted Caller Access request, previewed first' }],
 }), wrap);
 export const uxscriptsCmd = (wrap) => buildProfileCommand('uxscripts', wrap);
-export { aliasesCmd } from './aliases.js';
 
 // ── Automation: Async ──
 export const scriptactionsCmd = (wrap) => buildProfileCommand('scriptactions', wrap);
@@ -207,8 +201,6 @@ export const emailCmd = (wrap) => withEmailExtras(buildProfileCommand('email', w
 // ── Automation: Outbound ──
 // notifications is a hand-written family (list/show/why/preview) in
 // ./notifications.js, registered through command-families.js.
-export { restmessageCmd } from './restmessage.js';
-export { soapmessagesCmd } from './soapmessages.js';
 
 // ── UX: Core UI ──
 export const uimacrosCmd = (wrap) => buildProfileCommand('uimacros', wrap);
@@ -216,5 +208,3 @@ export const uimacrosCmd = (wrap) => buildProfileCommand('uimacros', wrap);
 // ── UX: Workspaces ──
 export const uxlistsCmd = (wrap) => buildProfileCommand('uxlists', wrap);
 export const uxapplicabilityCmd = (wrap) => buildProfileCommand('uxapplicability', wrap);
-export { uipoliciesCmd } from './uipolicies.js';
-export { cataloguipoliciesCmd } from './cataloguipolicies.js';

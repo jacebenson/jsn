@@ -154,8 +154,8 @@ const deferredFamilies = {
   privileges: profileFamily("privileges", "./commands/_simple.js", "privilegesCmd", { mutationSubcommands: ["allow"] }),
   uxscripts: profileFamily("uxscripts", "./commands/_simple.js", "uxscriptsCmd"),
   catalogscripts: profileFamily("catalogscripts", "./commands/catalogscripts.js", "catalogscriptsCmd"),
-  cataloguipolicies: profileFamily("cataloguipolicies", "./commands/_simple.js", "cataloguipoliciesCmd", { mutationSubcommands: ["add-action", "remove-action"], operations: { "add-action": "create", "remove-action": "delete" } }),
-  uipolicies: profileFamily("uipolicies", "./commands/_simple.js", "uipoliciesCmd"),
+  cataloguipolicies: profileFamily("cataloguipolicies", "./commands/cataloguipolicies.js", "cataloguipoliciesCmd", { mutationSubcommands: ["add-action", "remove-action"], operations: { "add-action": "create", "remove-action": "delete" } }),
+  uipolicies: profileFamily("uipolicies", "./commands/uipolicies.js", "uipoliciesCmd"),
   datapolicies: profileFamily("datapolicies", "./commands/datapolicies.js", "datapoliciesCmd"),
   scriptactions: profileFamily("scriptactions", "./commands/_simple.js", "scriptactionsCmd"),
   scheduledjobs: profileFamily("scheduledjobs", "./commands/_simple.js", "scheduledjobsCmd"),
@@ -539,7 +539,7 @@ const deferredFamilies = {
       mutationSubcommands: ["create", "update", "edit", "delete", "test"],
       executionSubcommands: ["test"],
     },
-    module: "./commands/_simple.js", exportName: "actionsCmd",
+    module: "./commands/actions.js", exportName: "actionsCmd",
   },
   "columns": {
     definition: {
@@ -553,7 +553,7 @@ const deferredFamilies = {
       mutationSubcommands: ["create", "update", "delete", "override"],
       operations: { override: "update" },
     },
-    module: "./commands/_simple.js", exportName: "columnsCmd",
+    module: "./commands/columns.js", exportName: "columnsCmd",
   },
   "choices": {
     definition: {
@@ -588,7 +588,7 @@ const deferredFamilies = {
       mutationSubcommands: ["load", "transform"],
       mcpUnavailableSubcommands: ["load"],
     },
-    module: "./commands/_simple.js", exportName: "importCmd",
+    module: "./commands/import.js", exportName: "importCmd",
   },
   "oauthclients": {
     definition: {
@@ -611,7 +611,7 @@ const deferredFamilies = {
       table: "sys_alias",
       mutationSubcommands: ["create", "update", "delete"],
     },
-    module: "./commands/_simple.js", exportName: "aliasesCmd",
+    module: "./commands/aliases.js", exportName: "aliasesCmd",
   },
   "apikeys": {
     definition: {
@@ -767,7 +767,7 @@ const deferredFamilies = {
       table: "sys_rest_message",
       mutationSubcommands: ["create", "update", "delete"],
     },
-    module: "./commands/_simple.js", exportName: "restmessageCmd",
+    module: "./commands/restmessage.js", exportName: "restmessageCmd",
   },
   "soapmessages": {
     definition: {
@@ -780,7 +780,7 @@ const deferredFamilies = {
       table: "sys_soap_message",
       mutationSubcommands: ["create", "update", "delete"],
     },
-    module: "./commands/_simple.js", exportName: "soapmessagesCmd",
+    module: "./commands/soapmessages.js", exportName: "soapmessagesCmd",
   },
   "decisiontables": {
     definition: {
