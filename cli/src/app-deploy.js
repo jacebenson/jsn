@@ -379,16 +379,27 @@ export async function readRow(sdk, table, sysId, fieldNames) {
   return { rows, present };
 }
 
-// Two rows of a table can hold a sys_id the package did not carry: the platform
+// Rows of a table can hold a sys_id the package did not carry: the platform
 // writes each column's label row (sys_documentation) itself when the dictionary
-// rows are inserted, and a table's own row (sys_db_object) keeps the sys_id it
-// already has. Each is still the one row for its natural key: read by that key,
-// it must be exactly one row, and every field is compared as usual.
+// rows are inserted, assigns sys_dictionary rows its own ids (matched by
+// (name, element), element empty for the collection row), and a table's own row
+// (sys_db_object) keeps the sys_id it already has. Each is still the one row for
+// its natural key: read by that key, it must be exactly one row, and every field
+// is compared as usual.
 const KEY_VALUE = /^[A-Za-z0-9_$.-]*$/;
+function naturalKeyPart(value) {
+  return typeof value === 'string' && KEY_VALUE.test(value);
+}
 export function naturalKeyQuery(record) {
-  const { name = '', element = '', language = 'en' } = record.fields ?? {};
-  if (!name || ![name, element, language].every(value => KEY_VALUE.test(String(value)))) return null;
+  const fields = record.fields ?? {};
+  const name = fields.name;
+  const element = fields.element === undefined ? '' : fields.element;
+  const language = fields.language === undefined ? 'en' : fields.language;
+  if (!naturalKeyPart(name) || !name || !naturalKeyPart(element) || !naturalKeyPart(language)) return null;
   if (record.table === 'sys_db_object') return `name=${name}`;
+  if (record.table === 'sys_dictionary') {
+    return `name=${name}^${element ? `element=${element}` : 'elementISEMPTY'}`;
+  }
   if (record.table !== 'sys_documentation') return null;
   return `name=${name}^${element ? `element=${element}` : 'elementISEMPTY'}^language=${language}`;
 }

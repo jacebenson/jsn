@@ -256,9 +256,11 @@ export async function planAppPackage({ sdk, project, schema = null, demoData = f
   // instance yet, so rows on them are always adds and must not be queried.
   const packageTables = fieldCheck.newTables ?? new Set();
 
-  // A label row the platform made under its own sys_id is this package's row,
-  // matched by its key exactly as the deploy's readback matches it.
+  // A row the platform made under its own sys_id (a label, collection or table
+  // row) is this package's row, matched by its key exactly as the deploy's
+  // readback matches it.
   const keyed = [];
+  const matchedByKey = [];
   for (const record of packagedRecords(project)) {
     if (record.install === 'demo' && demoData !== true) {
       skippedRecords.push(skippedDemoRecord(record));
@@ -294,10 +296,13 @@ export async function planAppPackage({ sdk, project, schema = null, demoData = f
     const row = read.rows[0];
     // A field the target table does not expose is carried in the payload but
     // cannot be compared, exactly as the deploy's readback reports it: never
-    // silently drop it, and never call it a change.
+    // silently drop it, and never call it a change. A reference the instance
+    // did not show leaves the record unverified, as it does in the deploy.
+    let unread = false;
     for (const field of fields) {
       if (field.verify !== false && !read.present.has(readbackColumn(field))) {
         unverified.push(`${record.table}/${record.sys_id} ${field.name}: ${unreadReason(field)}`);
+        if (field.readAs) unread = true;
       }
     }
     // A packaged id that already belongs to another application is not a
@@ -312,7 +317,13 @@ export async function planAppPackage({ sdk, project, schema = null, demoData = f
     }
     const differences = rowDifferences(fields, row, read.present, record.table, dictionary);
     if (differences.length) changes.push({ table: record.table, sys_id: record.sys_id, file: record.file, fields: differences });
-    else unchanged += 1;
+    else {
+      unchanged += 1;
+      const unverifiedOwnership = record.table === 'sys_db_object' && !read.present.has('sys_scope');
+      if (read.key && !unread && !unverifiedOwnership) {
+        matchedByKey.push(`${record.table}/${record.sys_id} is ${record.table}/${read.sysId} (${read.key})`);
+      }
+    }
   }
 
   const packaged = new Set([...packagedRecords(project).map(record => `${record.table}/${record.sys_id}`), ...keyed]);
@@ -365,6 +376,9 @@ export async function planAppPackage({ sdk, project, schema = null, demoData = f
     // Fields carried in the payload that the target tables do not expose: the
     // plan cannot compare them and says so, as the deploy's readback does.
     unverified_fields: unverified,
+    // Rows the platform made under its own sys_id, found and compared by their
+    // natural key exactly as the deploy's readback reports them.
+    ...(matchedByKey.length ? { matched_by_key: matchedByKey } : {}),
     // Demo rows the install would skip without --demo-data: named, never counted as compared.
     skipped_records: skippedRecords,
     problems,
