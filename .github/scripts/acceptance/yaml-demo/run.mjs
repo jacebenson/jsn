@@ -277,7 +277,14 @@ try {
   }
 } catch (error) { failed = true; errorMessage = error.message;
 } finally {
-  if (started) for (const step of scenario.cleanup) if (!runStep(step, 'cleanup') && outcomes.at(-1).status !== 'skipped_unresolved') failed = true;
+  if (started) for (const step of scenario.cleanup) {
+    if (runStep(step, 'cleanup')) continue;
+    const outcome = outcomes.at(-1);
+    if (outcome?.status === 'skipped_unresolved' && !failed && !errorMessage) {
+      errorMessage = `cleanup skipped unresolved: ${step.name}: ${outcome.error}`;
+    }
+    failed = true;
+  }
   if (temp) rmSync(temp, { recursive: true, force: true });
 }
 if (flags.validate) {

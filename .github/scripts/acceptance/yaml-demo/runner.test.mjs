@@ -393,3 +393,27 @@ test('expect.ok:false still requires a JSON envelope and rejects unexpected succ
   assert.deepEqual(wrongCodeReport.outcomes.find(outcome => outcome.name === 'wrong code').mismatch,
     { path: 'code', expected: 'not_found', actual: 'forbidden' });
 });
+
+test('a skipped unresolved cleanup step fails the run instead of counting as passing', t => {
+  const { scenario, log } = fixture(t, [
+    'run: { prefix: runner-cleanup-unresolved }',
+    'steps:',
+    '  - name: expected denial never saves cleanup id',
+    '    argv: [deny]',
+    '    save: { cleanup_id: data.sys_id }',
+    '    expect: { exit: 1, ok: false, code: forbidden }',
+    'cleanup:',
+    '  - name: cleanup unresolved id',
+    '    argv: [groups, delete, "${cleanup_id}", --force]',
+    '    expect: { exit: 0 }',
+  ].join('\n'));
+  const result = run(live(scenario, fakeCli), { JSN_YAML_DEMO_CLI: fakeCli, JSN_YAML_DEMO_TEST_LOG: log });
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, false);
+  assert.match(report.error, /cleanup skipped unresolved/);
+  const cleanup = report.outcomes.find(outcome => outcome.kind === 'cleanup');
+  assert.equal(cleanup.status, 'skipped_unresolved');
+  assert.match(cleanup.error, /Unresolved variable \$\{cleanup_id\}/);
+  assert.equal(calls(log).some(args => args.includes('groups')), false);
+});

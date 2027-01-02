@@ -15,10 +15,10 @@ export const EXPECTED_PASS_SCENARIOS = Object.freeze([
   'inbound-rest-automation',
 ]);
 
-// Scenarios that are offline-validated/mock-tested but have not been proven on
-// a live instance. They are not part of the required PASS inventory or the
-// default run-all live suite until live evidence exists.
+// Scenarios that are validated/mock-tested but have not been admitted to the
+// required PASS inventory or the default run-all live suite yet.
 export const PENDING_LIVE_SCENARIOS = Object.freeze([
+  'diagnostics-rejection-fix',
   'synthetic-app-acceptance',
 ]);
 

@@ -1,0 +1,24 @@
+name: "JSNGuard_${run.slug}"
+api_name: "x_${run.short}.JSNGuard_${run.slug}"
+description: "Synthetic diagnostic fixture ${run.name}"
+active: true
+client_callable: false
+sys_scope: "${app_id}"
+script: |
+  var JSNGuard_${run.slug} = Class.create();
+  JSNGuard_${run.slug}.prototype = {
+    initialize: function() {},
+
+    // Deliberately rejects the blocked change so the diagnostic scenario has a
+    // deterministic failure to inspect and fix. A thrown error is logged but
+    // does not block the write, so rejection uses setAbortAction(true).
+    validate: function(current) {
+      if (String(current.state) === 'blocked') {
+        gs.error('JSN synthetic guard rejected state=blocked');
+        gs.addErrorMessage('JSN synthetic guard rejected state=blocked');
+        current.setAbortAction(true);
+      }
+    },
+
+    type: 'JSNGuard_${run.slug}'
+  };
