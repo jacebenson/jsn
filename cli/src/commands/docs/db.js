@@ -103,12 +103,6 @@ export function getDocsSourceMarkdownDir(release) {
   return path.join(getDocsSourceDir(release), 'markdown');
 }
 
-export function ensureDocsCacheDir() {
-  const dir = getDocsCacheDir();
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
 /**
  * Walk one or more markdown source roots, yielding { file, rel } pairs.
  * `rel` is the path stored in the docs table (unique).
@@ -206,19 +200,6 @@ export function closeDocsDb(db) {
   }
 }
 
-export function docsDbExists(release) {
-  return fs.existsSync(resolveDocsDbPath(release));
-}
-
-export function getSchemaVersion(db) {
-  try {
-    const row = db.prepare("SELECT value FROM meta WHERE key='schema_version'").get();
-    return row ? parseInt(row.value, 10) : 0;
-  } catch {
-    return 0;
-  }
-}
-
 export function setSchemaVersion(db, version) {
   db.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)");
   db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)").run(String(version));
@@ -290,20 +271,6 @@ export function getMeta(db, key, defaultValue = null) {
   } catch {
     return defaultValue;
   }
-}
-
-/**
- * Index statistics for `jsn docs status`: document/bundle/doc-type counts,
- * embedding coverage, and the synced_at meta stamp. All docs-table aggregate
- * SQL lives here so command handlers never touch the schema.
- */
-export function getDocsIndexStats(db) {
-  const documents = db.prepare('SELECT COUNT(*) AS n FROM docs').get().n;
-  const bundles = db.prepare('SELECT COUNT(DISTINCT bundle) AS n FROM docs').get().n;
-  const docTypes = db.prepare('SELECT COUNT(DISTINCT doc_type) AS n FROM docs').get().n;
-  const embeddedCount = db.prepare('SELECT COUNT(*) AS n FROM docs WHERE hrr_vector IS NOT NULL').get().n;
-  const syncedAt = getMeta(db, 'synced_at');
-  return { documents, bundles, docTypes, embeddedCount, syncedAt };
 }
 
 export function setMeta(db, key, value) {

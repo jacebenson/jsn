@@ -130,15 +130,6 @@ export async function installSnapshot({ release = DEFAULT_DOCS_RELEASE, manifest
     return { release, revision: manifest.revision, documents: manifest.documents, dbPath, source: 'snapshot' };
   } finally { fs.rmSync(staged, { force: true }); }
 }
-export function rollbackSnapshot(dbPath = resolveDocsDbPath()) {
-  const previous = `${dbPath}.previous`;
-  if (!fs.existsSync(previous)) throw new Error('No previous docs snapshot is available');
-  validateDatabase(previous);
-  const staged = `${dbPath}.${randomUUID()}.tmp`;
-  try { fs.copyFileSync(previous, staged); installDatabase(staged, dbPath, { afterInstall: () => fs.rmSync(`${dbPath}.snapshot.json`, { force: true }) }); }
-  finally { fs.rmSync(staged, { force: true }); }
-  return { dbPath, rolledBack: true };
-}
 export function docsSnapshotStatus(family) {
   const dbPath = resolveDocsDbPath(family);
   const receipt = `${dbPath}.snapshot.json`;
