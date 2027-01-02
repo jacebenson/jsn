@@ -1090,10 +1090,13 @@ humans. Read commands omit parameters that explicitly increment view counts.
 
 ## Docs data layer
 
-`src/commands/docs/{db,search,ingest,sync,refresh}.js`. All SQLite/FTS5 schema
-knowledge lives here. `docs.js` command handlers stay thin: argv → options →
-`app.ok`; they call data-layer functions (`searchDocs`, `getDocsIndexStats`,
-`getDocByIdOrPath`) rather than running SQL.
+`src/commands/docs/{db,client,index,ingest,refresh,sync,snapshot,service-snapshot}.js`.
+SQLite/FTS5 schema knowledge lives in `db.js`; `index.js` is the shared
+hosted/local search engine, and the local indexing helpers serve the site
+worker and local docs service. `docs.js` command handlers stay thin: argv →
+options → `app.ok`; hosted and local-service search and reading call `client.js`
+(`searchHostedDocs`, `getHostedDoc`, `getHostedDocsStatus`) over HTTP rather
+than running SQL directly.
 
 ## Table behavior inventory
 
