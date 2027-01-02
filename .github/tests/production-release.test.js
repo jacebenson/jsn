@@ -77,14 +77,72 @@ test('production workflow gates publish on trusted-main verification and checks 
   assert.equal(steps[versionIndex].env.TAG_VERSION, '${{ needs.verify.outputs.tag }}');
   assert.equal(steps[versionIndex].env.RELEASE_SHA, '${{ needs.verify.outputs.sha }}');
   assert.match(steps[versionIndex].run, /git rev-parse HEAD/);
-  assert.ok(steps.some(step => step.run === 'npm test'));
-  assert.ok(steps.some(step => step.run === 'npm run lint'));
   assert.equal(steps.at(-1).run, 'npm publish --access public --provenance --tag latest');
   assert.equal(steps.at(-1).if, undefined, 'publication keeps the direct OIDC publish step without extra policy machinery');
   for (const step of [...verify.steps, ...steps]) {
     if (step.with?.path) assert.match(step.with.path, /^\.github\//,
       'trusted policy checkouts must stay inside the allowed .github root directory');
   }
+});
+
+test('production publish relies on exact-SHA full validation instead of rerunning tests and lint', () => {
+  const publish = yaml.load(readFileSync(new URL('../workflows/publish-prod.yml', import.meta.url), 'utf8'));
+  const cli = yaml.load(readFileSync(new URL('../workflows/cli.yml', import.meta.url), 'utf8'));
+  const pkg = JSON.parse(readFileSync(new URL('../../cli/package.json', import.meta.url), 'utf8'));
+  const verify = publish.jobs.verify;
+  const validation = publish.jobs.validation;
+  const job = publish.jobs.publish;
+  const verifiedSha = '${{ needs.verify.outputs.sha }}';
+
+  assert.equal(verify.outputs.sha, '${{ steps.release.outputs.sha }}');
+  assert.equal(verify.outputs.tag, '${{ steps.release.outputs.tag }}');
+  assert.equal(validation.uses, './.github/workflows/cli.yml');
+  assert.equal(validation.with.full_suite, true);
+  assert.equal(validation.with.ref, verifiedSha);
+  assert.deepEqual([...job.needs].sort(), ['validation', 'verify']);
+
+  const cliCheckout = cli.jobs.cli.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+  const cliNode = cli.jobs.cli.steps.find(step => step.uses?.startsWith('actions/setup-node@'));
+  const publishCheckout = job.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+  const publishNode = job.steps.find(step => step.uses?.startsWith('actions/setup-node@'));
+  assert.equal(cliCheckout.with.ref, '${{ inputs.ref || github.sha }}',
+    'validation must honor the exact ref supplied by its caller');
+  assert.equal(publishCheckout.with.repository, 'jacebenson/jsn');
+  assert.equal(publishCheckout.with.ref, verifiedSha,
+    'publish must check out the same exact verified SHA as validation');
+  assert.equal(cliNode.with['cache-dependency-path'], 'cli/package-lock.json');
+  assert.equal(publishNode.with['cache-dependency-path'], 'cli/package-lock.json');
+  assert.equal(cli.jobs.cli.defaults.run['working-directory'], 'cli');
+  assert.equal(job.defaults.run['working-directory'], 'cli');
+  const versionStep = job.steps.find(step => step.name === 'Verify tag matches package version');
+  assert.equal(versionStep.env.RELEASE_SHA, verifiedSha);
+
+  assert.deepEqual(cli.jobs.cli.strategy.matrix.include.map(({ label }) => label), ['ubuntu', 'macos', 'windows']);
+  assert.equal(cli.jobs.cli.env.JSN_CI_FULL_SUITE, '${{ inputs.full_suite == true }}');
+  const cliSteps = cli.jobs.cli.steps;
+  assert.ok(cliSteps.some(step => step.name === 'Run CLI test suite (Ubuntu)' &&
+    step.if === "runner.os == 'Linux'" && /^npm test -- --test-shard=\$\{\{ matrix\.shard \}\}$/.test(String(step.run))));
+  assert.ok(cliSteps.some(step => step.name === 'Run CLI test suite (macOS full)' &&
+    step.if === "runner.os == 'macOS' && env.JSN_CI_FULL_SUITE == 'true'"));
+  assert.ok(cliSteps.some(step => step.name === 'Run CLI test suite (Windows full)' &&
+    step.if === "runner.os == 'Windows' && env.JSN_CI_FULL_SUITE == 'true'"));
+  assert.ok(cliSteps.some(step => step.run === 'npm ci'));
+  assert.ok(cliSteps.some(step => step.run === 'npm run lint' && step.if === 'matrix.lint'));
+  assert.ok(cliSteps.some(step => step.run === 'npm pack --dry-run' && step.if === 'matrix.lint'));
+
+  assert.ok(job.steps.some(step => step.run === 'npm ci'), 'publish keeps install readiness before packing/publishing');
+  assert.equal(job.steps.some(step => /^npm test(?:\s|$)/.test(String(step.run || ''))), false,
+    'publish must not rerun the full suite already required from validation');
+  assert.equal(job.steps.some(step => /^npm run lint(?:\s|$)/.test(String(step.run || ''))), false,
+    'publish must not rerun lint already required from validation');
+  assert.equal(job.steps.at(-1).run, 'npm publish --access public --provenance --tag latest');
+  assert.equal(job.steps.at(-1).if, undefined);
+  for (const lifecycle of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish', 'prepublishOnly', 'prepack', 'postpack']) {
+    assert.equal(pkg.scripts[lifecycle], undefined,
+      `no ${lifecycle} script may transform the validated checkout before publish`);
+  }
+  assert.deepEqual(pkg.files, ['bin/jsn.js', 'src/', 'skills/', 'README.md', 'LICENSE'],
+    'the published file allowlist must stay static for the validated checkout');
 });
 
 for (const [label, tag] of [['lightweight old ancestor', 'v1.0.0'], ['annotated current tag', 'v1.1.0']]) {
