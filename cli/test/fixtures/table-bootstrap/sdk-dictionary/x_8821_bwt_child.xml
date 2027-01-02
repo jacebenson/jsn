@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<database>
+  <element name="x_8821_bwt_child" type="collection" db_object_id="5e3ec7a8d7bf44e5ab8f8469821817be" label="Bootstrap Child" extends="x_8821_bwt_parent" is_extendable="false" text_index="false" read_only="false" audit="false" access="public" caller_access="0" read_access="true" create_access="true" update_access="false" delete_access="false" scriptable_table="false" attributes="" create_roles="" read_roles="" write_roles="" delete_roles="">
+    <element name="detail" type="string" active="true" array="false" audit="false" unique="false" label="Detail" max_length="80" mandatory="false" read_only="false" choice="0" display="false" function_field="false" attributes="" spell_check="false" xml_view="false" table_reference="false" text_index="false" element_reference="false" primary="false" use_dynamic_default="false" plural="Details" create_roles="" read_roles="" write_roles="" delete_roles=""/>
+  </element>
+</database>

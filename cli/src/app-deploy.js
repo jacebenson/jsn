@@ -38,10 +38,12 @@
 
 import { AppError, CodeAPI, CodeUsage } from './errors.js';
 import {
-  buildPackageZip, packageAppSysId, packagedDeletes, packagedRecords, recordVerificationFields, scopeVerificationFields,
+  buildAppPackage, buildPackageZip, packageAppSysId, packagedDeletes, packagedRecords, recordVerificationFields,
+  scopeVerificationFields,
 } from './app-build-package.js';
 import { errInvalidProject, TABLE_NAME } from './app-project.js';
 import { projectRecords } from './app-install-unit.js';
+import { planTableDescriptors } from './app-table-descriptor.js';
 import { absent } from './discovery-core.js';
 import {
   checkRecordsAgainstSchema, mergePackageSchema, newTableErrors, readInstanceSchema, tableProbeFailure, uncheckedRecordsError,
@@ -290,6 +292,32 @@ export const readbackColumn = field => field.readAs ?? field.name;
 export const unreadReason = field => (field.readAs ? `the instance did not show ${field.readAs}` : 'not a column on this table');
 
 /**
+ * The one platform-normalized field value captured in live readback: a
+ * table's own (collection, empty element) sys_dictionary row uploaded with a
+ * blank attributes string came back with the platform default
+ * `enforce_dot_walk_cross_scope_access=true`. The match is exact: any authored
+ * value (including `false`), any other instance value, or any other row shape
+ * remains a disagreement.
+ */
+function platformNormalizedField(field, actual, context) {
+  if (context?.table !== 'sys_dictionary'
+    || field.name !== 'attributes'
+    || field.value !== ''
+    || actual !== 'enforce_dot_walk_cross_scope_access=true') return false;
+  const expected = context.record?.fields;
+  const row = context.actualRow;
+  if (!expected || !row) return false;
+  if (rawText(expected.element) !== '' || rawText(expected.internal_type) !== 'collection') return false;
+  const returned = name => Object.hasOwn(row, name) && row[name] !== undefined && row[name] !== null;
+  if (!returned('name') || !returned('element') || !returned('internal_type')) return false;
+  const expectedName = rawText(expected.name);
+  return expectedName !== ''
+    && rawText(row.name) === expectedName
+    && rawText(row.element) === ''
+    && rawText(row.internal_type) === 'collection';
+}
+
+/**
  * How one field the package carries differs from what the instance stored.
  *
  * The single comparison both the post-install readback (`verifyInstall`) and
@@ -300,10 +328,12 @@ export const unreadReason = field => (field.readAs ? `the instance did not show 
  *
  * @param {{name: string, value: string, code?: boolean}} field
  * @param {unknown} actual — the instance's raw value
+ * @param {{table?: string, record?: object, actualRow?: object}|null} [context] — expected record and
+ *   actual returned row for exact platform normalizations
  * @returns {null|{code: boolean, package_value?: string, instance_value?: string,
  *   package_bytes?: number, instance_bytes?: number, first_difference_byte?: number}}
  */
-export function fieldDifference(field, actualRaw) {
+export function fieldDifference(field, actualRaw, context = null) {
   const actual = rawText(actualRaw);
   if (field.code) {
     const uploaded = Buffer.from(field.value, 'utf8');
@@ -322,7 +352,9 @@ export function fieldDifference(field, actualRaw) {
   // The platform reads a true/false column left blank as false. Only a column
   // whose schema establishes that type gets this reading; an unknown or string
   // column holding the literal "false" is a real disagreement.
-  if (field.value !== actual && !(field.type === 'boolean' && field.value === '' && actual === 'false')) {
+  if (field.value !== actual
+    && !platformNormalizedField(field, actual, context)
+    && !(field.type === 'boolean' && field.value === '' && actual === 'false')) {
     return { code: false, package_value: field.value, instance_value: actual };
   }
   return null;
@@ -338,8 +370,8 @@ function typedField(field, columns) {
  * Compare one field the package carried with what the instance stored, as the
  * one line a failed deploy reports. Null when they agree.
  */
-function compareField({ table, sysId, field, actual }) {
-  const difference = fieldDifference(field, actual);
+function compareField({ table, sysId, field, actual, record = null, actualRow = null }) {
+  const difference = fieldDifference(field, actual, { table, record, actualRow });
   if (!difference) return null;
   if (difference.code) {
     return `${table}/${sysId} ${field.name}: stored script is not the uploaded script `
@@ -449,6 +481,232 @@ export async function readInstalledRowStrict(sdk, record, fieldNames) {
   }
   const present = new Set(found.length ? Object.keys(found[0]) : []);
   return { rows: found, present, sysId: found.length === 1 ? rawText(found[0].sys_id) : record.sys_id, key };
+}
+
+/**
+ * The child choices that can stand in for a descriptor table's
+ * sys_choice_set carrier row, or null when the record keeps normal
+ * verification.
+ *
+ * Fallback is offered only for the exact logical carrier shape the package
+ * emits for a descriptor table: name, element, sys_class_name=sys_choice_set,
+ * sys_name=element and sys_package=<app sys_id>, with no other authored field.
+ * Any unknown or carrier-owned field declines fallback and keeps the existing
+ * exact carrier check. The table and element must also appear as a column with
+ * authored choices in the structured choice coverage rendered alongside the
+ * table's bootstrap descriptor XML. Non-descriptor (update-document) carriers
+ * never get this check.
+ */
+export function descriptorCarrierChoices(project, record, descriptors = null) {
+  if (record?.table !== 'sys_choice_set') return null;
+  const fields = record.fields ?? {};
+  const supported = ['name', 'element', 'sys_class_name', 'sys_name', 'sys_package'];
+  const keys = Object.keys(fields);
+  if (keys.length !== supported.length || !supported.every(key => Object.hasOwn(fields, key))) return null;
+  const table = rawText(fields.name);
+  const element = rawText(fields.element);
+  if (!table || !element || !naturalKeyPart(table) || !naturalKeyPart(element)) return null;
+  if (rawText(fields.sys_class_name) !== 'sys_choice_set'
+    || rawText(fields.sys_name) !== element
+    || rawText(fields.sys_package) !== packageAppSysId(project.app)) return null;
+  const planned = descriptors ?? planTableDescriptors(project).descriptors;
+  if (!Array.isArray(planned)) return null;
+  const descriptor = planned.find(item => item.table === table);
+  if (!descriptor || !Array.isArray(descriptor.choiceCoverage)) return null;
+  const coverage = descriptor.choiceCoverage.find(item => item.element === element);
+  if (!coverage || !Array.isArray(coverage.choices) || !coverage.choices.length) return null;
+  const choices = packagedRecords(project).filter(choice => (
+    choice.table === 'sys_choice'
+    && rawText(choice.fields?.name) === table
+    && rawText(choice.fields?.element) === element
+  ));
+  if (!choices.length || coverage.choices.length !== choices.length) return null;
+  const coveredIds = new Set(coverage.choices.map(choice => rawText(choice.sys_id)));
+  if (choices.some(choice => !coveredIds.has(String(choice.sys_id)))) return null;
+  return { table, element, choices };
+}
+
+/**
+ * Verify an absent descriptor carrier through its installed child choices.
+ *
+ * Both reads use the strict Table API seam: a malformed envelope must never
+ * look like an absent carrier or an empty child choice list. Satisfied only
+ * when the instance holds exactly one actual sys_choice row for every authored
+ * child, with unique sys_ids, every required scope-less child field present and
+ * equal, and actual name/element bound to this carrier's table and element.
+ * The scope-less child excludes the synthetic sys_scope and sys_package
+ * columns the package does not upload. Any unread required child field makes
+ * the carrier unsatisfied and is reported; missing, duplicate, extra or
+ * different children also leave it unsatisfied.
+ *
+ * @returns {Promise<null|{satisfied: boolean, count?: number, reason?: string,
+ *   unverified_fields?: string[]}>}
+ */
+export async function verifyDescriptorChoiceCarrier({
+  sdk, project, record, app, schema = null, descriptors = null,
+}) {
+  const carrier = descriptorCarrierChoices(project, record, descriptors);
+  if (!carrier) return null;
+  const { table, element, choices } = carrier;
+  const fieldsByChoice = choices.map(choice => recordVerificationFields(choice, app)
+    .filter(field => field.verify !== false
+      && field.name !== 'sys_scope'
+      && field.name !== 'sys_package'
+      && field.name !== 'sys_update_name'));
+  const requested = new Set(['sys_id', 'name', 'element']);
+  for (const fields of fieldsByChoice) {
+    for (const field of fields) requested.add(readbackColumn(field));
+  }
+  const params = new URLSearchParams({
+    sysparm_query: `name=${table}^element=${element}`,
+    sysparm_fields: [...requested].join(','),
+    sysparm_limit: String(choices.length + 1),
+    sysparm_display_value: 'false',
+  });
+  const rows = await sdk.listStrict('sys_choice', params);
+  if (!Array.isArray(rows)) {
+    const error = new Error('Malformed table response for sys_choice: expected a result array');
+    error.code = 'malformed_response';
+    throw error;
+  }
+  if (rows.length !== choices.length) {
+    return {
+      satisfied: false,
+      reason: `expected ${choices.length} child choice row(s) for ${table}.${element}, the instance returned ${rows.length}`,
+    };
+  }
+  const byId = new Map();
+  for (const row of rows) {
+    const id = rawText(row.sys_id).trim();
+    if (!id || byId.has(id)) {
+      return { satisfied: false, reason: `child choices for ${table}.${element} do not have unique sys_ids` };
+    }
+    byId.set(id, row);
+  }
+  const columns = schema?.tables?.sys_choice;
+  const failures = [];
+  const unverified = [];
+  for (let index = 0; index < choices.length; index += 1) {
+    const choice = choices[index];
+    const expectedId = String(choice.sys_id);
+    const actual = byId.get(expectedId);
+    if (!actual) {
+      failures.push(`child choice sys_choice/${expectedId} (${rawText(choice.fields?.value)}) is absent`);
+      continue;
+    }
+    const present = new Set(Object.keys(actual));
+    if (!present.has('name') || rawText(actual.name) !== table
+      || !present.has('element') || rawText(actual.element) !== element) {
+      failures.push(`child choice sys_choice/${expectedId} is not bound to ${table}.${element}`);
+    }
+    for (const field of fieldsByChoice[index]) {
+      const column = readbackColumn(field);
+      if (!present.has(column)) {
+        unverified.push(`sys_choice/${expectedId} ${field.name}: the instance did not return ${column}`);
+        continue;
+      }
+      const difference = compareField({
+        table: 'sys_choice',
+        sysId: expectedId,
+        field: typedField(field, columns),
+        actual: rawText(actual[column]),
+        record: choice,
+        actualRow: actual,
+      });
+      if (difference) failures.push(difference);
+    }
+  }
+  if (unverified.length) {
+    failures.push(`required child choice field(s) were not returned: ${unverified.join('; ')}`);
+  }
+  if (failures.length) {
+    return {
+      satisfied: false,
+      reason: failures.join('; '),
+      ...(unverified.length ? { unverified_fields: unverified } : {}),
+    };
+  }
+  return { satisfied: true, count: choices.length };
+}
+
+/**
+ * Read-only target identity guard for descriptor-bearing tables.
+ *
+ * The package bootstrap descriptor is only safe when the target has no
+ * `sys_db_object` row for the table (a new table) or exactly one row whose
+ * sys_id and app scope match the authored values. A different sys_id (including
+ * one merged #1393's natural-key readback would accept), a foreign or unreadable
+ * scope, duplicate rows and an unreadable lookup are all refused before upload:
+ * the descriptor must never repin or bootstrap an existing table through the
+ * key fallback.
+ *
+ * @param {{sdk: object, project: object}} input
+ * @returns {Promise<string[]>} one problem line per unsafe descriptor table
+ */
+export async function descriptorTargetProblems({ sdk, project }) {
+  const app = project.app;
+  const appSysId = packageAppSysId(app);
+  const expectedScopes = new Set(app.scope === 'global' ? ['global', appSysId] : [appSysId]);
+  const { descriptors } = planTableDescriptors(project);
+  const problems = [];
+  for (const { table, sys_id: authoredId } of descriptors) {
+    let rows;
+    try {
+      const found = await sdk.listStrict('sys_db_object', new URLSearchParams({
+        sysparm_query: `name=${table}`,
+        sysparm_fields: 'sys_id,name,sys_scope',
+        sysparm_limit: '2',
+        sysparm_display_value: 'false',
+      }));
+      if (!Array.isArray(found)) {
+        throw new Error(`Malformed table response for sys_db_object: expected a result array`);
+      }
+      rows = found;
+    } catch (error) {
+      const detail = String(error?.message || error).split('\n')[0].trim();
+      problems.push(`descriptor table ${table}: the target sys_db_object lookup by name=${table} could not be read `
+        + `(${detail}); refusing to upload without proving table identity`);
+      continue;
+    }
+    if (rows.length === 0) continue;
+    if (rows.length > 1) {
+      problems.push(`descriptor table ${table}: the target holds ${rows.length} rows for name=${table}; `
+        + 'expected exactly 0 (new table) or exactly one matching the authored sys_id and app scope');
+      continue;
+    }
+    const row = rows[0];
+    const actualId = rawText(row.sys_id).trim();
+    if (actualId !== authoredId) {
+      problems.push(`descriptor table ${table}: target sys_db_object has different sys_id ${actualId || '(unread)'} `
+        + `than authored ${authoredId}; refusing to repin an existing table`);
+      continue;
+    }
+    const actualScope = rawText(row.sys_scope).trim();
+    if (!actualScope) {
+      problems.push(`descriptor table ${table}: target sys_db_object ${actualId} scope could not be read; `
+        + `refusing to bootstrap a table without matching app scope ${app.scope}`);
+      continue;
+    }
+    if (!expectedScopes.has(actualScope)) {
+      problems.push(`descriptor table ${table}: target sys_db_object ${actualId} belongs to scope ${actualScope}, `
+        + `not app scope ${app.scope} (${appSysId}); refusing to bootstrap a foreign-scoped table`);
+    }
+  }
+  return problems;
+}
+
+/** Refuse an install with descriptor-bearing tables before the upload request. */
+export async function assertDescriptorTargetsSafe({ sdk, project }) {
+  const problems = await descriptorTargetProblems({ sdk, project });
+  if (!problems.length) return;
+  throw new AppError(
+    CodeAPI,
+    `Refusing to upload descriptor-bearing table(s):\n${problems.map(line => `  - ${line}`).join('\n')}\n`
+      + 'Nothing was uploaded.',
+    'A bootstrap descriptor is only uploaded for a new table, or for an existing table whose sys_db_object '
+      + 'sys_id and app scope match the package. Resolve the target conflict or remove the table descriptor path.',
+    0,
+  );
 }
 
 /**
@@ -585,14 +843,17 @@ export function skippedDemoRecord(record) {
  * read back as a missing row; `total` counts only the records the install was
  * asked to apply, so a skipped demo row is never reported as verified.
  *
- * @param {{sdk: object, project: object, before?: Map<string,string>|null, schema?: object|null, demoData?: boolean}} input
+ * @param {{sdk: object, project: object, before?: Map<string,string>|null, schema?: object|null,
+ *   demoData?: boolean, allowDescriptorCarrierFallback?: boolean}} input
  *   `before` is readDeletePresence() from immediately before the upload;
  *   `demoData` is the install's `load_demo` choice (default false)
  * @returns {Promise<{app_verified: boolean, verified: number, total: number,
  *   deletes_verified: number, deletes_total: number, deletes_already_absent: string[],
  *   deletes_unverified: string[], skipped_records: string[], mismatches: string[]}>}
  */
-export async function verifyInstall({ sdk, project, before = null, schema = null, demoData = false }) {
+export async function verifyInstall({
+  sdk, project, before = null, schema = null, demoData = false, allowDescriptorCarrierFallback = true,
+}) {
   const app = project.app;
   const appSysId = packageAppSysId(app);
   const mismatches = [];
@@ -615,7 +876,8 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
     appVerified = true;
     for (const field of scopeFields.filter(entry => entry.verify !== false)) {
       const difference = compareField({
-        table: 'sys_app', sysId: appSysId, field: typedField(field, appColumns), actual: rawText(appRows[0][field.name]),
+        table: 'sys_app', sysId: appSysId, field: typedField(field, appColumns),
+        actual: rawText(appRows[0][field.name]), actualRow: appRows[0],
       });
       if (difference) mismatches.push(difference);
     }
@@ -627,6 +889,7 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
   const matchedByKey = [];
   const checkedTables = new Map();
   const records = packagedRecords(project);
+  const descriptors = planTableDescriptors(project).descriptors;
   for (const record of records) {
     if (record.install === 'demo' && demoData !== true) {
       skippedRecords.push(skippedDemoRecord(record));
@@ -641,6 +904,36 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
     const read = await readInstalledRow(sdk, record, fieldNames);
     const found = read.rows;
     if (found.length !== 1) {
+      if (found.length === 0 && record.table === 'sys_choice_set'
+        && allowDescriptorCarrierFallback
+        && descriptorCarrierChoices(project, record, descriptors)) {
+        let strictRead;
+        try {
+          strictRead = await readInstalledRowStrict(sdk, record, fieldNames);
+        } catch (error) {
+          const detail = String(error?.message || error).split('\n')[0].trim();
+          mismatches.push(`${record.table}/${record.sys_id}: expected exactly one record, the instance returned 0 `
+            + `(the absent carrier could not be proved with a strict read: ${detail})`);
+          continue;
+        }
+        if (strictRead.rows.length !== 0) {
+          mismatches.push(`${record.table}/${record.sys_id}: expected exactly one record, the instance returned 0 `
+            + `on the initial read but ${strictRead.rows.length} on the strict absence read`);
+          continue;
+        }
+        const carrier = await verifyDescriptorChoiceCarrier({
+          sdk, project, record, app, schema, descriptors,
+        });
+        if (carrier?.satisfied) {
+          verified += 1;
+          continue;
+        }
+        if (carrier && !carrier.satisfied) {
+          mismatches.push(`${record.table}/${record.sys_id}: expected exactly one record, the instance returned 0 `
+            + `(descriptor carrier not satisfied: ${carrier.reason})`);
+          continue;
+        }
+      }
       mismatches.push(`${record.table}/${record.sys_id}: expected exactly one record, the instance returned ${found.length}`
         + (read.key ? ` (none by sys_id, ${found.length} for ${read.key})` : '')
         + (record.table === 'sys_index' && !found.length ? `. The platform writes no record for an index ${record.fields?.logical_table_name} already has on ${record.fields?.col_name_string}; if it has one, only the record is missing` : ''));
@@ -699,7 +992,8 @@ export async function verifyInstall({ sdk, project, before = null, schema = null
         continue;
       }
       const difference = compareField({
-        table: record.table, sysId: record.sys_id, field: typedField(field, columns), actual: rawText(found[0][readbackColumn(field)]),
+        table: record.table, sysId: record.sys_id, field: typedField(field, columns),
+        actual: rawText(found[0][readbackColumn(field)]), record, actualRow: found[0],
       });
       if (difference) differences.push(difference);
     }
@@ -1086,6 +1380,24 @@ export function foreignScopeRefusal({ app, prefix, companyKeys = [] }) {
     + 'application) or deploy to an instance whose vendor prefix is the one the scope claims.';
 }
 
+/** Whether a supplied built artifact's entries are exactly the project's current build. */
+function builtArtifactMatchesProject(project, built) {
+  if (!Array.isArray(built?.entries)) return false;
+  let expected;
+  try {
+    expected = buildAppPackage(project).entries;
+  } catch {
+    return false;
+  }
+  if (built.entries.length !== expected.length) return false;
+  return expected.every((entry, index) => {
+    const supplied = built.entries[index];
+    if (!supplied || supplied.name !== entry.name) return false;
+    if (!Buffer.isBuffer(supplied.bytes) && !(supplied.bytes instanceof Uint8Array)) return false;
+    return Buffer.from(supplied.bytes).equals(entry.bytes);
+  });
+}
+
 /**
  * Build, upload, wait for the tracker, then verify the instance.
  *
@@ -1165,10 +1477,21 @@ export async function deployAppPackage({
 
   // A build failure throws here, before the first request: nothing is uploaded.
   const artifact = built ?? buildPackageZip(project, { now: options.now });
+  // Carrier fallback relies on the project's descriptor choice coverage. Only
+  // offer it when the supplied built artifact is exactly the current project
+  // build (the CLI path), never for a custom artifact with different entries.
+  const allowDescriptorCarrierFallback = !built
+    || !planTableDescriptors(project).descriptors.length
+    || builtArtifactMatchesProject(project, built);
   // A table classified by the default wrapping decision must stay visible on
   // the write path too: the upload changes rows in that table, and a silent
   // default is exactly what the build summary refuses to be.
   const warnings = Array.isArray(artifact.warnings) ? artifact.warnings : [];
+
+  // Descriptor-bearing tables need a read-only identity check before upload:
+  // a descriptor may create a new table or update the same authored table, but
+  // never repin a different same-name table or cross into another app scope.
+  await assertDescriptorTargetsSafe({ sdk, project });
 
   // Field validation is the gate before the first request that could install
   // anything. The installer ignores an element that is not a column, so a typo
@@ -1208,7 +1531,9 @@ export async function deployAppPackage({
   const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData, foreign });
   const progress = await awaitInstall(sdk, tracker, trackerOpts);
 
-  const verification = await verifyInstall({ sdk, project, before: beforeDeletes, schema: outcome.schema, demoData });
+  const verification = await verifyInstall({
+    sdk, project, before: beforeDeletes, schema: outcome.schema, demoData, allowDescriptorCarrierFallback,
+  });
   if (verification.mismatches.length) {
     const listed = verification.mismatches.map(line => `  - ${line}`).join('\n');
     const deleteCount = verification.deletes_total

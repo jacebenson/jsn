@@ -27,8 +27,12 @@
 import { appRowOf, validatePackageTarget, packageAppSysId, packagedDeletes, packagedRecords, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
 import { checkRecordsAgainstSchema, readInstanceSchema, newTableErrors } from './app-schema.js';
-import { fieldDifference, rawText, readbackColumn, readInstalledRowStrict, skippedDemoRecord, unreadReason } from './app-deploy.js';
+import {
+  descriptorTargetProblems, fieldDifference, rawText, readbackColumn, readInstalledRowStrict,
+  skippedDemoRecord, unreadReason, verifyDescriptorChoiceCarrier,
+} from './app-deploy.js';
 import { projectRecords } from './app-install-unit.js';
+import { planTableDescriptors } from './app-table-descriptor.js';
 
 // One page of Table API rows. The unmanaged scan asks only for sys_id, so this
 // bound is about request size, not payload; a table that fills it is reported
@@ -68,13 +72,15 @@ function comparedFields(fields) {
  * @param {Set<string>|null} present — columns the table returned, or null to
  *   compare every field (the sys_app read mirrors the deploy's readback)
  */
-function rowDifferences(fields, row, present, table = '', schema = null) {
+function rowDifferences(fields, row, present, table = '', schema = null, record = null) {
   const differences = [];
   const columns = schema?.tables?.[table];
   for (const field of comparedFields(fields)) {
     if (present && !present.has(readbackColumn(field))) continue;
     const type = columns && Object.hasOwn(columns, field.name) ? columns[field.name]?.type : '';
-    const difference = fieldDifference(type ? { ...field, type } : field, row[readbackColumn(field)]);
+    const difference = fieldDifference(type ? { ...field, type } : field, row[readbackColumn(field)], {
+      table, record, actualRow: row,
+    });
     if (difference) differences.push({ field: field.name, ...difference });
   }
   return differences;
@@ -225,6 +231,11 @@ export async function planAppPackage({ sdk, project, schema = null, demoData = f
   const fieldCheck = await checkPlanFields({ sdk, project, schema });
   const dictionary = fieldCheck.dictionary ?? null;
   problems.push(...fieldCheck.problems);
+  try {
+    problems.push(...await descriptorTargetProblems({ sdk, project }));
+  } catch (error) {
+    problems.push(`descriptor-bearing table target check could not run: ${oneLine(error?.message) || String(error)}`);
+  }
 
   if (appRead.error) {
     const reason = oneLine(appRead.error?.message) || String(appRead.error);
@@ -261,6 +272,7 @@ export async function planAppPackage({ sdk, project, schema = null, demoData = f
   // readback matches it.
   const keyed = [];
   const matchedByKey = [];
+  const descriptors = planTableDescriptors(project).descriptors;
   for (const record of packagedRecords(project)) {
     if (record.install === 'demo' && demoData !== true) {
       skippedRecords.push(skippedDemoRecord(record));
@@ -284,6 +296,22 @@ export async function planAppPackage({ sdk, project, schema = null, demoData = f
     }
     const fields = read.key ? all.filter(field => field.name !== 'sys_id') : all;
     if (read.rows.length === 0) {
+      if (record.table === 'sys_choice_set') {
+        try {
+          const carrier = await verifyDescriptorChoiceCarrier({
+            sdk, project, record, app, schema: dictionary, descriptors,
+          });
+          if (carrier?.satisfied) {
+            unchanged += 1;
+            continue;
+          }
+        } catch (error) {
+          const reason = oneLine(error?.message) || String(error);
+          problems.push(`${record.table}/${record.sys_id}: the descriptor carrier's child choices could not be read (${reason}), `
+            + 'so this plan cannot say whether it exists or would be added.');
+          continue;
+        }
+      }
       adds.push({ table: record.table, sys_id: record.sys_id, file: record.file });
       continue;
     }
@@ -315,7 +343,7 @@ export async function planAppPackage({ sdk, project, schema = null, demoData = f
         : `${record.table}/${record.sys_id} belongs to scope ${storedScope} on the instance; `
           + `installing this package would move it into ${app.scope}.`);
     }
-    const differences = rowDifferences(fields, row, read.present, record.table, dictionary);
+    const differences = rowDifferences(fields, row, read.present, record.table, dictionary, record);
     if (differences.length) changes.push({ table: record.table, sys_id: record.sys_id, file: record.file, fields: differences });
     else {
       unchanged += 1;

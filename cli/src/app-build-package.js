@@ -6,6 +6,8 @@
 //   /package_inventory.csv                 manifest: build scope, app version,
 //                                          type, format version, and one
 //                                          `<path>;<sha256>` line per file
+//   /dictionary/<table>.xml                table bootstrap descriptor with pinned
+//                                          db_object_id (issue #1349)
 //   /scope/sys_app_<sys_id>.xml            the application record
 //   /update/<table>_<sys_id>.xml           one record_update document per record
 //                                          (INSERT_OR_UPDATE) or tombstone
@@ -51,6 +53,7 @@ import {
 } from './app-metadata-link.js';
 import { errInvalidProject, installDirectory, TABLE_NAME } from './app-project.js';
 import { childPlacement, nestedChoiceLists, projectInstallRecords, projectRecords } from './app-install-unit.js';
+import { dictionaryXmlPath, planTableDescriptors } from './app-table-descriptor.js';
 import { writeZip } from './zip-writer.js';
 
 /** The inventory's `#version` line: the package format, not the app version. */
@@ -330,6 +333,10 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
       + `for ${cleanup.table} ("${cleanup.query}"). `
       + 'Use the update-set backend (jsn app build --backend update-set) to ship delete_multiple cleanup');
   }
+
+  // Complete authored tables get bootstrap descriptors; ambiguous or malformed
+  // table definitions are refused before anything is emitted.
+  errors.push(...planTableDescriptors(project).errors);
 
   return errors;
 }
@@ -784,6 +791,11 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
   const app = project.app;
   const appSysId = packageAppSysId(app);
   const deletes = packagedDeletes(project);
+  const { descriptors } = planTableDescriptors(project);
+  const dictionaryFiles = descriptors.map(({ table, xml }) => ({
+    name: dictionaryXmlPath(table),
+    bytes: Buffer.from(xml, 'utf8'),
+  }));
   // Every record the project carries: a grouped child is a record like any
   // other for ordering, wrapping and verification.
   const appRow = appRowOf(project);
@@ -914,6 +926,10 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
     });
 
   const files = [
+    // Bootstrap descriptors come before the records they create. Apps without
+    // tables produce no dictionary files and keep the previous archive layout
+    // byte for byte.
+    ...dictionaryFiles,
     { name: scopeXmlPath(app), bytes: Buffer.from(buildScopeXml(project), 'utf8') },
     ...recordFiles,
     ...choiceSetFiles,
