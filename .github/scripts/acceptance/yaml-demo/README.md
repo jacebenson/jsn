@@ -260,9 +260,10 @@ Any preflight refusal stops before scenario steps and `cleanup`.
 - `cleanup` runs in `finally` after normal-step failure. A cleanup step whose
   placeholders are unresolved (for example no saved `group_id`) is skipped
   without running the CLI; it never substitutes a guessed ID or resolves by name.
-  Mark the run retained and reconcile by `${run.name}` with a read; never delete
-  by name. If create/update is ambiguous or times out, stop and reconcile with a
-  read before any retry.
+  The skipped cleanup step marks the run failed (`ok: false`, nonzero exit) so
+  skipped cleanup cannot count as passing. Mark the run retained and reconcile
+  by `${run.name}` with a read; never delete by name. If create/update is
+  ambiguous or times out, stop and reconcile with a read before any retry.
 
 ## Observed CLI contract used here
 
@@ -466,6 +467,17 @@ live pass or proof their provider assumptions are correct.
   uninstall and context restoration. Live-proven on `dev506821` with an active
   ATF browser runner. Still listed in `PENDING_LIVE_SCENARIOS` because the
   browser-runner prerequisite is not guaranteed in unattended runs.
+- `diagnostics-rejection-fix/`: standalone disposable scoped app/table fixture
+  for the #1325 diagnostic loop without the ATF browser-runner prerequisite:
+  pre-write context/identity checks, rejecting before-update business rule and
+  Script Include (`setAbortAction(true)`), observable `forbidden` refusal with
+  zero persisted change, `records inspect`/`rules list`/`includes list|show`/
+  `logs list` evidence, known Script Include fix, same change succeeds, native
+  app uninstall and exact cleanup/context restore. Live-proven directly on
+  `dev366743` (success plus live failure-injection cleanup) and mock-tested;
+  listed in `PENDING_LIVE_SCENARIOS` because it is not yet admitted to the
+  default run-all/release gate inventory. See `diagnostics-rejection-fix/README.md`
+  for exact setup/run/cleanup commands and live prerequisites.
 
 All runnable local paths passed the unattended run-all on `dev506821` (10 PASS,
 0 FAIL, suites 8 and 10 explicitly BLOCKED with confirmed prerequisite checks).

@@ -2145,6 +2145,330 @@ test('synthetic acceptance preflight: provider ATF step configs and inputs valid
   assert.equal(mock.writes().length, 0);
 });
 
+test('diagnostics-rejection-fix scenario: rejection, JSN evidence, known fix, same change succeeds and exact cleanup', async t => {
+  const APP_ID = '1'.repeat(32), SET_ID = '2'.repeat(32), GLOBAL_SET_ID = 'c'.repeat(32), ROLE_ID = '3'.repeat(32);
+  const INCLUDE_ID = '7'.repeat(32), RULE_ID = '8'.repeat(32), PROGRESS_ID = '6'.repeat(32);
+  const SCENARIO = path.join(REPO, '.github/scripts/acceptance/yaml-demo/diagnostics-rejection-fix/scenario.yaml');
+  const SCRIPT_DIR = path.join(REPO, '.github/scripts/acceptance/yaml-demo/diagnostics-rejection-fix/assets');
+  assert.ok(fs.existsSync(SCENARIO), 'diagnostics rejection/fix scenario exists');
+  const includeTemplate = fs.readFileSync(path.join(SCRIPT_DIR, 'include.yaml'), 'utf8').replaceAll('${run.name}', RUN).replaceAll('${run.slug}', RUN_SLUG).replaceAll('${run.short}', RUN_SLUG).replaceAll('${app_id}', APP_ID);
+  const includeAsset = yaml.load(includeTemplate);
+  const ruleAsset = yaml.load(fs.readFileSync(path.join(SCRIPT_DIR, 'rule.yaml'), 'utf8').replaceAll('${run.name}', RUN).replaceAll('${run.slug}', RUN_SLUG).replaceAll('${table_name}', `x_${RUN_SLUG}_record`).replaceAll('${app_id}', APP_ID));
+  const allowTemplate = fs.readFileSync(path.join(SCRIPT_DIR, 'guard-allow.js.template'), 'utf8');
+  assert.match(includeAsset.script, /setAbortAction\(true\)/);
+  assert.match(ruleAsset.script, new RegExp(`JSNGuard_${RUN_SLUG}`));
+  assert.match(allowTemplate, /return true/);
+
+  let mock, guardFixed = false, createSeq = 0;
+  const tableName = `x_${RUN_SLUG}_record`;
+  const route = req => {
+    const table = req.pathname.split('/').pop();
+    if (req.method === 'GET' && req.pathname === '/api/now/table/sys_db_object' && req.searchParams.get('sysparm_query') === `name=${tableName}`) {
+      const rows = mock.table('sys_db_object').filter(row => row.name === tableName);
+      return json({ result: rows }, { headers: { 'X-Total-Count': String(rows.length) } });
+    }
+    if (req.method === 'GET' && req.pathname === '/api/now/stats/sys_dictionary') {
+      const count = mock.table('sys_dictionary').filter(row => row.name === tableName).length;
+      return json({ result: { stats: { count } } });
+    }
+    if (req.method === 'GET' && req.pathname === '/api/now/stats/sys_update_xml') {
+      const match = String(req.searchParams.get('sysparm_query') || '').match(/^update_set=([0-9a-f]{32})/);
+      const count = mock.table('sys_update_xml').filter(row => !match || row.update_set === match[1]).length;
+      return json({ result: { stats: { count } } });
+    }
+    if (req.method === 'POST' && req.pathname === '/api/now/table/sys_app') {
+      const created = { ...(req.json() || {}), sys_id: APP_ID };
+      mock.add('sys_app', created);
+      mock.add('sys_scope', { sys_id: APP_ID, scope: created.scope, name: created.name });
+      return json({ result: created }, { status: 201 });
+    }
+    if (req.method === 'POST' && req.pathname === '/api/now/table/sys_update_set') {
+      const body = req.json() || {};
+      const global = String(body.name || '').includes('global set');
+      const created = { ...body, sys_id: global ? GLOBAL_SET_ID : SET_ID, state: 'in progress', application: global ? 'global' : APP_ID };
+      mock.add('sys_update_set', created);
+      return json({ result: created }, { status: 201 });
+    }
+    if (req.method === 'POST' && ['sys_db_object', 'sys_dictionary', 'sys_choice', 'sys_user_role'].includes(table)) {
+      const body = req.json() || {};
+      const created = { ...body, sys_id: table === 'sys_user_role' ? ROLE_ID : `9${String(++createSeq).padStart(31, '0')}` };
+      if (table === 'sys_db_object') created.super_class = body.super_class ?? '';
+      mock.add(table, created);
+      return json({ result: created }, { status: 201 });
+    }
+    if (req.method === 'GET' && req.pathname === '/api/now/table/sys_security_acl') {
+      return json({ result: mock.table('sys_security_acl') }, { headers: { 'X-Total-Count': '4' } });
+    }
+    if (req.method === 'GET' && req.pathname === '/api/now/table/sys_security_acl_role') {
+      return json({ result: mock.table('sys_security_acl_role') }, { headers: { 'X-Total-Count': '4' } });
+    }
+    if (req.method === 'GET' && req.pathname === '/api/now/table/syslog') {
+      const rows = mock.table('syslog').filter(row => String(row.message).startsWith('JSN synthetic guard rejected state=blocked'));
+      return json({ result: rows }, { headers: { 'X-Total-Count': String(rows.length) } });
+    }
+    if (req.method === 'POST' && req.pathname === '/api/now/table/sys_script_include') {
+      const created = { ...(req.json() || {}), sys_scope: `x_${RUN_SLUG}`, sys_id: INCLUDE_ID };
+      mock.add('sys_script_include', created);
+      return json({ result: created }, { status: 201 });
+    }
+    if ((req.method === 'PATCH' || req.method === 'PUT') && req.pathname === `/api/now/table/sys_script_include/${INCLUDE_ID}`) {
+      const row = mock.table('sys_script_include').find(item => item.sys_id === INCLUDE_ID);
+      Object.assign(row, req.json() || {});
+      guardFixed = true;
+      return json({ result: row });
+    }
+    if (req.method === 'POST' && req.pathname === '/api/now/table/sys_script') {
+      const created = { ...(req.json() || {}), sys_scope: `x_${RUN_SLUG}`, sys_id: RULE_ID };
+      mock.add('sys_script', created);
+      return json({ result: created }, { status: 201 });
+    }
+    if ((req.method === 'PATCH' || req.method === 'PUT') && req.pathname.startsWith(`/api/now/table/${tableName}/`)) {
+      const body = req.json() || {};
+      if (body.state === 'blocked' && !guardFixed) {
+        return failure(403, `Operation Failed: Operation against file '${tableName}' was aborted by Business Rule 'JSN Guard Rule ${RUN}^${'b'.repeat(32)}'\nBusiness Rule Stack:JSN Guard Rule ${RUN}`);
+      }
+      return undefined;
+    }
+    if (req.method === 'POST' && req.pathname === '/xmlhttp.do') {
+      return { status: 200, body: `<?xml version="1.0"?><xml answer="${PROGRESS_ID}"/>`, headers: { 'content-type': 'application/xml' } };
+    }
+    if (req.method === 'GET' && req.pathname === `/api/now/table/sys_execution_tracker/${PROGRESS_ID}`) {
+      for (const tableNameToClear of ['sys_app', 'sys_scope', 'sys_db_object', 'sys_dictionary', 'sys_choice', 'sys_user_role']) {
+        const rows = mock.table(tableNameToClear);
+        for (let i = rows.length - 1; i >= 0; i--) {
+          if (rows[i].sys_id === APP_ID || rows[i].name === tableName || String(rows[i].name || '').startsWith(`x_${RUN_SLUG}`)) rows.splice(i, 1);
+        }
+      }
+      return json({ result: { sys_id: PROGRESS_ID, state: 'successful', message: 'Deleted' } });
+    }
+    return undefined;
+  };
+  const tables = {
+    sys_glide_object: [{ sys_id: 'g1', name: 'string', super_class: '' }, { sys_id: 'g2', name: 'choice', super_class: '' }],
+    sys_db_object: [
+      { sys_id: 'd1', name: 'sys_db_object', super_class: '', is_extendable: 'true' },
+      { sys_id: 'd2', name: 'sys_dictionary', super_class: '', is_extendable: 'true' },
+      { sys_id: 'd3', name: 'sys_choice', super_class: '', is_extendable: 'true' },
+      { sys_id: 'd4', name: 'sys_metadata', super_class: '', is_extendable: 'true' },
+      { sys_id: 'd5', name: 'sys_update_xml', super_class: '', is_extendable: 'true' },
+    ],
+    sys_dictionary: [
+      { sys_id: 'x1', name: 'sys_db_object', element: 'name', super_class: '' },
+      { sys_id: 'x2', name: 'sys_update_xml', element: 'update_set', internal_type: 'reference', reference: 'sys_update_set', super_class: '' },
+    ],
+    sys_security_acl: ['create', 'read', 'write', 'delete'].map((op, i) => ({ sys_id: `a${i}`, name: tableName, type: 'record', operation: op, active: 'true' })),
+    sys_security_acl_role: ['create', 'read', 'write', 'delete'].map((op, i) => ({ sys_id: `ar${i}`, sys_security_acl: `a${i}`, sys_user_role: ROLE_ID })),
+    syslog: [{ sys_id: 'l1', message: 'JSN synthetic guard rejected state=blocked', level: '2', source: `JSNGuard_${RUN_SLUG}`, sys_created_on: '2026-12-17 00:00:00' }],
+    sys_update_xml: [{ sys_id: 'u1', update_set: SET_ID }, { sys_id: 'u2', update_set: GLOBAL_SET_ID }],
+  };
+  mock = await createYamlWorkflowMock(t, { route, tables });
+  const validation = spawnSync(process.execPath, [path.join(REPO, '.github/scripts/acceptance/yaml-demo/run.mjs'), SCENARIO, '--validate'], { cwd: REPO, encoding: 'utf8', timeout: 20000 });
+  assert.equal(validation.status, 0, validation.stderr || validation.stdout);
+  const validated = JSON.parse(validation.stdout);
+  assert.equal(validated.valid, true);
+  assert.equal(validated.cases, 1);
+
+  // Setup: context, absence checks, owned app/table and readbacks before the diagnostic case.
+  const context = await mock.run(['scopes', 'current']);
+  assert.equal(context.exit, 0, context.stderr || context.stdout);
+  assert.equal(context.envelope.data.user, 'fixture');
+  assert.equal((await mock.run(['scopes', 'list', '--query', `scope=x_${RUN_SLUG}`, '--limit', '2'])).envelope.data.count, 0);
+  assert.equal((await mock.run(['includes', 'list', '--query', `name=JSNGuard_${RUN_SLUG}`, '--limit', '1'])).envelope.data.count, 0);
+  assert.equal((await mock.run(['rules', 'list', '--query', `name=JSN Guard Rule ${RUN}`, '--limit', '1'])).envelope.data.count, 0);
+  const globalSet = await mock.run(['updatesets', 'create', '--name', `${RUN} global set`, '--description', `Diagnostics fixture ${RUN}`]);
+  assert.equal(globalSet.exit, 0, globalSet.stdout + globalSet.stderr);
+  assert.equal(globalSet.envelope.data.sys_id, GLOBAL_SET_ID);
+  assert.equal(globalSet.envelope.data.state, 'in progress');
+  const globalSelected = await mock.run(['scopes', 'current']);
+  assert.equal(globalSelected.envelope.data.scope, 'global');
+  assert.equal(globalSelected.envelope.data.update_set.sys_id, GLOBAL_SET_ID);
+  assert.equal(globalSelected.envelope.data.update_set.name, `${RUN} global set`);
+  assert.equal(globalSelected.envelope.data.writes_ready, true);
+  const app = await mock.run(['scopes', 'create', '--name', `JSN 1325 Diagnostics ${RUN}`, '--scope', `x_${RUN_SLUG}`, '--expect-scope', 'global', '--expect-update-set', `${RUN} global set`]);
+  assert.equal(app.exit, 0, app.stdout + app.stderr);
+  assert.equal(app.envelope.data.sys_id, APP_ID);
+  assert.equal(app.envelope.data.scope, `x_${RUN_SLUG}`);
+  assert.equal((await mock.run(['records', 'get', '--table', 'sys_app', '--sys-id', APP_ID, '--display-values', 'raw'])).envelope.data.scope, `x_${RUN_SLUG}`);
+  assert.equal((await mock.run(['scopes', 'set', APP_ID])).exit, 0);
+  const appSet = await mock.run(['updatesets', 'create', '--name', `${RUN} set`, '--description', `Diagnostics fixture ${RUN}`, '--scope', APP_ID]);
+  assert.equal(appSet.exit, 0, appSet.stdout + appSet.stderr);
+  assert.equal(appSet.envelope.data.sys_id, SET_ID);
+  const selected = await mock.run(['scopes', 'current']);
+  assert.equal(selected.envelope.data.scope, `x_${RUN_SLUG}`);
+  assert.equal(selected.envelope.data.scope_sys_id, APP_ID);
+  assert.equal(selected.envelope.data.update_set.sys_id, SET_ID);
+  assert.equal(selected.envelope.data.writes_ready, true);
+  assert.equal((await mock.run(['records', 'list', '--table', 'sys_db_object', '--query', `name=${tableName}`, '--limit', '1'])).envelope.data.count, 0);
+  const tableDoc = yaml.load(fs.readFileSync(path.join(SCRIPT_DIR, 'table.yaml'), 'utf8').replaceAll('${run.short}', RUN_SLUG));
+  const table = await mock.run(['tables', 'create', '--data', JSON.stringify(tableDoc), '--role', `x_${RUN_SLUG}.user`, '--expect-scope', APP_ID, '--expect-update-set', `${RUN} set`]);
+  assert.equal(table.exit, 0, table.stdout + table.stderr);
+  assert.equal(table.envelope.data.verified, true);
+  assert.equal(table.envelope.data.role.sys_id, ROLE_ID);
+  assert.equal(table.envelope.data.name, tableName);
+  const tableReadback = await mock.run(['tables', 'show', tableName, '--display-values', 'raw']);
+  assert.equal(tableReadback.exit, 0, tableReadback.stdout + tableReadback.stderr);
+  assert.equal(tableReadback.envelope.data.name, tableName);
+
+  // Diagnostics: deliberate rejection, zero persisted change, JSN evidence, known fix and retry.
+  const guardClass = `JSNGuard_${RUN_SLUG}`;
+  const include = await mock.run(['includes', 'create', '--data', JSON.stringify({
+    name: guardClass, api_name: `x_${RUN_SLUG}.${guardClass}`, description: `Synthetic diagnostic fixture ${RUN}`,
+    active: 'true', client_callable: 'false', sys_scope: APP_ID, script: includeAsset.script,
+  }), '--expect-scope', APP_ID, '--expect-update-set', `${RUN} set`]);
+  assert.equal(include.exit, 0, include.stdout + include.stderr);
+  assert.equal(include.envelope.data.sys_id, INCLUDE_ID);
+  assert.equal(include.envelope.data.name, guardClass);
+  const includeSearch = await mock.run(['includes', 'list', '--query', `name=${guardClass}`, '--columns', 'sys_id,name,api_name,active', '--limit', '1', '--display-values', 'raw']);
+  assert.equal(includeSearch.envelope.data.count, 1);
+  assert.equal(includeSearch.envelope.data.records[0].sys_id, INCLUDE_ID);
+  const rule = await mock.run(['rules', 'create', '--data', JSON.stringify({
+    name: `JSN Guard Rule ${RUN}`, collection: tableName, when: 'before', active: 'true',
+    action_insert: 'false', action_update: 'true', action_delete: 'false', order: '100',
+    filter_condition: 'state=blocked', sys_scope: APP_ID, script: ruleAsset.script,
+  }), '--expect-scope', APP_ID, '--expect-update-set', `${RUN} set`]);
+  assert.equal(rule.exit, 0, rule.stdout + rule.stderr);
+  assert.equal(rule.envelope.data.sys_id, RULE_ID);
+  assert.equal(rule.envelope.data.name, `JSN Guard Rule ${RUN}`);
+  assert.equal(rule.envelope.data.collection, tableName);
+  assert.equal(rule.envelope.data.when, 'before');
+  const diag = await mock.run(['records', 'create', '--table', tableName, '--data', '{"state":"new","status":"pending"}']);
+  assert.equal(diag.exit, 0, diag.stdout + diag.stderr);
+  const diagId = diag.envelope.data.sys_id;
+  assert.equal(diag.envelope.data.state, 'new');
+  const rejected = await mock.run(['records', 'update', '--table', tableName, '--sys-id', diagId, '--data', '{"state":"blocked","status":"should-not-persist"}']);
+  assert.equal(rejected.exit, 1, rejected.stdout);
+  assert.equal(rejected.envelope.ok, false);
+  assert.equal(rejected.envelope.code, 'forbidden');
+  assert.match(rejected.envelope.error, /aborted by Business Rule/);
+  const unchanged = await mock.run(['records', 'get', '--table', tableName, '--sys-id', diagId, '--display-values', 'raw']);
+  assert.equal(unchanged.envelope.data.state, 'new');
+  assert.equal(unchanged.envelope.data.status, 'pending');
+  const inspected = await mock.run(['records', 'inspect', tableName, diagId]);
+  assert.equal(inspected.exit, 0, inspected.stdout + inspected.stderr);
+  assert.equal(inspected.envelope.data.table, tableName);
+  assert.equal(inspected.envelope.data.sys_id, diagId);
+  assert.equal(inspected.envelope.data.businessRules[0].name, `JSN Guard Rule ${RUN}`);
+  assert.deepEqual(inspected.envelope.data.flows, []);
+  const searched = await mock.run(['rules', 'list', '--query', `collection=${tableName}^active=true`, '--columns', 'sys_id,name,collection,when', '--limit', '5', '--display-values', 'raw']);
+  assert.equal(searched.exit, 0, searched.stdout + searched.stderr);
+  assert.equal(searched.envelope.data.count, 1);
+  assert.equal(searched.envelope.data.records[0].sys_id, RULE_ID);
+  assert.equal(searched.envelope.data.records[0].name, `JSN Guard Rule ${RUN}`);
+  assert.equal(searched.envelope.data.records[0].when, 'before');
+  const rejectionLog = await mock.run(['logs', 'list', '--since', '30m', '--query', 'messageSTARTSWITHJSN synthetic guard rejected state=blocked', '--columns', 'sys_created_on,level,source,message', '--limit', '1']);
+  assert.equal(rejectionLog.exit, 0, rejectionLog.stdout + rejectionLog.stderr);
+  assert.equal(rejectionLog.envelope.data.table, 'syslog');
+  assert.equal(rejectionLog.envelope.data.count, 1);
+  const shownInclude = await mock.run(['includes', 'show', INCLUDE_ID, '--display-values', 'raw']);
+  assert.equal(shownInclude.exit, 0, shownInclude.stdout + shownInclude.stderr);
+  assert.equal(shownInclude.envelope.data.sys_id, INCLUDE_ID);
+  assert.equal(shownInclude.envelope.data.name, guardClass);
+  const allowPath = path.join(mock.directory, 'guard-allow.js');
+  fs.writeFileSync(allowPath, allowTemplate.replaceAll('${run.slug}', RUN_SLUG));
+  const fixed = await mock.run(['includes', 'update', INCLUDE_ID, '--script-file', allowPath, '--expect-scope', APP_ID, '--expect-update-set', `${RUN} set`]);
+  assert.equal(fixed.exit, 0, fixed.stdout + fixed.stderr);
+  assert.equal(fixed.envelope.data.sys_id, INCLUDE_ID);
+  assert.equal(fixed.envelope.data.name, guardClass);
+  assert.equal(guardFixed, true);
+  const allowed = await mock.run(['records', 'update', '--table', tableName, '--sys-id', diagId, '--data', '{"state":"blocked","status":"fixed"}']);
+  assert.equal(allowed.exit, 0, allowed.stdout + allowed.stderr);
+  assert.equal(allowed.envelope.data.state, 'blocked');
+  assert.equal(allowed.envelope.data.status, 'fixed');
+  const fixedRead = await mock.run(['records', 'get', '--table', tableName, '--sys-id', diagId, '--display-values', 'raw']);
+  assert.equal(fixedRead.envelope.data.state, 'blocked');
+  assert.equal(fixedRead.envelope.data.status, 'fixed');
+
+  // Cleanup: exact IDs, supported native uninstall, owned capture rows/sets, and context restore.
+  assert.equal((await mock.run(['scopes', 'set', APP_ID])).exit, 0);
+  assert.equal((await mock.run(['updatesets', 'set', SET_ID])).exit, 0);
+  const deletedRecord = await mock.run(['records', 'delete', '--table', tableName, '--sys-id', diagId, '--force']);
+  assert.equal(deletedRecord.exit, 0, deletedRecord.stdout + deletedRecord.stderr);
+  assert.equal(deletedRecord.envelope.data.message, 'Record deleted');
+  assert.equal((await mock.run(['records', 'list', '--table', tableName, '--query', `sys_id=${diagId}`, '--limit', '1'])).envelope.data.count, 0);
+  const deletedRule = await mock.run(['rules', 'delete', RULE_ID, '--force', '--expect-scope', APP_ID, '--expect-update-set', `${RUN} set`]);
+  assert.equal(deletedRule.exit, 0, deletedRule.stdout + deletedRule.stderr);
+  assert.equal(deletedRule.envelope.data.deleted, true);
+  assert.equal((await mock.run(['rules', 'list', '--query', `sys_id=${RULE_ID}`, '--limit', '1'])).envelope.data.count, 0);
+  const deletedInclude = await mock.run(['includes', 'delete', INCLUDE_ID, '--force', '--expect-scope', APP_ID, '--expect-update-set', `${RUN} set`]);
+  assert.equal(deletedInclude.exit, 0, deletedInclude.stdout + deletedInclude.stderr);
+  assert.equal(deletedInclude.envelope.data.deleted, true);
+  assert.equal((await mock.run(['includes', 'list', '--query', `sys_id=${INCLUDE_ID}`, '--limit', '1'])).envelope.data.count, 0);
+  const uninstalled = await mock.run(['app', 'uninstall', APP_ID, '--yes', '--wait', '300']);
+  assert.equal(uninstalled.exit, 0, uninstalled.stdout + uninstalled.stderr);
+  assert.equal(uninstalled.envelope.data.uninstalled, true);
+  assert.equal(uninstalled.envelope.data.written_to_instance, true);
+  assert.equal(uninstalled.envelope.data.readback.sys_app, 'absent');
+  assert.equal(uninstalled.envelope.data.readback.sys_scope, 'absent');
+  assert.equal((await mock.run(['scopes', 'set', context.envelope.data.scope_sys_id])).exit, 0);
+  assert.equal((await mock.run(['updatesets', 'set', context.envelope.data.update_set.sys_id])).exit, 0);
+  const restored = await mock.run(['scopes', 'current']);
+  assert.equal(restored.envelope.data.scope, context.envelope.data.scope);
+  assert.equal(restored.envelope.data.scope_sys_id, context.envelope.data.scope_sys_id);
+  assert.equal(restored.envelope.data.update_set.sys_id, context.envelope.data.update_set.sys_id);
+  assert.equal(restored.envelope.data.update_set.name, context.envelope.data.update_set.name);
+  assert.equal(restored.envelope.data.user, context.envelope.data.user);
+  assert.equal((await mock.run(['records', 'list', '--table', 'sys_app', '--query', `sys_id=${APP_ID}^ORscope=x_${RUN_SLUG}`, '--limit', '1'])).envelope.data.count, 0);
+  assert.equal((await mock.run(['records', 'list', '--table', 'sys_db_object', '--query', `name=${tableName}`, '--limit', '1'])).envelope.data.count, 0);
+  const appXmlCount = await mock.run(['records', 'list', '--table', 'sys_update_xml', '--query', `update_set=${SET_ID}`, '--columns', 'sys_id', '--limit', '1']);
+  assert.equal(appXmlCount.envelope.data.pagination.total, 1);
+  const deletedAppXml = await mock.run(['records', 'delete-many', '--table', 'sys_update_xml', '--query', `update_set=${SET_ID}`, '--expect-count', '1', '--yes']);
+  assert.equal(deletedAppXml.exit, 0, deletedAppXml.stdout + deletedAppXml.stderr);
+  const deletedAppSet = await mock.run(['records', 'delete', '--table', 'sys_update_set', '--sys-id', SET_ID, '--force']);
+  assert.equal(deletedAppSet.exit, 0, deletedAppSet.stdout + deletedAppSet.stderr);
+  assert.equal(deletedAppSet.envelope.data.message, 'Record deleted');
+  assert.equal((await mock.run(['records', 'list', '--table', 'sys_update_set', '--query', `sys_id=${SET_ID}`, '--limit', '1'])).envelope.data.count, 0);
+  const globalXmlCount = await mock.run(['records', 'list', '--table', 'sys_update_xml', '--query', `update_set=${GLOBAL_SET_ID}`, '--columns', 'sys_id', '--limit', '1']);
+  assert.equal(globalXmlCount.envelope.data.pagination.total, 1);
+  const deletedGlobalXml = await mock.run(['records', 'delete-many', '--table', 'sys_update_xml', '--query', `update_set=${GLOBAL_SET_ID}`, '--expect-count', '1', '--yes']);
+  assert.equal(deletedGlobalXml.exit, 0, deletedGlobalXml.stdout + deletedGlobalXml.stderr);
+  const deletedGlobalSet = await mock.run(['records', 'delete', '--table', 'sys_update_set', '--sys-id', GLOBAL_SET_ID, '--force']);
+  assert.equal(deletedGlobalSet.exit, 0, deletedGlobalSet.stdout + deletedGlobalSet.stderr);
+  assert.equal(deletedGlobalSet.envelope.data.message, 'Record deleted');
+  assert.equal((await mock.run(['records', 'list', '--table', 'sys_update_set', '--query', `sys_id=${GLOBAL_SET_ID}`, '--limit', '1'])).envelope.data.count, 0);
+});
+
+test('diagnostics acceptance offline: read-only and provider-denied writes change nothing', async t => {
+  const APP_ID = '1'.repeat(32);
+  const SCRIPT_DIR = path.join(REPO, '.github/scripts/acceptance/yaml-demo/diagnostics-rejection-fix/assets');
+  const includeAsset = yaml.load(fs.readFileSync(path.join(SCRIPT_DIR, 'include.yaml'), 'utf8')
+    .replaceAll('${run.name}', RUN).replaceAll('${run.slug}', RUN_SLUG).replaceAll('${run.short}', RUN_SLUG).replaceAll('${app_id}', APP_ID));
+  const payload = JSON.stringify({
+    name: `JSNGuard_${RUN_SLUG}`, api_name: `x_${RUN_SLUG}.JSNGuard_${RUN_SLUG}`,
+    active: 'true', client_callable: 'false', sys_scope: APP_ID, script: includeAsset.script,
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-diagnostics-readonly-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const configDir = path.join(dir, 'servicenow');
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({
+    default_profile: 'fixture',
+    profiles: { fixture: { instance_url: 'http://127.0.0.1:9', auth_method: 'basic', username: 'fixture', skip_confirmations: true, read_only: true } },
+  }));
+  const refused = spawnSync(process.execPath, [
+    path.join(REPO, 'cli/bin/jsn.js'), '--profile', 'fixture', 'includes', 'create',
+    '--data', payload, '--expect-scope', APP_ID, '--expect-update-set', 'Fixture Set', '--json',
+  ], {
+    cwd: REPO, encoding: 'utf8', timeout: 20000,
+    env: { ...process.env, HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: path.join(dir, 'cache'), JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_SESSION_CACHE: '1' },
+  });
+  assert.equal(refused.status, 1, refused.stderr || refused.stdout);
+  assert.equal(JSON.parse(refused.stdout).code, 'read_only');
+  // The unreachable instance URL proves the guard refused before any network/write request.
+
+  const route = req => (req.method === 'POST' && req.pathname === '/api/now/table/sys_script_include')
+    ? failure(403, 'Insufficient rights to create sys_script_include') : undefined;
+  const mock = await createYamlWorkflowMock(t, {
+    route, context: { scope: APP_ID, scopeName: `x_${RUN_SLUG}` }, tables: { sys_script_include: [] },
+  });
+  const before = mock.writes().length;
+  const denied = await mock.run(['includes', 'create', '--data', payload, '--expect-scope', APP_ID, '--expect-update-set', 'Fixture Set']);
+  assert.notEqual(denied.exit, 0, denied.stdout);
+  assert.equal(denied.envelope.ok, false);
+  assert.equal(denied.envelope.code, 'forbidden');
+  assert.equal(mock.table('sys_script_include').length, 0);
+  assert.deepEqual(mock.writes().slice(before).map(req => `${req.method} ${req.pathname}`), ['POST /api/now/table/sys_script_include']);
+});
+
 test('offline mock helper fails explicitly on unsupported encoded-query predicates', async t => {
   const mock = await createYamlWorkflowMock(t, {
     tables: { sys_user_group: [{ sys_id: '1'.repeat(32), name: 'Seeded' }] },
