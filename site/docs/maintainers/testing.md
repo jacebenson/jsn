@@ -191,6 +191,35 @@ and duplicate CRUD matrices belong in workflows or live acceptance, not new
 unit files. Use `node:test`; test observable CLI outcomes (exit status, JSON
 envelope, exact HTTP/SDK calls) rather than internal helpers.
 
+## App loss regression inventory (#1345)
+
+This slice of issue #1345 covers three app loss outcomes reported in
+[#1349](https://github.com/jacebenson/jsn/issues/1349). Each existing test below
+was checked in isolation at the affected parent and at the fix (`6.0.1` on both
+revisions), with the fix's test changes applied to the parent: the test fails on
+the parent and passes on the fix. No duplicate tests were added.
+
+| User-visible failure | Public fix and revisions | Existing regression proof (red → green) | Remaining or uncovered outcome |
+| --- | --- | --- | --- |
+| `app deploy` reports success for a table the instance does not have | [#1367](https://github.com/jacebenson/jsn/pull/1367): `754fe8396` → `222fc126d` | `cli/test/app-build-update-set.test.js` (`an app.js version ... new table with no dictionary row ...`) plus `cli/test/support/app-deploy-scenarios.js` (`scenarioPackagedTableVerification`); wrapped CLI, real `SDKClient` and fixture fetch prove pre-upload refusal, post-install failure before publication, `--resume`, scope/name checks and error classification. 27 pass/1 fail → 28 pass. | No fresh live instance run here; the `app deploy --plan` missing-table refusal is asserted through `planAppPackage` rather than a standalone CLI plan scenario. |
+| Update sets lose list layouts, defaults and deliberate blanks | [#1366](https://github.com/jacebenson/jsn/pull/1366): `0fff16902` → `754fe8396` | `cli/test/app-build-update-set.test.js` (`jsn app build --out - --json` real CLI artifact for default and named views; payload test covers both backends, defaults/blanks/convert/pull) and `cli/test/update-set-import.test.js` (wrapped-list inspection and dry-run refusal). 50 pass/5 fail → 55 pass across both files. | Live commit effect is historical PR evidence, not re-proven here. A package list whose columns are separate record files still gets deleted by the next upgrade ([#1366](https://github.com/jacebenson/jsn/pull/1366) limits). |
+| Declared unique indexes are lost on `convert`, or a unique column loads after its table's own row in a package | [#1383](https://github.com/jacebenson/jsn/pull/1383): `505934a6f` → `34bb8efeb`; [#1388](https://github.com/jacebenson/jsn/pull/1388): `e7f832c1e` → `b3a1bead5` | `cli/test/app-build-update-set.test.js`: package zip ordering and inventory test; real CLI `app convert`/`app build` test asserting `sys_index` records and artifact contents; malformed/duplicate index refusal. #1383: 27 pass/2 fail → 29 pass; #1388: 27 pass/3 fail → 30 pass. | Live platform index creation is historical PR evidence only. An already-installed table without its index is not repaired by the next deploy (#1383); platform-created indexes may lack records and fail readback (#1388). Malformed/duplicate refusal is tested through `planFluentConversion`, not a CLI zero-write spawn. |
+
+Later verification work follows the same pattern: [#1393](https://github.com/jacebenson/jsn/pull/1393)
+(`978939014` → `2aef54c2a`) adds `cli/test/app-dictionary-identity.test.js`
+(platform-assigned dictionary IDs, plan/deploy `matched_by_key`, duplicate and
+mismatch refusals), and [#1397](https://github.com/jacebenson/jsn/pull/1397)
+(`2aef54c2a` → `b71756c0e`) adds `cli/test/app-table-descriptor.test.js` and
+its fixture (bootstrap descriptors, target identity guards and live-correction
+verification rules). #1393: 1 pass/4 fail → 5 pass; #1397: 7 pass/7 fail →
+14 pass. Historical live evidence cited in the issue and PRs is not new proof
+for these revisions.
+Diagnostics acceptance remains separate in #1325 and is not duplicated here.
+
+The limitations above describe the cited fixes and their recorded evidence,
+not newly reproduced failures on every later main revision. The broader
+recurring-workflow failure inventory in #1345 remains open.
+
 ## Live YAML acceptance
 
 The live suite under `.github/scripts/acceptance/yaml-demo/` drives ordinary
