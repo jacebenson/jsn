@@ -62,13 +62,13 @@ export default {
 
 A script column with another name goes under `code`, bound the same way: a `sys_module` record ends `code: { content: Offers }`.
 
-A Now SDK build sends each server file twice: as a `sys_module` record and inside the script include, business rule or other record made from it. `jsn app convert` and `jsn app pull` write that script once, as `records/sys_module/<slug>/content.js`, and the other record names the file, so one edit changes both:
+A Now SDK build sends each server file twice: as a `sys_module` record and inside the script include, business rule or other record made from it. `jsn app convert` and `jsn app pull` write that script once, as `records/sys_module/<slug>/content.js`, and the other record names the file, so one edit changes both. The slug comes from the module's name after a convert, and is its sys_id after a pull:
 
 ```js
-code: { script: 'records/sys_module/loans/content.js' },
+code: { script: 'records/sys_module/x_1234_loans-0.0.1-src-server-loans.js/content.js' },
 ```
 
-If the two copies on the instance ever differ, a pull writes each record its own script again.
+If the two copies on the instance ever differ, `jsn app pull --force` writes each record its own script again; without `--force` the pull stops, as it does for any file it would replace.
 
 2. **JSON record (`<slug>.json`)** — data-only records or records with lifted script files under `code/`:
 

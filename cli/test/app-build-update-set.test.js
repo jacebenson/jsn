@@ -2017,12 +2017,13 @@ test('an upgrade removes only the children source dropped, for a hand-written pr
 });
 
 test('convert and pull keep a server script once, in its module, and every record made from it names that file', (t) => {
+  const MODULE = 'x_demo-0.0.1-src-server-';
   const LOANS = 'function dueDate() { return 1; }\nexport { dueDate };\n';
   const [HIDE, SHOW, SAME, TWIN] = ['hide', 'show', 'same', 'twin'].map(name => `function ${name}() {}\n`);
   const include = (n, name, script) => sdkRow('sys_script_include', n.repeat(16), { name, script });
   const project = writeSdkBuild(t, {
     sys_module: [['a1', 'loans', LOANS], ['a2', 'hide', HIDE], ['a3', 'alone', 'function alone() {}\n'], ['a4', 'twin-a', TWIN], ['a5', 'twin-b', TWIN]]
-      .map(([n, file, content]) => sdkRow('sys_module', n.repeat(16), { path: `src/${file}.js`, sys_name: file, content })),
+      .map(([n, file, content]) => sdkRow('sys_module', n.repeat(16), { path: `src/${file}.js`, sys_name: `${MODULE}${file}.js`, content })),
     sys_script_include: [include('b1', 'Loans', LOANS), include('b2', 'SameA', SAME), include('b3', 'SameB', SAME), include('b4', 'Twin', TWIN)],
     // Written ahead of sys_module; then two parents grouped with an action, one with a script of its own as well.
     sc_cat_item_producer: [sdkRow('sc_cat_item_producer', 'c1'.repeat(16), { name: 'Loan', script: LOANS })],
@@ -2035,16 +2036,16 @@ test('convert and pull keep a server script once, in its module, and every recor
     Object.entries(code).map(([field, script]) => [`${table}/${slug}.${field}`, [script.path, script.text]]))));
   const converted = runApp(project, ['convert', project.sdk, '--out', project.out]);
   assert.equal(converted.status, 0, converted.stderr);
-  const [loansFile, hideFile] = ['loans', 'hide'].map(name => `records/sys_module/${name}/content.js`);
+  const [loansFile, hideFile] = ['loans', 'hide'].map(name => `records/sys_module/${MODULE}${name}.js/content.js`);
   const first = read();
   assert.deepEqual(first, {
     'sc_cat_item_producer/Loan.script': [loansFile, LOANS],
-    'sys_module/alone.content': ['records/sys_module/alone.js', 'function alone() {}\n'],
-    'sys_module/hide.content': ['./content.js', HIDE],
-    'sys_module/loans.content': ['./content.js', LOANS],
+    [`sys_module/${MODULE}alone.js.content`]: [`records/sys_module/${MODULE}alone.js.js`, 'function alone() {}\n'],
+    [`sys_module/${MODULE}hide.js.content`]: ['./content.js', HIDE],
+    [`sys_module/${MODULE}loans.js.content`]: ['./content.js', LOANS],
     // Equal text that no module holds, or that two modules hold, stays with each record.
-    'sys_module/twin-a.content': ['records/sys_module/twin-a.js', TWIN],
-    'sys_module/twin-b.content': ['records/sys_module/twin-b.js', TWIN],
+    [`sys_module/${MODULE}twin-a.js.content`]: [`records/sys_module/${MODULE}twin-a.js.js`, TWIN],
+    [`sys_module/${MODULE}twin-b.js.content`]: [`records/sys_module/${MODULE}twin-b.js.js`, TWIN],
     'sys_script_include/Loans.script': [loansFile, LOANS],
     'sys_script_include/SameA.script': ['records/sys_script_include/SameA.js', SAME],
     'sys_script_include/SameB.script': ['records/sys_script_include/SameB.js', SAME],
@@ -2081,7 +2082,7 @@ test('convert and pull keep a server script once, in its module, and every recor
   assert.throws(() => pull(drifted), { code: 'local_edits' });
   assert.deepEqual(read(), first);
   pull(drifted, { force: true });
-  assert.deepEqual([read()['sys_script_include/Loans.script'], read()['sys_module/loans.content']],
+  assert.deepEqual([read()['sys_script_include/Loans.script'], read()[`sys_module/${MODULE}loans.js.content`]],
     [['records/sys_script_include/Loans.js', edited], ['./content.js', LOANS]]);
 
   // A parent grouped by hand keeps the place its author chose: the module's file, one under code/, or its own body.
