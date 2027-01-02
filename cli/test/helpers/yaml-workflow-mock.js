@@ -333,6 +333,7 @@ export async function createYamlWorkflowMock(t, options = {}) {
   let cli;
   let activeOut = null;
   let activeErr = null;
+  let activeSetupApp = null;
   const restore = () => {
     globalThis.fetch = savedFetch;
     for (const key of envKeys) {
@@ -346,7 +347,7 @@ export async function createYamlWorkflowMock(t, options = {}) {
   });
 
   // json: false leaves the format to jsn, which writes JSON to a pipe.
-  async function run(argv, { profile, json = true } = {}) {
+  async function run(argv, { profile, json = true, setupApp } = {}) {
     if (!cli) {
       process.argv = ['node', 'jsn'];
       const { buildCLI } = await import('../../src/cli.js');
@@ -356,6 +357,7 @@ export async function createYamlWorkflowMock(t, options = {}) {
       cli.middlewares.splice(1, 0, argv => {
         // One app serves every run, so an option from the last one must not carry over.
         Object.assign(argv.app.output, { writer: activeOut, errorWriter: activeErr, format: 'auto', jqFilter: '', outFile: '' });
+        activeSetupApp?.(argv.app);
       });
     }
     const fullArgs = ['--profile', profile || defaultProfile, ...argv, ...(json ? ['--json'] : [])];
@@ -363,15 +365,17 @@ export async function createYamlWorkflowMock(t, options = {}) {
     cli.args = fullArgs;
     const out = [];
     const err = [];
-    activeOut = { write: chunk => { out.push(String(chunk)); return true; } };
-    activeErr = { write: chunk => { err.push(String(chunk)); return true; } };
     const previousExit = process.exitCode;
     process.exitCode = undefined;
+    activeOut = { write: chunk => { out.push(String(chunk)); return true; } };
+    activeErr = { write: chunk => { err.push(String(chunk)); return true; } };
+    activeSetupApp = setupApp ?? null;
     try {
       await cli.parse();
     } finally {
       activeOut = null;
       activeErr = null;
+      activeSetupApp = null;
     }
     const exit = process.exitCode ?? 0;
     process.exitCode = previousExit;
