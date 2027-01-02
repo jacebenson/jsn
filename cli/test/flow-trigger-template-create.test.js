@@ -211,8 +211,20 @@ function fixtureServer({ published = true, withAction = false } = {}) {
   return { server, requests };
 }
 
-async function withCli({ server, requests, state }, operation, { readOnly = false } = {}) {
+// Most commands run in-process like helpers/yaml-workflow-mock.js; `real` keeps
+// selected bin/jsn.js subprocess wiring and exit checks.
+let buildCLI;
+
+async function withCli({ server, requests, state }, operation, { readOnly = false, real = false } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'jsn-flow-tpl-'));
+  const savedEnv = new Map();
+  const savedArgv = process.argv;
+  const remember = key => { if (!savedEnv.has(key)) savedEnv.set(key, process.env[key]); };
+  const setEnv = (key, value) => {
+    remember(key);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const configDir = path.join(directory, 'config');
@@ -227,8 +239,7 @@ async function withCli({ server, requests, state }, operation, { readOnly = fals
         },
       },
     }));
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(SN_|SERVICENOW_|JSN_|XDG_)/i.test(key)));
-    Object.assign(env, {
+    const fixtureEnv = {
       HOME: directory,
       XDG_CONFIG_HOME: configDir,
       XDG_CACHE_HOME: configDir,
@@ -239,25 +250,91 @@ async function withCli({ server, requests, state }, operation, { readOnly = fals
       JSN_NO_SKILL_CHECK: '1',
       SN_USERNAME: 'fixture',
       SN_PASSWORD: 'synthetic-fixture-only',
-    });
+    };
+    let env;
+    let cliInstance;
+    let activeOut = null;
+    let activeErr = null;
+    if (real) {
+      env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(SN_|SERVICENOW_|JSN_|XDG_)/i.test(key)));
+      Object.assign(env, fixtureEnv);
+    } else {
+      for (const key of Object.keys(process.env)) if (/^(SN_|SERVICENOW_|JSN_|XDG_)/i.test(key)) setEnv(key, undefined);
+      for (const [key, value] of Object.entries(fixtureEnv)) setEnv(key, value);
+      process.argv = ['node', 'jsn'];
+      buildCLI ??= (await import('../src/cli.js')).buildCLI;
+      cliInstance = buildCLI();
+      cliInstance.middlewares.splice(1, 0, argv => {
+        // One app serves every run; reset the writer and format between in-process commands.
+        Object.assign(argv.app.output, {
+          writer: activeOut, errorWriter: activeErr, format: 'auto', jqFilter: '',
+          outFile: '', outSaved: false, fullRequested: false, verbose: false, raw: false,
+        });
+      });
+    }
     const run = async (...args) => {
       requests.length = 0;
-      try {
-        return { code: 0, ...await exec(process.execPath, [...credentialFixtureArgs, cli, ...contextArgs, 'flows', ...args], { env, timeout: 20000 }) };
-      } catch (error) {
-        return { code: error.code, stdout: error.stdout || '', stderr: error.stderr || '' };
+      if (real) {
+        try {
+          return { code: 0, ...await exec(process.execPath, [...credentialFixtureArgs, cli, ...contextArgs, 'flows', ...args], { env, timeout: 20000 }) };
+        } catch (error) {
+          return { code: error.code, stdout: error.stdout || '', stderr: error.stderr || '' };
+        }
       }
+      const fullArgs = [...contextArgs, 'flows', ...args];
+      process.argv = ['node', 'jsn', ...fullArgs];
+      cliInstance.args = fullArgs;
+      const out = [];
+      const err = [];
+      const directOut = [];
+      const directErr = [];
+      const previousExit = process.exitCode;
+      process.exitCode = undefined;
+      activeOut = { write: chunk => { out.push(String(chunk)); return true; } };
+      activeErr = { write: chunk => { err.push(String(chunk)); return true; } };
+      const stdoutWrite = process.stdout.write;
+      const stderrWrite = process.stderr.write;
+      const realExit = process.exit;
+      const exitSentinel = { exited: true, code: 0 };
+      process.stdout.write = chunk => { directOut.push(String(chunk)); return true; };
+      process.stderr.write = chunk => { directErr.push(String(chunk)); return true; };
+      process.exit = code => { throw Object.assign(new Error('cli exited'), exitSentinel, { code }); };
+      let code;
+      try {
+        await cliInstance.parse();
+        code = process.exitCode ?? 0;
+      } catch (error) {
+        if (error?.exited === true && error.message === 'cli exited') code = error.code ?? 0;
+        else throw error;
+      } finally {
+        process.stdout.write = stdoutWrite;
+        process.stderr.write = stderrWrite;
+        process.exit = realExit;
+        activeOut = null;
+        activeErr = null;
+        process.exitCode = previousExit;
+      }
+      return {
+        code,
+        stdout: out.join('') + directOut.join(''),
+        stderr: err.join('') + directErr.join(''),
+      };
     };
     return await operation(run, { requests, state });
   } finally {
+    for (const [key, value] of savedEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    process.argv = savedArgv;
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
     await fs.rm(directory, { recursive: true, force: true });
   }
 }
 
-const runFlowsCreate = (manifest, { published = true, readOnly = false, withAction = false } = {}) => withCli(fixtureServer({ published, withAction }),
-  async (run, { requests }) => ({ result: await run('create', '--data', JSON.stringify(manifest), '--json'), requests }), { readOnly });
+const runFlowsCreate = (manifest, { published = true, readOnly = false, withAction = false, real = false } = {}) => withCli(fixtureServer({ published, withAction }),
+  async (run, { requests }) => ({ result: await run('create', '--data', JSON.stringify(manifest), '--json'), requests }), { readOnly, real });
 
 const pills = step => Object.fromEntries(step.inputs.map(input => [input.name, input.value]));
 
@@ -268,7 +345,7 @@ test('flows create accepts runAs system, and refuses an unsupported runAs or a r
     runAs: 'system',
     trigger: { template: 'Active Incident Created' },
     actions: [],
-  });
+  }, { real: true });
   assert.equal(ok.result.code, 0, ok.result.stdout + ok.result.stderr);
   const createCall = ok.requests.find(r => r.pathname === '/api/now/processflow/flow' && r.method === 'POST');
   assert.ok(createCall, 'expected flow create request');
@@ -286,7 +363,7 @@ test('flows create accepts runAs system, and refuses an unsupported runAs or a r
   const writes = bad.requests.filter(r => r.method !== 'GET' && r.pathname !== '/angular.do');
   assert.equal(writes.length, 0, 'expected zero write requests');
 
-  const readOnly = await runFlowsCreate({ name: 'Read Only Template Flow', scope: 'global', trigger: { template: 'Active Incident Created' }, actions: [] }, { readOnly: true });
+  const readOnly = await runFlowsCreate({ name: 'Read Only Template Flow', scope: 'global', trigger: { template: 'Active Incident Created' }, actions: [] }, { readOnly: true, real: true });
   assert.notEqual(readOnly.result.code, 0);
   assert.match(readOnly.result.stdout + readOnly.result.stderr, /read-only|read_only/i);
   assert.equal(readOnly.requests.filter(r => r.method !== 'GET').length, 0, 'expected zero write requests');
