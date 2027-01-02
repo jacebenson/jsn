@@ -129,13 +129,24 @@ describe('errAPI', () => {
 });
 
 describe('errNetwork and errForbidden', () => {
-  it('create a network error keeping its cause and a forbidden error with status 403', async () => {
-    const { errNetwork, errForbidden } = await import('../src/errors.js');
+  it('create a network error keeping its cause, class a failed probe by that cause, and create a forbidden error with status 403', async () => {
+    const { errNetwork, errForbidden, proxyHint } = await import('../src/errors.js');
     const cause = new Error('ECONNREFUSED');
     const e = errNetwork(cause);
     assert.strictEqual(e.code, 'network_error');
     assert.strictEqual(e.cause, cause);
     assert.strictEqual(errForbidden('access denied').status, 403);
+
+    // A failed sign-in probe is classed by its cause, and the no-proxy advice stays with callers that ask for it.
+    const { classifyProbeError } = await import('../src/auth/credential-state.js');
+    const failed = cause => new TypeError('fetch failed', { cause });
+    const coded = code => Object.assign(new Error('synthetic'), { code });
+    for (const code of ['ENOTFOUND', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UND_ERR_SOCKET']) assert.strictEqual(classifyProbeError(failed(coded(code)), 'gck'), 'network', code);
+    assert.strictEqual(classifyProbeError(new DOMException('synthetic', 'TimeoutError'), 'gck'), 'network');
+    assert.strictEqual(classifyProbeError(failed(new Error('unexpected redirect')), 'gck'), 'unknown');
+    assert.strictEqual(proxyHint({}), '');
+    assert.match(proxyHint({}, { advise: true }), /set HTTPS_PROXY .* NODE_USE_ENV_PROXY=1/);
+    assert.strictEqual(proxyHint({ HTTPS_PROXY: 'http://proxy.invalid', NODE_USE_ENV_PROXY: '1' }, { advise: true }), '');
   });
 });
 

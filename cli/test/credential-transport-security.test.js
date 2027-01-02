@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +12,8 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { SDKClient } from '../src/sdk.js';
 import { AuthManager } from '../src/auth.js';
+import { renderAppError } from '../src/errors.js';
+import { selfSignedCertificate } from './support/x509-fixture.js';
 
 const exec = promisify(execFile);
 const bin = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
@@ -127,7 +132,7 @@ test('SDK and OAuth grants reject redirects without sending secrets to sink', as
   }
 });
 
-test('non-loopback HTTP is rejected before credential lookup or network', async () => {
+test('non-loopback HTTP is rejected before credential lookup or network, unless the process opts in', async t => {
   let reads = 0;
   const sdk = new SDKClient('http://example.invalid', { getCredentials: () => { reads++; return { auth_method: 'gck', access_token: 'synthetic' }; } });
   await assert.rejects(() => sdk.list('sys_user'), /HTTPS/);
@@ -137,6 +142,28 @@ test('non-loopback HTTP is rejected before credential lookup or network', async 
   await assert.rejects(() => auth.loginWithBrowser('http://example.invalid', { launch: true }), /HTTPS/);
   await assert.rejects(() => auth.exchangeCode('http://example.invalid', 'client', 'code', { code_verifier: 'verifier' }), /HTTPS/);
   await assert.rejects(() => auth.refreshToken('http://example.invalid', { auth_method: 'oauth', refresh_token: 'synthetic' }), /HTTPS/);
+
+  const original = globalThis.fetch;
+  const prior = process.env.JSN_ALLOW_INSECURE_HTTP;
+  t.after(() => {
+    globalThis.fetch = original;
+    if (prior === undefined) delete process.env.JSN_ALLOW_INSECURE_HTTP;
+    else process.env.JSN_ALLOW_INSECURE_HTTP = prior;
+  });
+  let seen = 0;
+  globalThis.fetch = async req => {
+    seen++;
+    assert.equal(new URL(req.url).origin, 'http://legacy.invalid');
+    assert.equal(req.redirect, 'error');
+    return new Response('{"result":[]}', { headers: { 'Content-Type': 'application/json' } });
+  };
+  const legacy = new SDKClient('http://legacy.invalid', { getCredentials: () => ({ auth_method: 'gck', access_token: 'synthetic' }) });
+  delete process.env.JSN_ALLOW_INSECURE_HTTP;
+  await assert.rejects(() => legacy.list('sys_user'), /HTTPS/);
+  assert.equal(seen, 0);
+  process.env.JSN_ALLOW_INSECURE_HTTP = '1';
+  await legacy.list('sys_user');
+  assert.equal(seen, 1);
 });
 
 test('direct loopback OAuth grants and Basic requests remain supported', async t => {
@@ -185,26 +212,115 @@ test('OAuth UI bootstrap cookie redirects never reach another origin', async t =
   assert.equal(seen, 0);
 });
 
-test('legacy HTTP escape hatch is an explicit process choice', async t => {
-  const original = globalThis.fetch;
-  const prior = process.env.JSN_ALLOW_INSECURE_HTTP;
-  t.after(() => {
-    globalThis.fetch = original;
-    if (prior === undefined) delete process.env.JSN_ALLOW_INSECURE_HTTP;
-    else process.env.JSN_ALLOW_INSECURE_HTTP = prior;
-  });
-  let seen = 0;
-  globalThis.fetch = async req => {
-    seen++;
-    assert.equal(new URL(req.url).origin, 'http://legacy.invalid');
-    assert.equal(req.redirect, 'error');
-    return new Response('{"result":[]}', { headers: { 'Content-Type': 'application/json' } });
+// A debugging endpoint with one signed-in tab: just enough WebSocket to answer the three calls a login makes.
+function devtoolsReply(message, origin) {
+  const { id, method, params } = JSON.parse(message);
+  const value = params.expression === 'location.origin' ? origin : { origin, token: 'synthetic-token' };
+  const body = Buffer.from(JSON.stringify({ id, result: method === 'Network.getCookies' ? { cookies: [{ name: 'JSESSIONID', value: 'synthetic-cookie' }] } : { result: { value } } }));
+  return Buffer.concat([Buffer.from([0x81, 126, body.length >> 8, body.length & 255]), body]);
+}
+
+test('browser login tells an unreachable instance from a rejected session, saves nothing, prints no secret and keeps the debugging connection off the proxy', async t => {
+  const proxyKeys = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'NODE_USE_ENV_PROXY'];
+  const inherited = Object.fromEntries(proxyKeys.map(key => [key, process.env[key]]));
+  t.after(() => { for (const key of proxyKeys) if (inherited[key] === undefined) delete process.env[key]; else process.env[key] = inherited[key]; });
+  for (const key of proxyKeys) delete process.env[key];
+
+  let saves = 0;
+  const auth = new AuthManager({ getEffectiveInstance: () => '' }, { credentialStore: { ...store, save: () => { saves++; } } });
+  auth.httpClient = { timeout: 5000 };
+  const login = async (url, token = 'synthetic-token') => {
+    const error = await auth.loginWithGck(url, `X-UserToken: ${token}\nCookie: JSESSIONID=synthetic-cookie`).then(() => assert.fail('login succeeded'), e => e);
+    const shown = renderAppError(error).text;
+    assert.match(shown, /Nothing was saved\./);
+    assert.doesNotMatch(shown, /synthetic-(token|cookie)/);
+    return { code: error.code, shown };
   };
-  const sdk = new SDKClient('http://legacy.invalid', { getCredentials: () => ({ auth_method: 'gck', access_token: 'synthetic' }) });
-  delete process.env.JSN_ALLOW_INSECURE_HTTP;
-  await assert.rejects(() => sdk.list('sys_user'), /HTTPS/);
-  assert.equal(seen, 0);
-  process.env.JSN_ALLOW_INSECURE_HTTP = '1';
-  await sdk.list('sys_user');
-  assert.equal(seen, 1);
+  const unreachable = async (url, cause) => {
+    const { code, shown } = await login(url);
+    assert.equal(code, 'network_error', shown);
+    assert.match(shown, cause);
+    assert.match(shown, /set HTTPS_PROXY .* NODE_USE_ENV_PROXY=1/, 'proxy advice with no proxy variable set');
+    assert.doesNotMatch(shown, /jsn auth login/);
+  };
+
+  const closed = net.createServer();
+  await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve));
+  const refused = `http://127.0.0.1:${closed.address().port}`;
+  await new Promise(resolve => closed.close(resolve));
+  await unreachable(refused, /ECONNREFUSED/);
+
+  const { privateKey, pem } = selfSignedCertificate({ kind: 'ec' });
+  const tls = https.createServer({ key: privateKey.export({ type: 'pkcs8', format: 'pem' }), cert: pem });
+  await new Promise(resolve => tls.listen(0, '127.0.0.1', resolve));
+  t.after(() => { tls.closeAllConnections(); tls.close(); });
+  await unreachable(`https://127.0.0.1:${tls.address().port}`, /certificate.*SELF_SIGNED_CERT/);
+
+  let reply;
+  const origin = await server(t, (req, res) => reply(res));
+  reply = res => { res.writeHead(200, { 'Content-Length': '99' }); res.write('{'); setImmediate(() => res.destroy()); };
+  await unreachable(origin, /other side closed/);
+  auth.httpClient = { timeout: 60 };
+  reply = () => {};
+  await unreachable(origin, /no answer within 60ms[^]*--timeout/);
+  reply = res => { res.writeHead(200); res.write('{'); };
+  await unreachable(origin, /no answer within 60ms[^]*--timeout/);
+  auth.httpClient = { timeout: 5000 };
+
+  // These carry an answer, or never left: the session is at fault, not the connection.
+  for (const [answer, token] of [
+    [res => { res.writeHead(401); res.end(); }],
+    [res => { res.writeHead(302, { Location: '/login.do' }); res.end(); }],
+    [res => res.end('<html>synthetic-token</html>')],
+    [() => assert.fail('a malformed header must not be sent'), 'synthetic-token\u0001'],
+  ]) {
+    reply = answer;
+    const { code, shown } = await login(origin, token);
+    assert.equal(code, 'auth_error', shown);
+  }
+
+  t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND fixture.invalid'), { code: 'ENOTFOUND' }) }); });
+  await unreachable('https://fixture.invalid', /getaddrinfo ENOTFOUND fixture\.invalid/);
+  process.env.HTTPS_PROXY = 'http://proxy.invalid:8080';
+  assert.match((await login('https://fixture.invalid')).shown, /HTTP_PROXY\/HTTPS_PROXY is set but Node is not reading it/);
+  assert.equal(saves, 0);
+
+  // The real command, signed in through a stand-in browser, with every proxy variable set.
+  const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'jsn-devtools-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const instance = 'https://fixture.invalid';
+  const proxied = [];
+  const proxy = net.createServer(socket => {
+    socket.on('error', () => {});
+    socket.once('data', data => { proxied.push(String(data).split('\r\n')[0]); socket.end('HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n'); });
+  });
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  t.after(() => proxy.close());
+  const devtools = http.createServer((req, res) => res.end(JSON.stringify([{ type: 'page', url: `${instance}/now/nav`, webSocketDebuggerUrl: `ws://${req.headers.host}/devtools/page/1` }])));
+  devtools.on('upgrade', (req, socket) => {
+    const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    socket.on('error', () => {});
+    socket.on('data', frame => {
+      if ((frame[0] & 15) !== 1) return socket.end();
+      const start = (frame[1] & 127) === 126 ? 4 : 2;
+      const mask = frame.subarray(start, start + 4);
+      socket.write(devtoolsReply(Buffer.from(frame.subarray(start + 4).map((byte, i) => byte ^ mask[i % 4])).toString(), instance));
+    });
+  });
+  await new Promise(resolve => devtools.listen(0, '127.0.0.1', resolve));
+  t.after(() => { devtools.closeAllConnections(); devtools.close(); });
+
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(SERVICENOW_|SN_|.*_proxy$)/i.test(key)));
+  const proxyUrl = `http://127.0.0.1:${proxy.address().port}`;
+  const result = await exec(process.execPath, [bin, 'auth', 'login', instance, '--browser', '--browser-url', `http://127.0.0.1:${devtools.address().port}`, '--name', 'fixture', '--json'], {
+    cwd: root, env: { ...env, HOME: root, XDG_CONFIG_HOME: path.join(root, 'xdg'), XDG_CACHE_HOME: path.join(root, 'cache'), JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_PROMPTS: '1', JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE: '1', PATH: path.join(root, 'no-store-utilities'),
+      NODE_USE_ENV_PROXY: '1', HTTP_PROXY: proxyUrl, HTTPS_PROXY: proxyUrl, NO_PROXY: 'internal.invalid' },
+  }).then(() => assert.fail('login succeeded'), error => error);
+  assert.deepEqual(proxied, ['CONNECT fixture.invalid:443 HTTP/1.1'], result.stdout + result.stderr);
+  const answer = JSON.parse(result.stdout);
+  assert.equal(answer.code, 'network_error');
+  assert.match(answer.error, /^Could not test the browser session against https:\/\/fixture\.invalid: Proxy response \(407\).*Nothing was saved\.$/);
+  assert.doesNotMatch(result.stdout + result.stderr, /synthetic-(token|cookie)/);
+  assert.equal(fs.existsSync(path.join(root, 'xdg', 'servicenow', 'config.json')), false, 'no profile was written');
 });
