@@ -36,7 +36,7 @@
 // packaged record and compares them with what the package carried. A
 // disagreement is a failed deploy, listed field by field, never a warning.
 
-import { AppError, CodeAPI, CodeUsage } from './errors.js';
+import { AppError, CodeAPI, CodeUsage, errNotJSON } from './errors.js';
 import {
   buildAppPackage, buildPackageZip, packageAppSysId, packagedDeletes, packagedRecords, recordVerificationFields,
   scopeVerificationFields,
@@ -51,6 +51,7 @@ import {
 import { isSuccessfulProgress, waitForCicdProgress } from './update-set-apply.js';
 import { publishFlows } from './flow-publish.js';
 import { parseUploadFormCSRF } from './sdk.js';
+import { tableReadParams } from './table-read-params.js';
 
 export const UPLOAD_PROCESSOR = '/sn_appclient_upload_processor.do';
 export const UPLOAD_FORM_PATH = '/upload.do?sysparm_target=sys_app';
@@ -454,6 +455,143 @@ export async function readInstalledRow(sdk, record, fieldNames) {
   const rows = Array.isArray(found) ? found : [];
   const present = new Set(rows.length ? Object.keys(rows[0]) : []);
   return { rows, present, sysId: rows.length === 1 ? rawText(rows[0].sys_id) : record.sys_id, key };
+}
+
+// Read-only verification batches at most fifty exact GETs per Batch API call.
+// Each item is the same table query readInstalledRow would send; nothing is
+// cached across invocations and an item that is missing, unserviced or errored
+// fails the readback rather than looking like an absent row. Endpoint absence
+// (404/405/501) returns null so the caller keeps the ordinary individual path.
+const READBACK_BATCH_SIZE = 50;
+const BATCH_UNSUPPORTED = new Set([404, 405, 501]);
+
+function readbackBatchError(item) {
+  const detail = item?.error || {};
+  const detailStatus = detail.status == null ? null : Number(detail.status);
+  const itemStatus = item?.status == null ? null : Number(item.status);
+  const status = Number.isFinite(detailStatus) ? detailStatus : Number.isFinite(itemStatus) ? itemStatus : 0;
+  const code = detail.code || (status === 401 ? 'auth_error' : status === 403 ? 'forbidden' : status ? CodeAPI : 'network_error');
+  return new AppError(code, detail.message || `Readback batch request failed${status ? ` (HTTP ${status})` : ''}`, '', status);
+}
+
+function readbackMalformed(item, detail) {
+  const id = item && typeof item === 'object' && typeof item.id === 'string' ? ` ${item.id}` : '';
+  return new AppError('malformed_response', `Invalid readback batch response${id}: ${detail}`, '', 0);
+}
+
+function readbackRowsFromBatch(item, fieldsParam) {
+  if (!item || typeof item !== 'object') throw readbackMalformed(item, 'missing item result');
+  if (item.serviced === false || item.serviced === null) throw readbackBatchError(item);
+  if (item.serviced !== true) throw readbackMalformed(item, 'expected serviced true');
+  if (item.ok === false) throw readbackBatchError(item);
+  if (item.ok !== true) throw readbackMalformed(item, 'expected ok true');
+  if (!Number.isInteger(item.status) || item.status < 200 || item.status >= 300) {
+    throw readbackMalformed(item, 'expected an explicit 2xx status');
+  }
+  const data = item.data;
+  if (typeof data === 'string') throw errNotJSON(item.status, data);
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.result)) {
+    throw readbackMalformed(item, 'expected a JSON envelope with a result array');
+  }
+  const rows = data.result;
+  if (rows.length && !/\buser_password\b/.test(fieldsParam)) {
+    for (const row of rows) if (row && typeof row === 'object') delete row.user_password;
+  }
+  return rows;
+}
+
+function readbackBatchRequest(sdk, id, table, params) {
+  return {
+    id,
+    method: 'GET',
+    url: `/api/now/table/${table}?${tableReadParams(params, sdk).toString()}`,
+  };
+}
+
+async function fetchReadbackBatch(sdk, requests, fieldsParams) {
+  let batch;
+  try {
+    batch = await sdk.batch(requests, { fallback: false, chunkSize: requests.length });
+  } catch (error) {
+    if (BATCH_UNSUPPORTED.has(Number(error?.status))) return null;
+    throw error;
+  }
+  if (!batch || !Array.isArray(batch.results) || batch.results.length !== requests.length) {
+    throw new AppError(CodeAPI, 'Invalid Batch API response: expected one result per readback request', '', 0);
+  }
+  const byId = new Map();
+  for (const item of batch.results) {
+    if (!item || typeof item.id !== 'string' || byId.has(item.id)) {
+      throw new AppError(CodeAPI, 'Invalid Batch API response: duplicate or missing readback result ID', '', 0);
+    }
+    byId.set(item.id, item);
+  }
+  return requests.map((request, index) => {
+    const item = byId.get(request.id);
+    if (!item) throw new AppError(CodeAPI, 'Invalid Batch API response: missing correlated readback result', '', 0);
+    return readbackRowsFromBatch(item, fieldsParams[index]);
+  });
+}
+
+/**
+ * The batched form of readInstalledRow for a successful verification pass.
+ * Returns one read result per check in order, preserving each sys_id read and
+ * its natural-key fallback as separate exact subrequests. Returns null when the
+ * Batch endpoint is unavailable so the caller uses readInstalledRow unchanged.
+ */
+async function readInstalledRowsBatched(sdk, checks) {
+  const reads = checks.map(check => ({
+    rows: [], present: new Set(), sysId: check.record.sys_id, key: null,
+  }));
+  for (let offset = 0; offset < checks.length; offset += READBACK_BATCH_SIZE) {
+    const chunk = checks.slice(offset, offset + READBACK_BATCH_SIZE);
+    const requests = chunk.map((check, index) => readbackBatchRequest(
+      sdk, `readback-id-${offset + index}`, check.record.table, rowQuery(check.record.sys_id, check.fieldNames),
+    ));
+    const rowsByRequest = await fetchReadbackBatch(sdk, requests, chunk.map(check => check.fieldNames.join(',')));
+    if (!rowsByRequest) return null;
+    for (let index = 0; index < chunk.length; index += 1) {
+      const rows = rowsByRequest[index];
+      reads[offset + index] = {
+        rows,
+        present: new Set(rows.length ? Object.keys(rows[0]) : []),
+        sysId: chunk[index].record.sys_id,
+        key: null,
+      };
+    }
+  }
+  const fallbacks = [];
+  for (let index = 0; index < checks.length; index += 1) {
+    if (reads[index].rows.length) continue;
+    const key = naturalKeyQuery(checks[index].record);
+    if (key) fallbacks.push({ index, key });
+  }
+  for (let offset = 0; offset < fallbacks.length; offset += READBACK_BATCH_SIZE) {
+    const chunk = fallbacks.slice(offset, offset + READBACK_BATCH_SIZE);
+    const requests = chunk.map(({ index, key }, position) => readbackBatchRequest(
+      sdk, `readback-key-${offset + position}`, checks[index].record.table, new URLSearchParams({
+        sysparm_query: key,
+        sysparm_fields: checks[index].fieldNames.join(','),
+        sysparm_limit: '2',
+        sysparm_display_value: 'false',
+      }),
+    ));
+    const rowsByRequest = await fetchReadbackBatch(
+      sdk, requests, chunk.map(({ index }) => checks[index].fieldNames.join(',')),
+    );
+    if (!rowsByRequest) return null;
+    for (let index = 0; index < chunk.length; index += 1) {
+      const { index: checkIndex, key } = chunk[index];
+      const rows = rowsByRequest[index];
+      reads[checkIndex] = {
+        rows,
+        present: new Set(rows.length ? Object.keys(rows[0]) : []),
+        sysId: rows.length === 1 ? rawText(rows[0].sys_id) : checks[checkIndex].record.sys_id,
+        key,
+      };
+    }
+  }
+  return reads;
 }
 
 /**
@@ -890,6 +1028,7 @@ export async function verifyInstall({
   const checkedTables = new Map();
   const records = packagedRecords(project);
   const descriptors = planTableDescriptors(project).descriptors;
+  const checks = [];
   for (const record of records) {
     if (record.install === 'demo' && demoData !== true) {
       skippedRecords.push(skippedDemoRecord(record));
@@ -901,7 +1040,15 @@ export async function verifyInstall({
     // A partial sys_db_object update can omit name from the package record;
     // ask for it so the probe uses the installed row's name, not the declaration.
     if (record.table === 'sys_db_object' && !fieldNames.includes('name')) fieldNames.push('name');
-    const read = await readInstalledRow(sdk, record, fieldNames);
+    checks.push({ record, fields, columns, fieldNames });
+  }
+  // Batch the read-only identity/fallback gets when the SDK offers Batch REST;
+  // older instances and test fakes keep the ordinary individual read path.
+  const batchedReads = typeof sdk.batch === 'function' && checks.length > 1
+    ? await readInstalledRowsBatched(sdk, checks) : null;
+  for (let checkIndex = 0; checkIndex < checks.length; checkIndex += 1) {
+    const { record, fields, columns, fieldNames } = checks[checkIndex];
+    const read = batchedReads ? batchedReads[checkIndex] : await readInstalledRow(sdk, record, fieldNames);
     const found = read.rows;
     if (found.length !== 1) {
       if (found.length === 0 && record.table === 'sys_choice_set'
